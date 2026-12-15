@@ -44,6 +44,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y libpulse0
+          ldd "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64" | grep 'not found' || true
           ls -l /dev/kvm
           sudo chmod a+rw /dev/kvm
           emulator="$ANDROID_HOME/emulator/emulator"
