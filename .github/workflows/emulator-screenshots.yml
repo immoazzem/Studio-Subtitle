@@ -33,7 +33,12 @@ jobs:
           "$manager" --sdk_root="$sdk" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
           echo "$sdk/emulator" >> "$GITHUB_PATH"
+          # AndroidX also ships JNI libraries. Package its x86_64 parts for this test,
+          # rather than inheriting the release APK's ARM64 ABI filter.
+          grep -Fq 'abiFilters += "arm64-v8a"' app/build.gradle.kts
+          sed -i 's/abiFilters += "arm64-v8a"/abiFilters += "x86_64"/' app/build.gradle.kts
           bash ./gradlew -PskipNative :app:assembleDebug
+          unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -F 'lib/x86_64/'
       - name: Start Android 15 emulator
         shell: bash
         run: |
