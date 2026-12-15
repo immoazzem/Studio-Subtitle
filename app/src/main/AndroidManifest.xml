@@ -1,6 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:allowBackup="false" android:label="Studio Subtitle" android:theme="@style/StudioTheme" android:supportsRtl="true" android:usesCleartextTraffic="false">
+    <application android:allowBackup="false" android:label="Studio Subtitle" android:icon="@mipmap/studio_launcher" android:theme="@style/StudioTheme" android:supportsRtl="true" android:usesCleartextTraffic="false">
+        <provider
+            android:name=".StudioSubtitleFileProvider"
+            android:authorities="${applicationId}.subtitle-share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/studio_subtitle_share_paths" />
+        </provider>
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

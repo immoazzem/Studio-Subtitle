@@ -17,10 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,16 +42,17 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
 internal fun StudioEditorCanvas(
-    ratio: Float, ratioText: String, caption: String?, style: StudioCaptionStyle, x: Float, y: Float,
+    ratio: Float, ratioText: String, height: Dp, playing: Boolean, caption: String?, style: StudioCaptionStyle, x: Float, y: Float,
     onPosition: (Float, Float) -> Unit, safe: Boolean, onSafe: () -> Unit,
     removable: Int, onClean: () -> Unit, accent: Int?, pop: Boolean, activeCueStart: Long?,
-    video: @Composable (() -> Unit)?,
+    video: @Composable (() -> Unit)?, previewError: String?,
 ) {
     val shape = RoundedCornerShape(14.dp)
     val primary = MaterialTheme.colorScheme.primary
@@ -68,12 +67,14 @@ internal fun StudioEditorCanvas(
         if (cueScale.value > 1f) cueScale.animateTo(1f, animationSpec = tween(200))
     }
     BoxWithConstraints(
-        Modifier.fillMaxWidth().height(if (video == null) 124.dp else 332.dp).clip(shape)
-            .background(studioRgb(0x08090C)),
+        Modifier.fillMaxWidth().height(height).background(StudioVoid),
         contentAlignment = Alignment.Center,
     ) {
-        val previewWidth = minOf(maxWidth, maxHeight * ratio)
-        val previewHeight = minOf(maxHeight, previewWidth / ratio)
+        val inset = if (height >= 80.dp) 16.dp else 6.dp
+        val capWidth = (maxWidth - inset).coerceAtLeast(1.dp)
+        val capHeight = (maxHeight - inset).coerceAtLeast(1.dp)
+        val previewWidth = minOf(capWidth, capHeight * ratio)
+        val previewHeight = minOf(capHeight, previewWidth / ratio)
         val widthPx = with(LocalDensity.current) { previewWidth.toPx().coerceAtLeast(1f) }
         val heightPx = with(LocalDensity.current) { previewHeight.toPx().coerceAtLeast(1f) }
         val inDanger = video != null && (
@@ -82,7 +83,8 @@ internal fun StudioEditorCanvas(
         )
         Box(
             Modifier.size(previewWidth, previewHeight).clip(shape)
-                .background(Brush.verticalGradient(listOf(studioRgb(0x131B2E), studioRgb(0x090D16)))),
+                .background(Brush.verticalGradient(listOf(studioRgb(0x131B2E), studioRgb(0x090D16))))
+                .border(1.dp, Color.White.copy(alpha = .14f), shape),
             contentAlignment = Alignment.Center,
         ) {
             video?.invoke()
@@ -138,15 +140,21 @@ internal fun StudioEditorCanvas(
                 )
             }
         }
-        Text(ratioText, fontFamily = FontFamily.Monospace,
+        Text(ratioText + if (playing) "  •  PLAY" else "", fontFamily = FontFamily.Monospace,
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
                 .background(Color.Black.copy(alpha = .7f), RoundedCornerShape(6.dp))
                 .padding(horizontal = 6.dp, vertical = 3.dp))
-        Column(Modifier.align(Alignment.TopEnd).padding(horizontal = 6.dp)) {
-            if (video != null) FilterChip(selected = safe, onClick = onSafe, label = { Text("Safe zone") })
-            if (removable > 0) TextButton(onClick = onClean) { Text("Clean fillers ($removable)") }
+        if (height >= 80.dp) Column(Modifier.align(Alignment.TopEnd).padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.End) {
+            if (video != null) EditorButton("Safe zone", EditorIcon.FRAME, Modifier.height(39.dp),
+                selected = safe, onClick = onSafe)
+            if (removable > 0) EditorButton("Clean fillers ($removable)", modifier = Modifier.height(39.dp),
+                onClick = onClean)
         }
+        if (previewError != null) Text(previewError, modifier = Modifier.align(Alignment.Center)
+            .padding(10.dp).background(StudioPanel, shape).padding(9.dp),
+            color = StudioInk, style = MaterialTheme.typography.labelSmall)
         if (safe && inDanger && caption != null) {
             Text("Caption overlaps safe-zone guide", color = Color.White, style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(5.dp)
