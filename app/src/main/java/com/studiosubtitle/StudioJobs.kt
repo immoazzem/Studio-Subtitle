@@ -50,6 +50,13 @@ private fun StudioState.recordJob(now: Long, label: String): List<StudioJobEvent
     if (jobTrace.lastOrNull()?.label == label) jobTrace
     else (jobTrace + StudioJobEvent((now - jobStartedMs).coerceAtLeast(0), label)).takeLast(32)
 
+data class StudioLiveTranscript(val title: String, val total: Int = 0, val recent: List<Cue> = emptyList()) {
+    fun append(cues: List<Cue>): StudioLiveTranscript {
+        val usable = cues.filter { it.endMs > it.startMs && it.text.isNotBlank() }
+        return if (usable.isEmpty()) this else copy(total = total + usable.size, recent = (recent + usable).takeLast(8))
+    }
+}
+
 data class StudioState(
     val projects: List<StudioProject> = emptyList(), val pick: StudioPick? = null,
     val active: StudioProject? = null, val cues: List<Cue> = emptyList(), val savedCues: Boolean = false,
@@ -62,6 +69,7 @@ data class StudioState(
     val info: String? = null, val storageAudioCount: Int = 0, val backgroundWork: Boolean = false,
     val jobStartedMs: Long = 0, val hasRawJapanese: Boolean = false,
     val jobTrace: List<StudioJobEvent> = emptyList(),
+    val liveTranscript: StudioLiveTranscript? = null,
     val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
@@ -241,7 +249,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             current.copy(running = true, backgroundWork = background,
                 jobStartedMs = if (background) SystemClock.elapsedRealtime() else current.jobStartedMs,
                 jobTrace = if (background) listOf(StudioJobEvent(0, initial)) else current.jobTrace,
-                stage = initial, progress = null, error = null, info = null)
+                stage = initial, progress = null, error = null, info = null, liveTranscript = null)
         }
         work = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             val scope = coroutineContext
@@ -267,7 +275,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 if (background) diagnostics.finish(outcome)
                 _state.update { current ->
                     val finish = current.error?.let { "Stopped: " + it } ?: current.info ?: "Processing finished"
-                    current.copy(running = false, backgroundWork = false, stage = "", progress = null,
+                    current.copy(running = false, backgroundWork = false, stage = "", progress = null, liveTranscript = null,
                         jobTrace = if (background) current.recordJob(SystemClock.elapsedRealtime(), finish) else current.jobTrace)
                 }
                 refresh()
@@ -460,6 +468,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun processProject(p: StudioProject, selection: StudioState, check: () -> Unit): String {
+        _state.update { it.copy(liveTranscript = if (p.mode == StudioMode.EXTRACT) null else StudioLiveTranscript(p.title)) }
         val out = store.audioFile(p)
         val reusable = validAudio(p)
         diagnostics.note(if (reusable) "Using completed recovery audio" else "Preparing new audio")
@@ -500,6 +509,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             return NativeAsr.transcribe(out, File(readyDir, preset.model.name), {}, check,
                 recipe = preset.recipe, sensitivity = sensitivity, chronosDropNonverbal = selection.chronosDropNonverbal,
                 onRawCues = if (index == 0) ({ rawFirst = it }) else null,
+                onRecognized = if (index == 0) ({ newCues ->
+                    _state.update { current -> current.copy(liveTranscript = current.liveTranscript?.append(newCues)) }
+                }) else null,
                 alignerModel = chronosTimingModel(preset, selection.chronosAlign)?.let {
                     File(store.modelLocations(listOf(it)), it.name)
                 },
@@ -536,7 +548,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         store.saveCues(p.id, cues)
         store.saveRawJapanese(p.id, rawFirst)
         _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty()) else it }
-        return if (cues.isEmpty()) "No subtitles were found." else {
+        return if (cues.isEmpty()) {
+            if (rawFirst.isEmpty()) "No Japanese subtitles were recognized. Check the selected audio track and sensitivity."
+            else "No lines remained after cleanup. Raw Japanese SRT is available."
+        } else {
             val timing = if (fallbackTotal > 0) " $fallbackTotal cues kept speech-group timing across the selected passes." else ""
             cues.size.toString() + " subtitles ready." + timing
         }
@@ -590,6 +605,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                     val item = withContext(NonCancellable) { queue.claimNext() } ?: break
                     try {
                         check()
+                        _state.update { it.copy(liveTranscript = null) }
                         progress("Opening queued media", null)
                         val mode = if (item.mode == StudioQueueMode.VIDEO) StudioMode.VIDEO else StudioMode.AUDIO
                         val tracks = StudioMedia.audioTracks(ctx, item.uri)

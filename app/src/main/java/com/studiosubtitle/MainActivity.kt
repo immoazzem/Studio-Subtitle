@@ -110,7 +110,7 @@ fun StudioApp(vm: StudioViewModel) {
     var clear by rememberSaveable { mutableStateOf(false) }
     var rerun by rememberSaveable { mutableStateOf(false) }
     var projectTools by rememberSaveable { mutableStateOf(false) }
-    var lastRun by rememberSaveable { mutableStateOf(false) }
+    var jobDetails by rememberSaveable { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.select(uri, StudioMode.valueOf(nextMode))
     }
@@ -131,14 +131,15 @@ fun StudioApp(vm: StudioViewModel) {
     }
     val project = s.active
     val liveJob = s.backgroundWork || s.downloading
-    val editorVisible = project != null && project.mode != StudioMode.EXTRACT && s.savedCues && !liveJob
+    // A model download doesn't touch saved cues. A media job can replace
+    // them, so leave Studio on the project screen until the job finishes.
+    val editorVisible = project != null && project.mode != StudioMode.EXTRACT && s.savedCues && !s.running
     val studioEditorVisible = editorVisible && section == StudioSection.STUDIO
-    val showStudioProgress = liveJob && !s.queueActive && (section == StudioSection.STUDIO ||
-        (s.downloading && section == StudioSection.PIPELINE))
     val available = !s.running && !s.downloading
     val editorSnackbar = remember { SnackbarHostState() }
     LaunchedEffect(project?.id, studioEditorVisible, section, s.error, s.info) {
-        if (studioEditorVisible || section == StudioSection.EXPORT) (s.error ?: s.info)?.let { editorSnackbar.showSnackbar(it) }
+        if (studioEditorVisible || section == StudioSection.EXPORT || section == StudioSection.PIPELINE)
+            (s.error ?: s.info)?.let { editorSnackbar.showSnackbar(it) }
     }
     val shortName = project?.title?.let { it.substringBeforeLast('.', it) }
         ?.ifBlank { "studio-subtitle" } ?: "studio-subtitle"
@@ -168,36 +169,23 @@ fun StudioApp(vm: StudioViewModel) {
     StudioAppearanceTheme(appearance) {
         Scaffold(
             containerColor = StudioBase,
-            bottomBar = { StudioNavigation(section) { itSection -> section = itSection } },
+            bottomBar = {
+                Column {
+                    if (liveJob) StudioLiveJobStrip(s.stage, s.progress, s.downloading, onDetails = { jobDetails = true })
+                    StudioNavigation(section) { section = it }
+                }
+            },
             topBar = {
-                if (!studioEditorVisible && !(section == StudioSection.PIPELINE && !showStudioProgress)) {
+                if (!studioEditorVisible && section != StudioSection.PIPELINE) {
                     val barProject = if (section == StudioSection.STUDIO) project else null
-                    StudioWorkspaceBar(barProject, available, if (showStudioProgress || s.queueActive) jobMonitor else overlay, vm::home,
-                        jobTitle = if (showStudioProgress) "Live job" else if (section != StudioSection.STUDIO) section.label else null,
-                        onTheme = if (liveJob) null else ({ themePicker = true })) {
-                        if (showStudioProgress || s.queueActive) jobMonitor = !jobMonitor else overlay = !overlay
-                    }
+                    StudioWorkspaceBar(barProject, available, overlay, vm::home,
+                        jobTitle = if (section != StudioSection.STUDIO) section.label else null,
+                        onTheme = { themePicker = true }) { overlay = !overlay }
                 }
             }
         ) { pad ->
             Box(Modifier.fillMaxSize().padding(pad)) {
-                if (showStudioProgress) {
-                    StudioProgressScreen(stage = s.stage, progress = s.progress,
-                        onCancel = if (s.backgroundWork) vm::cancel else null,
-                        modifier = Modifier.fillMaxSize(),
-                        notificationAvailable = notificationAllowed && tracking,
-                        startedMs = s.jobStartedMs, download = s.downloading,
-                        extractOnly = project?.mode == StudioMode.EXTRACT && !s.downloading) {
-                        TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
-                        if (jobMonitor) StudioPerformanceMonitor()
-                        if (!notificationAllowed) TextButton(onClick = {
-                            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                        }) { Text("Enable progress notifications") }
-                        else if (!tracking) TextButton(onClick = vm::trackRunningJob) { Text("Track in notifications") }
-                        StudioJobConsole(s.jobTrace)
-                    }
-                } else if (section == StudioSection.PIPELINE) {
+                if (section == StudioSection.PIPELINE) {
                     Column(Modifier.fillMaxSize()) {
                         Box(Modifier.weight(1f)) {
                             StudioPipelineWorkspace(s, vm::setPreset, vm::setSensitivity, vm::setSecondPreset,
@@ -209,6 +197,7 @@ fun StudioApp(vm: StudioViewModel) {
                         if (!s.modelsReady) Button(onClick = ::startModelDownloads, enabled = available,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) { Text("Download selected models") }
                     }
+                    SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (section == StudioSection.QUEUE) {
                     StudioQueueScreen(batch, s.queueActive, s.queuePauseRequested,
                         onAdd = { mode ->
@@ -232,6 +221,7 @@ fun StudioApp(vm: StudioViewModel) {
                                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                         }) { Text("Enable queue notifications") }
                         else if (s.queueActive && !tracking) TextButton(onClick = vm::trackRunningJob) { Text("Track in notifications") }
+                        if (s.queueActive) s.liveTranscript?.let { StudioLiveTranscriptCard(it) }
                         StudioJobConsole(s.jobTrace)
                     }
                 } else if (section == StudioSection.EXPORT) {
@@ -264,24 +254,26 @@ fun StudioApp(vm: StudioViewModel) {
                     }
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else {
-                    if (project == null && !s.running) {
+                    if (project == null) {
                         StudioWorkspaceScreen(s.projects, onImport = { mode ->
                             if (available) {
                                 nextMode = mode.name
                                 picker.launch(if (mode.video) arrayOf("video/*") else arrayOf("audio/*"))
                             }
                         }, onOpen = { p -> if (available) vm.open(p) },
-                            onSettings = { section = StudioSection.PIPELINE })
+                            onSettings = { section = StudioSection.PIPELINE }, canChangeProject = available,
+                            liveTranscript = s.liveTranscript)
                     } else Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        StudioTaskFeedback(s, vm::cancel)
-                        if (s.jobTrace.isNotEmpty()) TextButton(onClick = { lastRun = true }) { Text("Last job details") }
+                        StudioTaskFeedback(s, vm::cancel, showRunning = !liveJob)
+                        s.liveTranscript?.let { StudioLiveTranscriptCard(it) }
+                        if (!liveJob && s.jobTrace.isNotEmpty()) TextButton(onClick = { jobDetails = true }) { Text("Last job details") }
                         if (s.storageAudioCount > 0) TextButton(onClick = { clear = true }, enabled = available) {
                             Text("Clear cached audio (" + s.storageAudioCount + ")")
                         }
-                        if (project != null && !s.running) {
+                        if (project != null) {
                             val needsModel = project.mode != StudioMode.EXTRACT && !s.modelsReady
                             Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(project.mode.title, color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
@@ -313,7 +305,7 @@ fun StudioApp(vm: StudioViewModel) {
                 }
             }
         }
-        if (overlay && !studioEditorVisible && !showStudioProgress) ModalBottomSheet(onDismissRequest = { overlay = false }) {
+        if (overlay && !studioEditorVisible) ModalBottomSheet(onDismissRequest = { overlay = false }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
                 StudioPerformanceMonitor()
                 TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
@@ -336,7 +328,7 @@ fun StudioApp(vm: StudioViewModel) {
                     enabled = available && s.modelsReady) { Text("Transcribe again") }
                 TextButton(onClick = { projectTools = false; themePicker = true }) { Text("App theme") }
                 TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
-                if (s.jobTrace.isNotEmpty()) TextButton(onClick = { projectTools = false; lastRun = true }) {
+                if (s.jobTrace.isNotEmpty()) TextButton(onClick = { projectTools = false; jobDetails = true }) {
                     Text("Pipeline console")
                 }
                 TextButton(onClick = { overlay = !overlay; projectTools = false }) {
@@ -349,10 +341,40 @@ fun StudioApp(vm: StudioViewModel) {
                 StudioThemePicker(appearance) { next -> appearance = next; next.save(context) }
             }
         }
-        if (lastRun) ModalBottomSheet(onDismissRequest = { lastRun = false }) {
-            Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(14.dp)) {
-                TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
-                StudioJobConsole(s.jobTrace, all = true)
+        if (jobDetails) ModalBottomSheet(onDismissRequest = { jobDetails = false }) {
+            if (liveJob) {
+                Column(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { jobDetails = false }, modifier = Modifier.align(Alignment.End).padding(end = 12.dp)) {
+                        Text("Back to workspace")
+                    }
+                    StudioProgressScreen(stage = s.stage, progress = s.progress,
+                        onCancel = if (s.backgroundWork) vm::cancel else null,
+                        modifier = Modifier.heightIn(max = 550.dp),
+                        notificationAvailable = notificationAllowed && tracking,
+                        startedMs = s.jobStartedMs, download = s.downloading,
+                        extractOnly = project?.mode == StudioMode.EXTRACT && !s.downloading) {
+                        Row {
+                            TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
+                            TextButton(onClick = { jobMonitor = !jobMonitor }) {
+                                Text(if (jobMonitor) "Hide stats" else "Show stats")
+                            }
+                        }
+                        s.liveTranscript?.let { StudioLiveTranscriptCard(it) }
+                        if (jobMonitor) StudioPerformanceMonitor()
+                        if (!notificationAllowed) TextButton(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                        }) { Text("Enable progress notifications") }
+                        else if (!tracking) TextButton(onClick = vm::trackRunningJob) { Text("Track in notifications") }
+                        StudioJobConsole(s.jobTrace)
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(14.dp)) {
+                    TextButton(onClick = { jobDetails = false }, modifier = Modifier.align(Alignment.End)) { Text("Back to workspace") }
+                    TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
+                    StudioJobConsole(s.jobTrace, all = true)
+                }
             }
         }
         s.pick?.let { pick ->
@@ -404,18 +426,12 @@ private fun StudioWorkspaceBar(
 }
 
 @Composable
-private fun StudioTaskFeedback(s: StudioState, cancel: () -> Unit) {
-    if (!(s.running || s.downloading || s.error != null || s.info != null)) return
+private fun StudioTaskFeedback(s: StudioState, cancel: () -> Unit, showRunning: Boolean) {
+    if (!(showRunning && s.running) && s.error == null && s.info == null) return
     Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, StudioStroke)) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            if (s.running) ProgressStrip(s.stage, s.progress, cancel)
-            if (s.downloading) {
-                Text(s.stage.ifBlank { "Downloading models" }, style = MaterialTheme.typography.labelLarge)
-                if (s.progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else LinearProgressIndicator(progress = { s.progress ?: 0f }, modifier = Modifier.fillMaxWidth())
-                Text("Downloads continue when you leave the app.", style = MaterialTheme.typography.bodySmall)
-            }
+            if (showRunning && s.running) ProgressStrip(s.stage, s.progress, cancel)
             s.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             s.info?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
         }
@@ -433,7 +449,7 @@ private fun ModelCard(s: StudioState, download: () -> Unit, onPresets: () -> Uni
                 else "One-time setup · " + listOfNotNull(s.preset, s.secondPreset).distinct()
                     .sumOf { it.sizeMb } + " MB for selected weights, plus FireRedVAD")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onPresets, enabled = !s.running && !s.downloading) { Text("Choose preset") }
+                TextButton(onClick = onPresets) { Text(if (s.running || s.downloading) "View preset" else "Choose preset") }
                 if (!s.modelsReady) TextButton(onClick = download, enabled = !s.running && !s.downloading) {
                     Text("Download models")
                 }

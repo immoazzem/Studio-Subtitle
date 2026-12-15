@@ -18,6 +18,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,11 +32,64 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import java.util.Locale
 
 
+
+/** Independent of the selected tab. Only an explicit tap opens job details. */
+@Composable
+internal fun StudioLiveJobStrip(stage: String, progress: Float?, download: Boolean, onDetails: () -> Unit) {
+    val signal = LocalStudioAppearance.current.signal
+    val fraction = progress?.takeIf(Float::isFinite)?.coerceIn(0f, 1f)
+    Surface(color = StudioRaised, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 3.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (download) "MODEL DOWNLOAD" else "ACTIVE JOB", color = signal,
+                        fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
+                    Text(stage.ifBlank { "Preparing…" }, color = StudioInk, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                }
+                fraction?.let {
+                    Text("${(it * 100).toInt()}%", color = StudioBlue, fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(onClick = onDetails) { Text("Job details") }
+            }
+            if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = signal, trackColor = StudioPanel)
+            else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(),
+                color = signal, trackColor = StudioPanel)
+        }
+    }
+}
+
+/** A local, bounded first-pass preview. Text never enters the shared diagnostic log. */
+@Composable
+internal fun StudioLiveTranscriptCard(transcript: StudioLiveTranscript) {
+    Surface(Modifier.fillMaxWidth(), color = StudioPanel, shape = RoundedCornerShape(14.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("LIVE JAPANESE", color = StudioBlue, fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelSmall)
+            Text(transcript.title, color = StudioInk, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall)
+            Text(if (transcript.total == 0) "Waiting for the first recognized line…"
+                else "${transcript.total} recognized · first-pass preview, before cleanup",
+                color = StudioMuted, style = MaterialTheme.typography.bodySmall)
+            transcript.recent.asReversed().forEach { cue ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(editorTime(cue.startMs), color = StudioBlue, fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall)
+                    Text(cue.text, color = StudioInk, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun StudioProgressScreen(
@@ -147,7 +202,7 @@ internal fun studioProgressStep(stage: String, download: Boolean, extractOnly: B
         download -> if (label.startsWith("verif") || label.endsWith(" is ready")) 1 else 0
         extractOnly -> if ("extract" in label) 1 else 0
         label.startsWith("saving") || label.startsWith("merging") -> 2
-        label.startsWith("transcrib") || "speech" in label || label.startsWith("loading") || label.startsWith("pass ") -> 1
+        label.startsWith("transcrib") || label.startsWith("aligning") || "speech" in label || label.startsWith("loading") || label.startsWith("pass ") -> 1
         else -> 0
     }
 }

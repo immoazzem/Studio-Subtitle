@@ -77,9 +77,9 @@ internal fun StudioPipelineWorkspace(
                 }
                 PresetStage("SAVED CONFIGURATIONS")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { name = ""; saveError = null; saving = true }) { Text("Save current") }
+                    TextButton(enabled = canConfigure, onClick = { name = ""; saveError = null; saving = true }) { Text("Save current") }
                     if (state.savedPresets.isNotEmpty()) Box {
-                        TextButton(onClick = { savedMenu = true }) { Text("Load saved") }
+                        TextButton(enabled = canConfigure, onClick = { savedMenu = true }) { Text("Load saved") }
                         DropdownMenu(expanded = savedMenu, onDismissRequest = { savedMenu = false }) {
                             state.savedPresets.forEach { preset ->
                                 DropdownMenuItem(text = { Text(preset.label) }, onClick = {
@@ -109,11 +109,12 @@ internal fun StudioPipelineWorkspace(
                     FilterChip(selected = editingSecond, onClick = {
                         if (state.secondPreset == null) onSecondPreset(if (state.preset == StudioPreset.KotobaQ5) StudioPreset.TurboQ8 else StudioPreset.KotobaQ5)
                         second = true
-                    }, label = { Text(if (state.secondPreset == null) "Add pass 2" else "Pass 2") })
+                    }, enabled = canConfigure || state.secondPreset != null,
+                        label = { Text(if (state.secondPreset == null) "Add pass 2" else "Pass 2") })
                 }
                 if (state.secondPreset != null) {
                     Box {
-                        TextButton(onClick = { mergeMenu = true }) { Text("Merge: " + state.mergeStrategy.displayName()) }
+                        TextButton(enabled = canConfigure, onClick = { mergeMenu = true }) { Text("Merge: " + state.mergeStrategy.displayName()) }
                         DropdownMenu(expanded = mergeMenu, onDismissRequest = { mergeMenu = false }) {
                             EnsembleMerge.Strategy.entries.forEach { strategy ->
                                 DropdownMenuItem(text = { Text(strategy.displayName()) }, onClick = {
@@ -123,7 +124,7 @@ internal fun StudioPipelineWorkspace(
                             }
                         }
                     }
-                    TextButton(onClick = { second = false; onSecondPreset(null) }) { Text("Remove pass 2") }
+                    TextButton(enabled = canConfigure, onClick = { second = false; onSecondPreset(null) }) { Text("Remove pass 2") }
                     Text("Passes run one after the other using Android models only. This is not the default desktop pairing.",
                         style = MaterialTheme.typography.bodySmall)
                 }
@@ -169,7 +170,7 @@ internal fun StudioPipelineWorkspace(
                         NativeSensitivity.Aggressive -> "Includes more quiet speech, but may pick up background sounds."
                     }
                     PresetOption(selectedSensitivity == profile,
-                        { if (editingSecond) onSecondSensitivity(profile) else onSensitivity(profile) }) {
+                        { if (editingSecond) onSecondSensitivity(profile) else onSensitivity(profile) }, enabled = canConfigure) {
                         Text(profile.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(detail, style = MaterialTheme.typography.bodySmall)
                     }
@@ -179,7 +180,7 @@ internal fun StudioPipelineWorkspace(
                 StudioPreset.entries.filterNot { it.recipe.isChronos }.forEach { preset ->
                     val source = preset.model.url.substringAfter("huggingface.co/", "").substringBefore("/resolve/")
                     PresetOption(selectedPreset == preset,
-                        { if (editingSecond) onSecondPreset(preset) else onPreset(preset) }) {
+                        { if (editingSecond) onSecondPreset(preset) else onPreset(preset) }, enabled = canConfigure) {
                         PresetStage("${preset.format.substringBefore(" · ")}  /  ${preset.sizeMb} MB")
                         Text(preset.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         if (source.isNotEmpty()) Text(source, style = MaterialTheme.typography.labelSmall,

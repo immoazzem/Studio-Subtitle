@@ -72,6 +72,7 @@ object NativeAsr {
         chronosDropNonverbal: Boolean = true,
         alignerModel: File? = null,
         onAlignment: ((aligned: Int, total: Int) -> Unit)? = null,
+        onRecognized: ((List<Cue>) -> Unit)? = null,
     ): List<Cue> {
         require(model.name in recipe.modelFiles) { "The selected model does not belong to ${recipe.modelLabel}." }
         require(model.isFile && model.length() > 0) { "Download the ${recipe.modelLabel} model first." }
@@ -157,13 +158,14 @@ object NativeAsr {
             else -> openWhisper(model.absolutePath, threads)
         }
         val cues = mutableListOf<Cue>()
-        val rawCues = onRawCues?.let { mutableListOf<Cue>() }
+        val rawCues = if (onRawCues != null || onRecognized != null) mutableListOf<Cue>() else null
         try {
             onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, null)
             for ((i, group) in groups.withIndex()) {
                 checkCancelled()
                 onUnit?.invoke(NativeSpeechPhase.RECOGNIZE, i + 1, groups.size)
                 val audio = StudioMedia.readWavWindow(wav, group.start, (group.end - group.start).toInt())
+                val rawBefore = rawCues?.size ?: 0
                 if (isAnime) {
                     // ChronosJAV prepends silence for the text model only. Do not
                     // include these 200 ms in the cue's audio timeline.
@@ -192,6 +194,9 @@ object NativeAsr {
                     val bytes = decode(session, audio)
                     checkCancelled()
                     cues += nativeCues(bytes, group.start / 16, group.end / 16, rawCues)
+                }
+                if (rawCues != null && rawCues.size > rawBefore) {
+                    onRecognized?.invoke(rawCues.subList(rawBefore, rawCues.size).toList())
                 }
                 progress(.2f + (if (alignerModel == null) .8f else .6f) * (i + 1) / groups.size)
                 onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, (i + 1f) / groups.size)

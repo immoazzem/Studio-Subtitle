@@ -25,3 +25,8 @@ Use recordings you have permission to process. A short Japanese voice clip with 
 - Transcribe one Japanese clip using ChronosJAV in VAD-only mode. Save both raw and final SRT.
 - Enable **Japanese forced alignment** in Pipeline; confirm the in-app model download verifies the extra 232 MB. Retry after dismissing or backgrounding the app during the download. Run the same clip offline. Confirm the Aligning Japanese subtitles stage in the app and in notifications after pressing Home.
 - Check that the raw SRT is byte-identical to the prior run when recognition is deterministic. Final cue starts may move but must stay within their original speech group; cue ends stay fixed. Short or invalid timings must fall back without dropping text. Check the Copy debug log counts and compare peak RAM and temperature on the S24 Ultra.
+
+### Navigation during work and live Japanese preview
+
+- In Pipeline, start a model download. Switch to Studio, Queue and Export and back to Pipeline while the progress strip is active. Each tab should show its own content. Tap **Job details** and then **Back to workspace**; you should return to the same tab and the download should not restart.
+- Run a multi-line Japanese file. While it is running, open Studio and check **Live Japanese**, then switch tabs and return. Completed first-pass lines should appear one group at a time. They are a preview, not the cleaned/timed result. After the job, Studio should open the finished Script list. If cleanup removes every line, the app should still offer the Raw Japanese SRT when raw lines exist.

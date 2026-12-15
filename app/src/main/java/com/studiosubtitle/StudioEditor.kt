@@ -274,8 +274,13 @@ fun StudioEditor(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (cues.isEmpty()) item {
-                            Text("No captions yet. Select Add to write a cue.", color = StudioMuted,
-                                style = MaterialTheme.typography.bodyMedium)
+                            Column {
+                                Text(if (onSaveRawJapanese != null) "No lines remained after cleanup. Raw Japanese is available."
+                                    else "No captions yet. Select Add to write a cue.", color = StudioMuted,
+                                    style = MaterialTheme.typography.bodyMedium)
+                                if (onSaveRawJapanese != null)
+                                    TextButton(onClick = onSaveRawJapanese) { Text("Save Raw Japanese SRT") }
+                            }
                         }
                         itemsIndexed(cues) { index, cue ->
                             val shape = RoundedCornerShape(12.dp)

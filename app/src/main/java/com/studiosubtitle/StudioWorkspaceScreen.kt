@@ -33,6 +33,8 @@ fun StudioWorkspaceScreen(
     onOpen: (StudioProject) -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    canChangeProject: Boolean = true,
+    liveTranscript: StudioLiveTranscript? = null,
 ) {
     val recent = projects.maxByOrNull { it.opened }
     val border = StudioStroke
@@ -46,6 +48,7 @@ fun StudioWorkspaceScreen(
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
+        if (liveTranscript != null) item("live-japanese") { StudioLiveTranscriptCard(liveTranscript) }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -83,7 +86,7 @@ fun StudioWorkspaceScreen(
                 }
                 EditorRule()
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    EditorIconButton("Open latest project", EditorIcon.PLAY, 42.dp, enabled = recent != null) {
+                    EditorIconButton("Open latest project", EditorIcon.PLAY, 42.dp, enabled = canChangeProject && recent != null) {
                         recent?.let(onOpen)
                     }
                     Text(recent?.title ?: "No media selected", modifier = Modifier.weight(1f),
@@ -96,12 +99,12 @@ fun StudioWorkspaceScreen(
         }
         item {
             EditorButton("Import video", EditorIcon.PLUS, Modifier.fillMaxWidth().height(48.dp),
-                primary = true, onClick = { onImport(StudioMode.VIDEO) })
+                primary = true, enabled = canChangeProject, onClick = { onImport(StudioMode.VIDEO) })
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 EditorButton("Import audio", EditorIcon.PLUS, Modifier.weight(1f).height(44.dp),
-                    onClick = { onImport(StudioMode.AUDIO) })
+                    enabled = canChangeProject, onClick = { onImport(StudioMode.AUDIO) })
                 EditorButton("Extract audio", EditorIcon.EXPORT, Modifier.weight(1f).height(44.dp),
-                    onClick = { onImport(StudioMode.EXTRACT) })
+                    enabled = canChangeProject, onClick = { onImport(StudioMode.EXTRACT) })
             }
         }
         item {
@@ -112,7 +115,7 @@ fun StudioWorkspaceScreen(
         }
         items(projects, key = { it.id }) { project ->
             Row(Modifier.fillMaxWidth().clip(shape).border(1.dp, border, shape).background(surface)
-                .clickable(role = Role.Button) { onOpen(project) }.padding(12.dp),
+                .clickable(enabled = canChangeProject, role = Role.Button) { onOpen(project) }.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.size(40.dp).background(raised, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center) {
