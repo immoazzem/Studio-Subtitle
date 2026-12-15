@@ -40,6 +40,9 @@ internal class StudioDebugLog(context: Context) {
         events.clear()
         val second = settings.secondPreset?.let { " / " + it.label + " (" + settings.secondSensitivity.name + ")" } ?: ""
         title = base() + "Job: $kind\nPasses: " + settings.preset.label + " (" + settings.sensitivity.name + ")" + second + "\n"
+        if (settings.preset.recipe.isChronos || settings.secondPreset?.recipe?.isChronos == true) {
+            title += if (settings.chronosAlign) "ChronosJAV timing: wav2vec2-ja with VAD fallback\n" else "ChronosJAV timing: VAD-only\n"
+        }
         persist()
     }
 

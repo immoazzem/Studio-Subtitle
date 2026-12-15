@@ -202,7 +202,7 @@ fun StudioApp(vm: StudioViewModel) {
                         Box(Modifier.weight(1f)) {
                             StudioPipelineWorkspace(s, vm::setPreset, vm::setSensitivity, vm::setSecondPreset,
                                 vm::setSecondSensitivity, vm::setMergeStrategy, vm::saveNamedPreset, vm::loadNamedPreset,
-                                vm::setChronosDropNonverbal) {
+                                vm::setChronosDropNonverbal, vm::setChronosAlignment) {
                                 section = StudioSection.STUDIO
                             }
                         }

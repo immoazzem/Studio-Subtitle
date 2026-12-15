@@ -406,3 +406,77 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_studiosubtitle_NativeAsr_closeChronosQwen(JNIEnv*, jobject, jlong handle) {
     if (handle) crispasr_session_close(from_handle<crispasr_session>(handle));
 }
+
+// Optional ChronosJAV text alignment, distinct from Qwen/Anime recognition.
+// All returned times are centiseconds local to the supplied mono 16 kHz PCM.
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_studiosubtitle_NativeAsr_nativeAlignJapanese(
+        JNIEnv* env, jobject, jstring model_path, jfloatArray input, jbyteArray transcript_utf8, jint threads) {
+    if (!model_path || !input || !transcript_utf8) {
+        fail(env, "Missing Japanese aligner model, audio, or transcript.");
+        return nullptr;
+    }
+    const jsize count = env->GetArrayLength(input);
+    const jsize text_size = env->GetArrayLength(transcript_utf8);
+    if (count > 16000 * 30 || text_size > 16 * 1024) {
+        fail(env, "Japanese alignment input exceeds a speech group's bounds.");
+        return nullptr;
+    }
+    if (count < 3200 || text_size == 0) return nullptr; // Matches upstream 0.2 s guard.
+    UTF path(env, model_path);
+    if (!path.ptr) return nullptr;
+    try {
+        constexpr const char* expected = "wav2vec2-large-xlsr-53-japanese-q4_k.gguf";
+        const std::string file(path.ptr);
+        if (file.substr(file.find_last_of("/\\") + 1) != expected) {
+            fail(env, "Expected the canonical wav2vec2-ja GGUF model file.");
+            return nullptr;
+        }
+        std::string transcript(static_cast<size_t>(text_size), '\0');
+        env->GetByteArrayRegion(transcript_utf8, 0, text_size, reinterpret_cast<jbyte*>(transcript.data()));
+        if (env->ExceptionCheck()) return nullptr;
+        if (transcript.find('\0') != std::string::npos) {
+            fail(env, "Japanese alignment transcript contains an embedded NUL.");
+            return nullptr;
+        }
+        const auto pcm = samples(env, input);
+        if (env->ExceptionCheck()) return nullptr;
+
+        // CrispASR serializes access to its process-wide cached aligner. A
+        // null result is legitimate; Kotlin keeps the original VAD timing.
+        // The ABI exposes no in-call cancel or calibrated confidence.
+        using Aligned = std::unique_ptr<crispasr_align_result, decltype(&crispasr_align_result_free)>;
+        const Aligned measured(crispasr_align_words_abi(path.ptr, transcript.c_str(), pcm.data(), count,
+                                      0, std::clamp<int>(threads, 1, 8)), crispasr_align_result_free);
+        if (!measured) return nullptr;
+        const int words = crispasr_align_result_n_words(measured.get());
+        if (words <= 0) return nullptr;
+
+        std::vector<jbyte> out;
+        put(out, words, 4);
+        for (int w = 0; w < words; ++w) {
+            record(out, crispasr_align_result_word_t0(measured.get(), w),
+                   crispasr_align_result_word_t1(measured.get(), w),
+                   crispasr_align_result_word_text(measured.get(), w));
+            const int characters = crispasr_align_result_n_characters(measured.get(), w);
+            put(out, characters, 4);
+            for (int c = 0; c < characters; ++c) {
+                record(out, crispasr_align_result_character_t0(measured.get(), w, c),
+                       crispasr_align_result_character_t1(measured.get(), w, c),
+                       crispasr_align_result_character_text(measured.get(), w, c));
+            }
+        }
+        auto bytes = env->NewByteArray(static_cast<jsize>(out.size()));
+        if (bytes) env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(out.size()), out.data());
+        return bytes;
+    } catch (const std::exception&) {
+        fail(env, "Native error while aligning Japanese text.");
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_studiosubtitle_NativeAsr_nativeClearJapaneseAlignerCache(JNIEnv*, jobject) {
+    // Waits for any in-flight alignment; call only once the stage is finished.
+    crispasr_free_aligner_cache();
+}

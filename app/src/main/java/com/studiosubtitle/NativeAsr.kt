@@ -46,7 +46,7 @@ enum class NativeSensitivity(internal val threshold: Float, internal val minSpee
  * preview uses this as a fallback for ChronosJAV's default WhisperSeg/TEN.
  * Fixed analysis windows replace Python semantic scenes, so this is not parity.
  */
-enum class NativeSpeechPhase { DETECT, LOAD_MODEL, RECOGNIZE }
+enum class NativeSpeechPhase { DETECT, LOAD_MODEL, RECOGNIZE, ALIGN }
 
 fun interface NativeDecodeControl {
     fun update(percent: Int): Boolean
@@ -70,11 +70,20 @@ object NativeAsr {
         onPhase: ((NativeSpeechPhase, Float?) -> Unit)? = null,
         onUnit: ((NativeSpeechPhase, Int, Int) -> Unit)? = null,
         chronosDropNonverbal: Boolean = true,
+        alignerModel: File? = null,
+        onAlignment: ((aligned: Int, total: Int) -> Unit)? = null,
     ): List<Cue> {
         require(model.name in recipe.modelFiles) { "The selected model does not belong to ${recipe.modelLabel}." }
         require(model.isFile && model.length() > 0) { "Download the ${recipe.modelLabel} model first." }
         val vadModel = File(model.parentFile, VAD_FILENAME)
         require(vadModel.isFile && vadModel.length() > 0) { "Download the FireRed speech detector first." }
+        if (alignerModel != null) {
+            require(recipe.isChronos) { "Japanese alignment is supported only for ChronosJAV." }
+            val expected = StudioModels.japaneseAligner
+            require(alignerModel.name == expected.name && alignerModel.isFile && alignerModel.length() == expected.bytes) {
+                "Download the Japanese timing model first."
+            }
+        }
         val count = StudioMedia.wavSampleCount(wav)
         if (count < RATE / 5) {
             onRawCues?.invoke(emptyList())
@@ -184,7 +193,7 @@ object NativeAsr {
                     checkCancelled()
                     cues += nativeCues(bytes, group.start / 16, group.end / 16, rawCues)
                 }
-                progress(.2f + .8f * (i + 1) / groups.size)
+                progress(.2f + (if (alignerModel == null) .8f else .6f) * (i + 1) / groups.size)
                 onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, (i + 1f) / groups.size)
             }
         } finally {
@@ -195,11 +204,38 @@ object NativeAsr {
             }
         }
         if (rawCues != null) onRawCues?.invoke(rawCues)
-        // The explicit upstream VAD-only + regroup-off route keeps the
-        // detected group edges, without the classic Whisper cue postprocessor.
+        // ASR is already closed: avoid keeping both model working sets in RAM.
+        if (alignerModel != null && cues.isNotEmpty()) {
+            var aligned = 0
+            onPhase?.invoke(NativeSpeechPhase.ALIGN, null)
+            try {
+                for (i in cues.indices) {
+                    checkCancelled()
+                    val raw = cues[i]
+                    onUnit?.invoke(NativeSpeechPhase.ALIGN, i + 1, cues.size)
+                    val audio = StudioMedia.readWavWindow(wav, raw.startMs * 16, ((raw.endMs - raw.startMs) * 16).toInt())
+                    val payload = nativeAlignJapanese(alignerModel.absolutePath, audio, raw.text.toByteArray(Charsets.UTF_8), threads)
+                    checkCancelled()
+                    if (payload != null) {
+                        val timed = ChronosAlignment.apply(raw, payload)
+                        if (timed.aligned) { cues[i] = timed.cue; aligned++ }
+                    }
+                    val fraction = (i + 1f) / cues.size
+                    progress(.8f + .2f * fraction)
+                    onPhase?.invoke(NativeSpeechPhase.ALIGN, fraction)
+                }
+            } finally {
+                nativeClearJapaneseAlignerCache()
+            }
+            onAlignment?.invoke(aligned, cues.size)
+        }
+        progress(1f)
+        // Keep ChronosJAV groups with regrouping off. Default timing stays VAD-only.
         return if (recipe.isChronos) cues else cleanupCues(cues)
     }
 
+    private external fun nativeAlignJapanese(path: String, pcm: FloatArray, transcriptUtf8: ByteArray, threads: Int): ByteArray?
+    private external fun nativeClearJapaneseAlignerCache()
     private external fun openWhisper(path: String, threads: Int): Long
     private external fun closeWhisper(handle: Long)
     private external fun decode(handle: Long, audio: FloatArray): ByteArray

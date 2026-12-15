@@ -19,3 +19,9 @@ Use recordings you have permission to process. A short Japanese voice clip with 
 12. **Short audio regression:** On a cold start select Turbo Q8 and transcribe the same 30-second Japanese clip as before. Record runtime from job start through first completed speech chunk and final SRT. Repeat once warm, then compare to 0.1.5/0.1.6 on the same phone, model, and clip. While working, copy the debug log and ensure it shows timing and duration but no filenames, media, or caption text. Repeat with Anime-Whisper and test Cancel during a native speech chunk; normal Whisper still cancels between chunks.
 
 13. **ChronosJAV preview:** Run both engines on the same short permitted Japanese clip; record download size, elapsed time and RAM. Compare raw and processed subtitles. No cue should move because of Anime's 200 ms model-input silence. Use the documented explicit FireRed desktop comparison, not the stock WhisperSeg route, and report segmentation differences. Confirm model verification, regular Turbo behavior, and that the nonverbal toggle changes final captions only.
+
+### Optional ChronosJAV timing
+
+- Transcribe one Japanese clip using ChronosJAV in VAD-only mode. Save both raw and final SRT.
+- Enable **Japanese forced alignment** in Pipeline; confirm the in-app model download verifies the extra 232 MB. Retry after dismissing or backgrounding the app during the download. Run the same clip offline. Confirm the Aligning Japanese subtitles stage in the app and in notifications after pressing Home.
+- Check that the raw SRT is byte-identical to the prior run when recognition is deterministic. Final cue starts may move but must stay within their original speech group; cue ends stay fixed. Short or invalid timings must fall back without dropping text. Check the Copy debug log counts and compare peak RAM and temperature on the S24 Ultra.

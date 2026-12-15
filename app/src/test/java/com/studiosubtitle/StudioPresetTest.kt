@@ -2,13 +2,14 @@ package com.studiosubtitle
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class StudioPresetTest {
     @Test fun nativeRoutesUseOnlyTheirOwnPinnedWeights() {
         assertEquals(11, StudioPreset.entries.size)
         assertEquals(6, StudioPreset.entries.map { it.recipe }.toSet().size)
-        assertEquals(11, StudioPreset.allFiles.size)
+        assertEquals(12, StudioPreset.allFiles.size)
         StudioPreset.entries.forEach { preset ->
             assertTrue(preset.model.name in preset.recipe.modelFiles)
             assertTrue(preset.model.sha.matches(Regex("[a-f0-9]{64}")))
@@ -17,5 +18,16 @@ class StudioPresetTest {
         assertEquals("whisper-turbo-q8.bin", StudioPreset.TurboQ8.model.name)
         assertEquals(StudioPreset.AnimeQ5.model, StudioPreset.ChronosAnimeQ5.model)
         assertTrue(StudioPreset.ChronosQwenQ4.recipe.isChronos)
+    }
+    @Test fun japaneseTimingIsOptInAndOnlyForChronosRecipes() {
+        val aligner = StudioModels.japaneseAligner
+        assertEquals(231505920L, aligner.bytes)
+        assertEquals(1, StudioPreset.allFiles.count { it == aligner })
+        assertTrue(aligner.url.contains("/resolve/16c3b21fe7858426806f4bf795578497e0b5dad2/"))
+        for (preset in StudioPreset.entries) {
+            assertNull(chronosTimingModel(preset, enabled = false))
+            assertEquals(if (preset.recipe.isChronos) aligner else null, chronosTimingModel(preset, enabled = true))
+            assertTrue(aligner !in preset.required)
+        }
     }
 }

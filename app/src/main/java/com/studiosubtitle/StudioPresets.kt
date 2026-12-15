@@ -23,8 +23,8 @@ enum class StudioPreset(
     KotobaF16("Kotoba Whisper v2.0", "F16 · desktop default", NativeRecipe.Kotoba, kotoba(
         "ggml-kotoba-whisper-v2.0.bin", 1519521155, "eff70a8a236e731abba774ba71e1f6d0fce53302137208c32207e694e0bf4546")),
     AnimeQ5("Anime-Whisper", "Q5 · lightweight path", NativeRecipe.AnimeWhisper, animeModel()),
-    ChronosAnimeQ5("ChronosJAV · Anime-Whisper", "Q5 · VAD-only", NativeRecipe.ChronosAnime, animeModel()),
-    ChronosQwenQ4("ChronosJAV · Qwen3-ASR 1.7B", "Q4_K · VAD-only", NativeRecipe.ChronosQwen, StudioModels.Model(
+    ChronosAnimeQ5("ChronosJAV · Anime-Whisper", "Q5 · Japanese ASR", NativeRecipe.ChronosAnime, animeModel()),
+    ChronosQwenQ4("ChronosJAV · Qwen3-ASR 1.7B", "Q4_K · Japanese ASR", NativeRecipe.ChronosQwen, StudioModels.Model(
         "qwen3-asr-1.7b-q4_k.gguf",
         "https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/resolve/e03b1343bb603f92efe9318381465c080634f4f6/qwen3-asr-1.7b-q4_k.gguf",
         1607208832, "c63ddb13133829495c8317f5135b2b3a81dd5e4c5f9e3691f5e18c1b87ed8626"));
@@ -32,7 +32,7 @@ enum class StudioPreset(
     val required: List<StudioModels.Model> get() = listOf(model, StudioModels.vad)
     val sizeMb: Long get() = (model.bytes + 500000L) / 1000000L
     companion object {
-        val allFiles: List<StudioModels.Model> get() = (entries.map { it.model } + StudioModels.vad).distinctBy { it.name }
+        val allFiles: List<StudioModels.Model> get() = (entries.map { it.model } + listOf(StudioModels.vad, StudioModels.japaneseAligner)).distinctBy { it.name }
     }
 }
 
@@ -49,3 +49,7 @@ private fun animeModel() = StudioModels.Model(
     "https://huggingface.co/Aratako/anime-whisper-ggml/resolve/35b467f144c62a3ab2d84bfbb517d6af5135444a/ggml-anime-whisper-q5_0.bin",
     537819875, "d5b6111bc84107bc641413516a9af083820014ea175ae3a42be05499b86d155c"
 )
+
+/** The optional timing model never becomes a dependency of classic or default VAD-only recipes. */
+internal fun chronosTimingModel(preset: StudioPreset, enabled: Boolean): StudioModels.Model? =
+    StudioModels.japaneseAligner.takeIf { enabled && preset.recipe.isChronos }

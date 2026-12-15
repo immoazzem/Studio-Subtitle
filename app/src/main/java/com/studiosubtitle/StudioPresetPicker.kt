@@ -27,6 +27,7 @@ internal fun StudioPipelineWorkspace(
     onSaveNamed: (String) -> String?,
     onLoadNamed: (StudioSavedPreset) -> Unit,
     onChronosDropNonverbal: (Boolean) -> Unit,
+    onChronosAlignment: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var second by remember { mutableStateOf(false) }
@@ -67,6 +68,9 @@ internal fun StudioPipelineWorkspace(
                             ?: "Single pass", style = MaterialTheme.typography.bodySmall)
                         if (secondModel != null) Text("Merge · " + state.mergeStrategy.displayName(),
                             style = MaterialTheme.typography.bodySmall)
+                        if (state.preset.recipe.isChronos || secondModel?.recipe?.isChronos == true)
+                            Text(if (state.chronosAlign) "ChronosJAV timing · Japanese forced alignment" else "ChronosJAV timing · VAD-only",
+                                style = MaterialTheme.typography.bodySmall)
                         Text("Japanese audio → FireRed speech detection → local transcription → subtitles",
                             style = MaterialTheme.typography.bodySmall)
                     }
@@ -125,8 +129,8 @@ internal fun StudioPipelineWorkspace(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 PresetStage(if (editingSecond) "PASS 2 / CHRONOSJAV" else "PASS 1 / CHRONOSJAV")
-                Text("Native Android preview · FireRedVAD · VAD-only", style = MaterialTheme.typography.titleSmall)
-                Text("Choose a real recognition engine. Both options time one subtitle to each detected speech group. No separate aligner is loaded.",
+                Text("Native Android preview · FireRedVAD", style = MaterialTheme.typography.titleSmall)
+                Text("Both engines produce one Japanese subtitle per detected speech group. Choose how to time those cues below.",
                     style = MaterialTheme.typography.bodySmall)
                 StudioPreset.entries.filter { it.recipe.isChronos }.forEach { preset ->
                     PresetOption(selectedPreset == preset, { choosePreset(preset) }, enabled = canConfigure) {
@@ -145,8 +149,16 @@ internal fun StudioPipelineWorkspace(
                         }
                         Switch(checked = state.chronosDropNonverbal, enabled = canConfigure, onCheckedChange = onChronosDropNonverbal)
                     }
-                    Text("Uses the selectable desktop FireRed / VAD-only route with a mobile windowed scan. Not the desktop WhisperSeg/TEN, semantic-scene, or aligner routes.",
-                        style = MaterialTheme.typography.bodySmall)
+                    PresetStage("SUBTITLE TIMING / BOTH CHRONOSJAV PASSES")
+                    PresetOption(!state.chronosAlign, { onChronosAlignment(false) }, enabled = canConfigure) {
+                        Text("VAD-only", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Faster. Use the detected speech-group boundaries.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    PresetOption(state.chronosAlign, { onChronosAlignment(true) }, enabled = canConfigure) {
+                        Text("Japanese forced alignment · 232 MB", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Run wav2vec2-ja after transcription to refine cue starts. Unusable timings fall back to the speech group. Raw Japanese export is unchanged.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 PresetStage(if (editingSecond) "PASS 2 / SPEECH DETECTION" else "PASS 1 / SPEECH DETECTION")
@@ -193,7 +205,7 @@ internal fun StudioPipelineWorkspace(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 5.dp))
                 PresetStage("DESKTOP FEATURES / NOT AVAILABLE ON ANDROID")
-                Text("ChronosJAV WhisperSeg/TEN, semantic scene detection, forced alignment and timing models; classic Balanced/Fidelity/Fast/Faster, Transformers, and other GGUF engines.",
+                Text("ChronosJAV WhisperSeg/TEN, semantic scene detection and Whisper timestamp-model timing; classic Balanced/Fidelity/Fast/Faster, Transformers, and other GGUF engines.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("These Android recipes use fixed analysis windows instead of the original desktop semantic scenes.",
                     style = MaterialTheme.typography.bodySmall)

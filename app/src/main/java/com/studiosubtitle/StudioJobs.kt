@@ -41,6 +41,7 @@ data class StudioSavedPreset(
     val label: String, val first: StudioPreset, val firstSensitivity: NativeSensitivity,
     val second: StudioPreset?, val secondSensitivity: NativeSensitivity, val merge: EnsembleMerge.Strategy,
     val chronosDropNonverbal: Boolean = true,
+    val chronosAlign: Boolean = false,
 )
 
 data class StudioJobEvent(val elapsedMs: Long, val label: String)
@@ -63,6 +64,7 @@ data class StudioState(
     val jobTrace: List<StudioJobEvent> = emptyList(),
     val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
     val chronosDropNonverbal: Boolean = true,
+    val chronosAlign: Boolean = false,
 )
 
 private fun sha256(input: String): String = MessageDigest.getInstance("SHA-256")
@@ -169,6 +171,9 @@ object StudioModels {
     val vad = Model("firered-vad.gguf",
         "https://huggingface.co/cstr/firered-vad-GGUF/resolve/f965baa5daf11f6dbad5fd10068455666980c717/firered-vad.gguf",
         2357952, "72d37db1a5d2a9db386d1452b3f54d13f97bea79710105fc65acd050ea7db600")
+    val japaneseAligner = Model("wav2vec2-large-xlsr-53-japanese-q4_k.gguf",
+        "https://huggingface.co/cstr/wav2vec2-large-xlsr-53-japanese-GGUF/resolve/16c3b21fe7858426806f4bf795578497e0b5dad2/wav2vec2-large-xlsr-53-japanese-q4_k.gguf",
+        231505920, "080cf27f2ab700a296ceb9bccd61275ec29424a7eb9a80009f3dd0b10d52f29b")
     val defaults = listOf(speech, vad)
     fun isReady(dir: File, model: Model): Boolean {
         val f = File(dir, model.name)
@@ -197,7 +202,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 NativeSensitivity.valueOf(row.getString("firstSensitivity")),
                 row.optString("second").takeIf(String::isNotEmpty)?.let { StudioPreset.valueOf(it) },
                 NativeSensitivity.valueOf(row.getString("secondSensitivity")),
-                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true))
+                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true), row.optBoolean("chronosAlign", false))
         }
     }.getOrDefault(emptyList())
 
@@ -211,6 +216,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             ?: EnsembleMerge.Strategy.PASS1_PRIMARY,
         savedPresets = savedPresets(),
         chronosDropNonverbal = engineSettings.getBoolean("chronosDropNonverbal", true),
+        chronosAlign = engineSettings.getBoolean("chronosAlign", false),
     ))
     val state = _state.asStateFlow()
     private var work: Job? = null
@@ -335,6 +341,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(chronosDropNonverbal = value) }
     }
 
+    fun setChronosAlignment(value: Boolean) {
+        if (_state.value.running || _state.value.downloading) return
+        engineSettings.edit().putBoolean("chronosAlign", value).apply()
+        _state.update { it.copy(chronosAlign = value, modelsReady = false, error = null, info = null) }
+        viewModelScope.launch(Dispatchers.IO) { refresh() }
+    }
+
     fun saveNamedPreset(input: String): String? {
         val name = input.trim()
         val state = _state.value
@@ -343,12 +356,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (state.savedPresets.any { it.label.equals(name, ignoreCase = true) }) return "That name already exists."
         if (state.savedPresets.size >= 50) return "The 50-preset limit has been reached."
         val next = state.savedPresets + StudioSavedPreset(name, state.preset, state.sensitivity,
-            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal)
+            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal, state.chronosAlign)
         val encoded = JSONArray()
         next.forEach {
             encoded.put(JSONObject().put("label", it.label).put("first", it.first.name)
                 .put("firstSensitivity", it.firstSensitivity.name).put("second", it.second?.name ?: "")
-                .put("secondSensitivity", it.secondSensitivity.name).put("merge", it.merge.id).put("chronosDropNonverbal", it.chronosDropNonverbal))
+                .put("secondSensitivity", it.secondSensitivity.name).put("merge", it.merge.id).put("chronosDropNonverbal", it.chronosDropNonverbal)
+                .put("chronosAlign", it.chronosAlign))
         }
         engineSettings.edit().putString("namedPresets", encoded.toString()).apply()
         _state.update { it.copy(savedPresets = next) }
@@ -360,17 +374,23 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (state.running || state.downloading) return
         engineSettings.edit().putString("preset", saved.first.name)
             .putString("sensitivity", saved.firstSensitivity.name).putString("secondPreset", saved.second?.name)
-            .putString("secondSensitivity", saved.secondSensitivity.name).putString("mergeStrategy", saved.merge.id).putBoolean("chronosDropNonverbal", saved.chronosDropNonverbal).apply()
+            .putString("secondSensitivity", saved.secondSensitivity.name).putString("mergeStrategy", saved.merge.id).putBoolean("chronosDropNonverbal", saved.chronosDropNonverbal)
+            .putBoolean("chronosAlign", saved.chronosAlign).apply()
         _state.update { it.copy(preset = saved.first, sensitivity = saved.firstSensitivity,
             secondPreset = saved.second, secondSensitivity = saved.secondSensitivity,
-            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, modelsReady = false, error = null, info = null) }
+            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, chronosAlign = saved.chronosAlign, modelsReady = false, error = null, info = null) }
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
-    private fun missingModelFiles(state: StudioState): List<StudioModels.Model> =
-        listOfNotNull(state.preset, state.secondPreset).distinct()
-            .filterNot { StudioModels.available(store.modelLocations(it.required), it.required) }
-            .flatMap { it.required }.distinctBy { it.name }
+    private fun missingModelFiles(state: StudioState): List<StudioModels.Model> {
+        val presets = listOfNotNull(state.preset, state.secondPreset).distinct()
+        val speech = presets.filterNot { StudioModels.available(store.modelLocations(it.required), it.required) }
+            .flatMap { it.required }
+        val aligner = StudioModels.japaneseAligner
+        val alignerMissing = presets.any { chronosTimingModel(it, state.chronosAlign) != null } &&
+            !StudioModels.isReady(store.modelLocations(listOf(aligner)), aligner)
+        return (speech + listOfNotNull(aligner.takeIf { alignerMissing })).distinctBy { it.name }
+    }
 
     fun modelSetup() {
         watchModels(restore = false)
@@ -459,6 +479,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val passes = listOf(selection.preset to selection.sensitivity) +
             listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
         var rawFirst = emptyList<Cue>()
+        var fallbackTotal = 0
         fun runPass(index: Int): List<Cue> {
             val (preset, sensitivity) = passes[index]
             val readyDir = store.modelLocations(preset.required)
@@ -472,12 +493,20 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                     NativeSpeechPhase.DETECT -> "Detecting speech"
                     NativeSpeechPhase.LOAD_MODEL -> "Loading " + preset.label
                     NativeSpeechPhase.RECOGNIZE -> "Transcribing Japanese speech"
+                    NativeSpeechPhase.ALIGN -> "Aligning Japanese subtitles"
                 }
                 progress(label + part + pass, lastFraction)
             }
             return NativeAsr.transcribe(out, File(readyDir, preset.model.name), {}, check,
                 recipe = preset.recipe, sensitivity = sensitivity, chronosDropNonverbal = selection.chronosDropNonverbal,
                 onRawCues = if (index == 0) ({ rawFirst = it }) else null,
+                alignerModel = chronosTimingModel(preset, selection.chronosAlign)?.let {
+                    File(store.modelLocations(listOf(it)), it.name)
+                },
+                onAlignment = { aligned, total ->
+                    fallbackTotal += total - aligned
+                    diagnostics.note("Japanese timing: $aligned/$total aligned; ${total - aligned} kept speech-group timing")
+                },
                 onPhase = { phase, fraction ->
                     if (previousPhase != phase) { part = ""; previousPhase = phase }
                     lastFraction = fraction?.takeIf { it > 0f }
@@ -486,7 +515,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 onUnit = { phase, index, total ->
                     if (previousPhase != phase) lastFraction = null
                     previousPhase = phase
-                    part = if (phase == NativeSpeechPhase.DETECT) " · Window $index/$total" else " · Chunk $index/$total"
+                    part = when (phase) {
+                        NativeSpeechPhase.DETECT -> " · Window $index/$total"
+                        NativeSpeechPhase.ALIGN -> " · Cue $index/$total"
+                        else -> " · Chunk $index/$total"
+                    }
                     showPhase(phase)
                 })
         }
@@ -503,7 +536,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         store.saveCues(p.id, cues)
         store.saveRawJapanese(p.id, rawFirst)
         _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty()) else it }
-        return if (cues.isEmpty()) "No subtitles were found." else cues.size.toString() + " subtitles ready."
+        return if (cues.isEmpty()) "No subtitles were found." else {
+            val timing = if (fallbackTotal > 0) " $fallbackTotal cues kept speech-group timing across the selected passes." else ""
+            cues.size.toString() + " subtitles ready." + timing
+        }
     }
 
     internal fun addBatchFiles(mode: StudioQueueMode, files: List<Uri>) {
