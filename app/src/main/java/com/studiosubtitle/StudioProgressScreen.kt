@@ -102,6 +102,7 @@ fun StudioProgressScreen(
     download: Boolean = false,
     extractOnly: Boolean = false,
     translateOnly: Boolean = false,
+    modelCopy: Boolean = false,
     details: @Composable () -> Unit = {},
 ) {
     val signal = LocalStudioAppearance.current.signal
@@ -115,15 +116,18 @@ fun StudioProgressScreen(
         }
     }
     val actual = progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
-    val title = if (translateOnly) "English translation" else if (extractOnly) "Extracting audio" else if (download && !stage.startsWith("Verif", true))
+    val title = if (modelCopy) "Model backup and restore" else if (translateOnly) "English translation" else if (extractOnly) "Extracting audio" else if (download && !stage.startsWith("Verif", true))
         "Downloading models" else studioProgressTitle(stage)
     val steps = when {
         download -> listOf("Transfer", "Verify")
+        modelCopy -> listOf("Open files", "Copy & verify")
         translateOnly -> listOf("Load model", "Translate", "Save English")
         extractOnly -> listOf("Media", "Extract")
         else -> listOf("Audio", "Recognize", "Subtitles")
     }
-    val current = if (translateOnly) when {
+    val current = if (modelCopy) {
+        if (stage.startsWith("Saving", true) || stage.startsWith("Restoring", true)) 1 else 0
+    } else if (translateOnly) when {
         stage.startsWith("Saving", ignoreCase = true) -> 2
         stage.startsWith("Translating", ignoreCase = true) -> 1
         else -> 0

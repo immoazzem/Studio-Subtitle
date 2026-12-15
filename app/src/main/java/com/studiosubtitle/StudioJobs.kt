@@ -72,7 +72,7 @@ data class StudioState(
     val liveTranscript: StudioLiveTranscript? = null,
     val englishTrack: StudioEnglishTrack? = null, val englishStale: Boolean = false,
     val translationModelReady: Boolean = false,
-    val translating: Boolean = false,
+    val translating: Boolean = false, val modelCopyActive: Boolean = false,
     val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
@@ -88,7 +88,7 @@ class StudioStore(private val ctx: Context) {
     val legacyModels = File(root, "models")
     val models = File(ctx.getExternalFilesDir(null) ?: root, "studio-models").apply { mkdirs() }
     fun modelLocations(required: List<StudioModels.Model> = StudioModels.defaults): File =
-        if (StudioModels.available(legacyModels, required)) legacyModels else models
+        if (!StudioModels.available(models, required) && StudioModels.available(legacyModels, required)) legacyModels else models
 
     private fun entry(id: String) = File(projects, id + ".json")
     private fun cueFile(id: String) = File(projects, id + ".cues")
@@ -218,6 +218,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx: Context = app
     private val store = StudioStore(ctx)
     private val transfers = StudioModelTransfer(ctx, store.models)
+    private val backups = StudioModelBackup(ctx, store)
+    private val _modelAssets = MutableStateFlow<List<StudioBackupAsset>>(emptyList())
+    internal val modelAssets = _modelAssets.asStateFlow()
     private val diagnostics = StudioDebugLog(ctx)
     fun debugLogToCopy(): String = diagnostics.copyText(_state.value)
     private val queue = StudioQueueStore(ctx)
@@ -254,13 +257,14 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val revisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { refresh() }
+        viewModelScope.launch(Dispatchers.IO) { backups.cleanInterruptedRestore(); refresh() }
         if (transfers.hasPending(downloadCatalog())) watchModels(restore = true)
     }
 
     private fun refresh() {
         val projects = store.projects()
         val count = store.cachedCount()
+        _modelAssets.value = backups.installed()
         _state.update { s ->
             s.copy(projects = projects, modelsReady = missingModelFiles(s).isEmpty(), storageAudioCount = count,
                 translationModelReady = translationModelReady())
@@ -268,10 +272,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun runWork(initial: String, background: Boolean = false, translating: Boolean = false,
-        action: suspend (check: () -> Unit) -> Unit) {
+        modelCopy: Boolean = false, action: suspend (check: () -> Unit) -> Unit) {
         if (_state.value.running || _state.value.downloading || work?.isActive == true || watcher?.isActive == true) return
         _state.update { current ->
-            current.copy(running = true, backgroundWork = background, translating = translating,
+            current.copy(running = true, backgroundWork = background, translating = translating, modelCopyActive = modelCopy,
                 jobStartedMs = if (background) SystemClock.elapsedRealtime() else current.jobStartedMs,
                 jobTrace = if (background) listOf(StudioJobEvent(0, initial)) else current.jobTrace,
                 stage = initial, progress = null, error = null, info = null, liveTranscript = null)
@@ -286,8 +290,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             }
             catch (_: CancellationException) {
                 outcome = "Cancelled"
-                _state.update { it.copy(info = it.info ?: if (translating) "Translation cancelled. Both saved tracks were kept."
-                    else "Cancelled. Completed audio is kept.") }
+                _state.update { it.copy(info = it.info ?: when {
+                    translating -> "Translation cancelled. Both saved tracks were kept."
+                    modelCopy -> "Model copy cancelled. Completed copies were kept."
+                    else -> "Cancelled. Completed audio is kept."
+                }) }
             }
             catch (e: Exception) {
                 outcome = "Failed: " + e.javaClass.simpleName
@@ -301,7 +308,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 if (background) diagnostics.finish(outcome)
                 _state.update { current ->
                     val finish = current.error?.let { "Stopped: " + it } ?: current.info ?: "Processing finished"
-                    current.copy(running = false, backgroundWork = false, translating = false, stage = "", progress = null, liveTranscript = null,
+                    current.copy(running = false, backgroundWork = false, translating = false, modelCopyActive = false, stage = "", progress = null, liveTranscript = null,
                         jobTrace = if (background) current.recordJob(SystemClock.elapsedRealtime(), finish) else current.jobTrace)
                 }
                 refresh()
@@ -451,7 +458,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun downloadCatalog() = StudioPreset.allFiles + StudioTranslationModel.file
+    private fun downloadCatalog() = studioBackupCatalog()
     private fun translationModelDir() = store.modelLocations(listOf(StudioTranslationModel.file))
     private fun translationModelReady() = StudioModels.isReady(translationModelDir(), StudioTranslationModel.file)
 
@@ -462,6 +469,89 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
         watchModels(restore = false, translationOnly = true)
         if (_state.value.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
+    }
+
+    fun saveModelBackups(keys: List<String>, folder: Uri) {
+        val selected = keys.distinct().take(32)
+        if (selected.isEmpty()) return
+        runWork("Preparing model backup", background = true, modelCopy = true) { check ->
+            var saved = 0
+            var lastName: String? = null
+            var firstError: String? = null
+            for ((index, key) in selected.withIndex()) {
+                check()
+                try {
+                    val report = modelCopyProgress("Saving model backup ${index + 1}/${selected.size}")
+                    lastName = backups.saveToFolder(key, folder, check) { bytes, total -> report(bytes, total) }
+                    saved++
+                } catch (c: CancellationException) { throw c }
+                catch (e: Exception) {
+                    diagnostics.note("Model backup failed: " + e.javaClass.simpleName)
+                    if (firstError == null) firstError = when (e) {
+                        is IllegalStateException -> e.message
+                        else -> "Cannot write a verified copy to that folder."
+                    }
+                }
+            }
+            val skipped = selected.size - saved
+            _state.update { it.copy(info = when (saved) {
+                0 -> null
+                1 -> "Model backup saved: $lastName"
+                else -> "$saved verified model backups saved."
+            }, error = if (skipped > 0) "$skipped model(s) not saved. " +
+                (firstError ?: "Choose a local folder with more space.") else null) }
+        }
+    }
+
+    fun restoreModelsFromBackup(files: List<Uri>) {
+        val selected = files.distinct()
+        if (selected.isEmpty()) return
+        if (selected.size > 32) {
+            _state.update { it.copy(error = "Choose up to 32 backup files at a time.") }
+            return
+        }
+        runWork("Checking model backup files", background = true, modelCopy = true) { check ->
+            var restored = 0
+            var firstError: String? = null
+            val names = mutableSetOf<String>()
+            for ((index, uri) in selected.withIndex()) {
+                check()
+                try {
+                    val model = backups.restore(uri, check, modelCopyProgress("Restoring model ${index + 1}/${selected.size}"))
+                    restored++
+                    names.add(model.name)
+                } catch (c: CancellationException) { throw c }
+                catch (e: Exception) {
+                    // Do not leak the chosen provider URI or supplied file name in job diagnostics.
+                    diagnostics.note("Model restore rejected: " + e.javaClass.simpleName)
+                    if (firstError == null) firstError = when (e) {
+                        is IllegalStateException -> e.message
+                        else -> "Android could not read one of the chosen files."
+                    }
+                }
+            }
+            val skipped = selected.size - restored
+            val success = when (names.size) {
+                0 -> "No models were restored."
+                1 -> "1 verified model restored."
+                else -> "${names.size} verified models restored."
+            }
+            _state.update { it.copy(info = success,
+                error = if (skipped > 0) "$skipped file(s) not restored. " + (firstError ?: "Check the selected backup.") else null) }
+        }
+    }
+
+    /** Large files can stream thousands of buffers a second; only publish new percentages. */
+    private fun modelCopyProgress(label: String): (Long, Long?) -> Unit {
+        var last: Int? = null
+        progress(label, null)
+        return { bytes, total ->
+            val percent = total?.takeIf { it > 0 }?.let { ((bytes * 100) / it).toInt().coerceIn(0, 100) }
+            if (percent != last) {
+                last = percent
+                progress(label, percent?.let { it / 100f })
+            }
+        }
     }
 
     private fun watchModels(restore: Boolean, translationOnly: Boolean = false) {

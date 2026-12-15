@@ -74,6 +74,7 @@ private fun StudioNavigation(section: StudioSection, onChange: (StudioSection) -
 fun StudioApp(vm: StudioViewModel) {
     val s by vm.state.collectAsState()
     val batch by vm.batchEntries.collectAsState()
+    val backupAssets by vm.modelAssets.collectAsState()
     var section by rememberSaveable { mutableStateOf(StudioSection.STUDIO) }
     var batchMode by rememberSaveable { mutableStateOf(StudioQueueMode.VIDEO) }
     val context = LocalContext.current
@@ -115,6 +116,8 @@ fun StudioApp(vm: StudioViewModel) {
     var confirmTranslatorDownload by rememberSaveable { mutableStateOf(false) }
     var translationOptions by rememberSaveable { mutableStateOf(false) }
     var englishPreview by rememberSaveable { mutableStateOf(false) }
+    var modelBackups by rememberSaveable { mutableStateOf(false) }
+    var modelBackupKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var translationContext by rememberSaveable { mutableIntStateOf(2) }
     var jobDetails by rememberSaveable { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -131,6 +134,22 @@ fun StudioApp(vm: StudioViewModel) {
     }
     val saveEnglish = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
         if (uri != null) vm.exportEnglish(uri)
+    }
+    val backupFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val keys = modelBackupKeys.toList()
+        modelBackupKeys = arrayListOf()
+        if (uri != null && keys.isNotEmpty()) {
+            modelBackups = false
+            vm.saveModelBackups(keys, uri)
+            maybeAskForJobNotifications()
+        }
+    }
+    val restoreModelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            modelBackups = false
+            vm.restoreModelsFromBackup(uris)
+            maybeAskForJobNotifications()
+        }
     }
     val saveSrt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
         if (uri != null) vm.export(uri, false)
@@ -215,7 +234,7 @@ fun StudioApp(vm: StudioViewModel) {
                         Box(Modifier.weight(1f)) {
                             StudioPipelineWorkspace(s, vm::setPreset, vm::setSensitivity, vm::setSecondPreset,
                                 vm::setSecondSensitivity, vm::setMergeStrategy, vm::saveNamedPreset, vm::loadNamedPreset,
-                                vm::setChronosDropNonverbal, vm::setChronosAlignment) {
+                                vm::setChronosDropNonverbal, vm::setChronosAlignment, onModelBackups = { modelBackups = true }) {
                                 section = StudioSection.STUDIO
                             }
                         }
@@ -365,6 +384,21 @@ fun StudioApp(vm: StudioViewModel) {
                 }
             }
         }
+        if (modelBackups) ModalBottomSheet(onDismissRequest = { modelBackups = false }) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 620.dp).verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
+                StudioModelBackupPanel(backupAssets, available,
+                    onRestore = { restoreModelPicker.launch(arrayOf("*/*")) },
+                    onBackup = {
+                        modelBackupKeys = arrayListOf(it.key)
+                        backupFolderPicker.launch(null)
+                    }, onBackupAll = {
+                        modelBackupKeys = ArrayList(backupAssets.map { it.key })
+                        backupFolderPicker.launch(null)
+                    })
+                TextButton(onClick = { modelBackups = false }) { Text("Done") }
+            }
+        }
         if (confirmTranslatorDownload) AlertDialog(
             onDismissRequest = { confirmTranslatorDownload = false },
             title = { Text("Download the offline translator?") },
@@ -425,6 +459,7 @@ fun StudioApp(vm: StudioViewModel) {
                         modifier = Modifier.heightIn(max = 550.dp),
                         notificationAvailable = notificationAllowed && tracking,
                         startedMs = s.jobStartedMs, download = s.downloading, translateOnly = s.translating,
+                        modelCopy = s.modelCopyActive,
                         extractOnly = project?.mode == StudioMode.EXTRACT && !s.downloading) {
                         Row {
                             TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }

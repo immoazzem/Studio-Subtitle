@@ -28,6 +28,7 @@ internal fun StudioPipelineWorkspace(
     onLoadNamed: (StudioSavedPreset) -> Unit,
     onChronosDropNonverbal: (Boolean) -> Unit,
     onChronosAlignment: (Boolean) -> Unit,
+    onModelBackups: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var second by remember { mutableStateOf(false) }
@@ -73,6 +74,7 @@ internal fun StudioPipelineWorkspace(
                                 style = MaterialTheme.typography.bodySmall)
                         Text("Japanese audio → FireRed speech detection → local transcription → subtitles",
                             style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = onModelBackups) { Text("Model backups") }
                     }
                 }
                 PresetStage("SAVED CONFIGURATIONS")
