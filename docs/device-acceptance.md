@@ -36,3 +36,9 @@ Use recordings you have permission to process. A short Japanese voice clip with 
 - Reopen a project with completed Japanese cues and export its Japanese SRT. Try **Translate to English** and confirm the optional model download. Japanese export should still work if you decline.
 - After the model verifies, use airplane mode. Translate a short clip with multiple lines including a time, a negated statement, and shared context. Compare the start and end times in both exports and confirm Raw Japanese still exports separately.
 - Reopen the project and check **View English** and **Save English SRT**. Edit one Japanese cue and check that the previous English is marked stale rather than replaced. Cancel a retranslation and verify that the previous English is still there.
+
+### Model backup and restore
+
+- In Pipeline, open **Model backups**. Save a small supported file (FireRed is about 2.36 MB) in a new local subfolder such as **Downloads → Studio Models**, then check the original model filename appears in Files. Repeat with a large translator model or the Save all action when there is enough space.
+- On a disposable emulator only, clear Studio app data or reinstall. Confirm the backup is still in the shared folder. Use **Restore model files** and verify the restored model is recognized without a network transfer. A same-length file with one corrupt byte must not replace a valid model.
+- Cancelling can leave finished files intact. Incomplete files must not be installed and are created under temporary names. If Android kills the app or a provider cannot clean up, delete any leftover model file ending in .partial in the backup folder. Backups contain weight files only, not project records or subtitles.
