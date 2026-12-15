@@ -1,0 +1,155 @@
+package com.studiosubtitle
+
+import android.app.DownloadManager
+import android.content.Context
+import android.net.Uri
+import android.os.StatFs
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+
+/**
+ * Android owns the transfer. This process only observes it and verifies the result.
+ * Cancelling the observer or destroying the Activity does not remove the system job.
+ */
+internal class StudioModelTransfer(private val context: Context, private val directory: File) {
+    private val downloads = context.getSystemService(DownloadManager::class.java)
+    private val preferences = context.getSharedPreferences("studio_model_downloads_v1", Context.MODE_PRIVATE)
+    private data class Row(val status: Int, val reason: Int, val bytes: Long)
+
+    fun hasPending(models: List<StudioModels.Model>): Boolean = models.any { preferences.contains(it.name) }
+
+    private fun lookup(id: Long): Row? = downloads.query(DownloadManager.Query().setFilterById(id))?.use {
+        if (!it.moveToFirst()) return@use null
+        Row(it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
+            it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)),
+            it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)))
+    }
+
+    suspend fun fetch(
+        models: List<StudioModels.Model>,
+        continueOnly: Boolean,
+        report: (String, Float?) -> Unit
+    ) {
+        if (!continueOnly) enqueueMissing(models)
+        for (model in models) {
+            currentCoroutineContext().ensureActive()
+            val destination = File(directory, model.name)
+            val id = preferences.getLong(model.name, -1)
+            if (StudioModels.isReady(directory, model)) {
+                if (id >= 0) forget(model, id)
+                continue
+            }
+            if (id < 0) continue
+            val label = label(model)
+            val staged = File(directory, model.name + ".part")
+
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val row = lookup(id) ?: run {
+                    preferences.edit().remove(model.name).commit()
+                    error("Android removed the " + label + " transfer. Tap Download models to retry.")
+                }
+                when (row.status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        report("Verifying " + label, null)
+                        val ok = verify(staged, model)
+                        if (!ok) {
+                            forget(model, id)
+                            error(label + " did not pass verification. Tap Download models to retry.")
+                        }
+                        check(staged.renameTo(destination)) { "Could not save the verified " + label + "." }
+                        forget(model, id)
+                        report(label + " is ready", 1f)
+                        break
+                    }
+                    DownloadManager.STATUS_FAILED -> {
+                        forget(model, id)
+                        val reason = when (row.reason) {
+                            DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough storage"
+                            DownloadManager.ERROR_CANNOT_RESUME -> "The server could not resume the interrupted transfer"
+                            DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Model storage is unavailable"
+                            in 400..599 -> "Server returned HTTP " + row.reason
+                            else -> "Android download error " + row.reason
+                        }
+                        error(reason + " for " + label + ". Tap Download models to retry.")
+                    }
+                    DownloadManager.STATUS_PAUSED -> {
+                        val why = when (row.reason) {
+                            DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "Waiting for network"
+                            DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "Waiting for Wi-Fi"
+                            else -> "Waiting to retry"
+                        }
+                        report(why + " · " + label, modelProgress(row.bytes, model.bytes))
+                    }
+                    else -> report("Downloading " + label, modelProgress(row.bytes, model.bytes))
+                }
+                delay(1000)
+            }
+        }
+    }
+
+    private fun label(model: StudioModels.Model) =
+        if (model == StudioModels.vad) "FireRed speech detector" else model.name.removeSuffix(".bin")
+
+    // Queue the whole explicitly requested model set while the user is here.
+    // Android, not this observer, will keep both transfers alive in background.
+    private fun enqueueMissing(models: List<StudioModels.Model>) {
+        val pending = models.filterNot { StudioModels.isReady(directory, it) }.filter { model ->
+            val prior = preferences.getLong(model.name, -1)
+            if (prior < 0) true
+            else {
+                val old = lookup(prior)
+                if (old == null || old.status == DownloadManager.STATUS_FAILED) {
+                    forget(model, prior)
+                    true
+                } else false
+            }
+        }
+        if (pending.isEmpty()) return
+        check(directory.mkdirs() || directory.isDirectory) { "Model storage is not available." }
+        check(StatFs(directory.path).availableBytes > pending.sumOf { it.bytes } + 32L * 1024 * 1024) {
+            "Not enough space for these models."
+        }
+        pending.forEach { model ->
+            val staged = File(directory, model.name + ".part")
+            check(!staged.exists() || staged.delete()) { "Could not clear a stale model transfer." }
+            val request = DownloadManager.Request(Uri.parse(model.url))
+                .setTitle("Studio Subtitle: " + label(model))
+                .setDescription("Download continues if you leave the app")
+                .setMimeType("application/octet-stream")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                .setDestinationUri(Uri.fromFile(staged))
+            val id = downloads.enqueue(request)
+            if (!preferences.edit().putLong(model.name, id).commit()) {
+                downloads.remove(id)
+                error("Could not save the model download state.")
+            }
+        }
+    }
+
+    private fun forget(model: StudioModels.Model, id: Long) {
+        downloads.remove(id)
+        preferences.edit().remove(model.name).commit()
+    }
+
+    private suspend fun verify(path: File, model: StudioModels.Model): Boolean {
+        if (!path.isFile || path.length() != model.bytes) return false
+        val sha = MessageDigest.getInstance("SHA-256")
+        path.inputStream().buffered().use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = input.read(buffer)
+                if (n < 0) break
+                sha.update(buffer, 0, n)
+            }
+        }
+        return sha.digest().joinToString("") { "%02x".format(it) } == model.sha
+    }
+}
+
+internal fun modelProgress(bytes: Long, expected: Long): Float? =
+    if (expected <= 0L || bytes < 0L) null else (bytes.toDouble() / expected.toDouble()).coerceIn(0.0, 1.0).toFloat()

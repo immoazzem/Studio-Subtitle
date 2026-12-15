@@ -76,7 +76,7 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                         style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
             }, navigationIcon = {
-                if (project != null) TextButton(onClick = vm::home, enabled = !s.running) { Text("Back") }
+                if (project != null) TextButton(onClick = vm::home, enabled = !s.running && !s.downloading) { Text("Back") }
             }, actions = {
                 TextButton(onClick = { overlay = !overlay }) { Text(if (overlay) "Hide stats" else "Stats") }
             }) }
@@ -84,6 +84,12 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
             Column(Modifier.fillMaxSize().padding(pad).padding(horizontal = 14.dp)) {
                 if (overlay) PerformanceOverlay()
                 if (s.running) ProgressStrip(s.stage, s.progress, vm::cancel)
+                if (s.downloading) {
+                    Text(s.stage.ifBlank { "Downloading models" }, modifier = Modifier.padding(vertical = 4.dp))
+                    if (s.progress == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(progress = { s.progress ?: 0f }, modifier = Modifier.fillMaxWidth())
+                    Text("You can leave the app while Android downloads the model.", style = MaterialTheme.typography.bodySmall)
+                }
                 s.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 6.dp)) }
                 s.info?.let { Text(it, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 6.dp)) }
                 if (project == null) {
@@ -94,13 +100,13 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                             OutlinedButton(onClick = {
                                 nextMode = m.name
                                 picker.launch(if (m.video) arrayOf("video/*") else arrayOf("audio/*"))
-                            }, enabled = !s.running, modifier = Modifier.fillMaxWidth()) { Text(m.title) }
+                            }, enabled = !s.running && !s.downloading, modifier = Modifier.fillMaxWidth()) { Text(m.title) }
                         }
-                        ModelCard(s.modelsReady, s.running, vm::modelSetup)
+                        ModelCard(s.modelsReady, s.running || s.downloading, vm::modelSetup)
                         Text("Recent projects", style = MaterialTheme.typography.titleLarge)
                         if (s.projects.isEmpty()) Text("Imported projects and recovered jobs will appear here.")
                         s.projects.forEach { entry ->
-                            OutlinedCard(onClick = { vm.open(entry) }, enabled = !s.running,
+                            OutlinedCard(onClick = { vm.open(entry) }, enabled = !s.running && !s.downloading,
                                 modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(12.dp)) {
                                     Text(entry.title, fontWeight = FontWeight.SemiBold)
@@ -109,7 +115,7 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                             }
                         }
                         if (s.storageAudioCount > 0) {
-                            TextButton(onClick = { clear = true }, enabled = !s.running) {
+                            TextButton(onClick = { clear = true }, enabled = !s.running && !s.downloading) {
                                 Text("Clear cached audio (" + s.storageAudioCount + ")")
                             }
                         }
@@ -120,9 +126,9 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         val needsModel = project.mode != StudioMode.EXTRACT && !s.modelsReady
                         if (needsModel) {
-                            Button(onClick = vm::modelSetup, enabled = !s.running) { Text("Get models") }
+                            Button(onClick = vm::modelSetup, enabled = !s.running && !s.downloading) { Text("Get models") }
                         } else {
-                            Button(onClick = { if (s.savedCues) rerun = true else vm.start() }, enabled = !s.running) {
+                            Button(onClick = { if (s.savedCues) rerun = true else vm.start() }, enabled = !s.running && !s.downloading) {
                                 Text(when {
                                     project.mode == StudioMode.EXTRACT -> if (s.hasAudio) "Check audio" else "Extract"
                                     s.savedCues -> "Run again"
@@ -132,7 +138,7 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                             }
                         }
                         if (s.hasAudio) {
-                            OutlinedButton(onClick = { saveAudio.launch(shortName + ".wav") }, enabled = !s.running) { Text("Save audio") }
+                            OutlinedButton(onClick = { saveAudio.launch(shortName + ".wav") }, enabled = !s.running && !s.downloading) { Text("Save audio") }
                         }
                     }
                     if (project.mode != StudioMode.EXTRACT && s.savedCues && !s.running) {
@@ -159,7 +165,7 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                     Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
                         Text(pick.title)
                         pick.tracks.forEach { track ->
-                            TextButton(onClick = { vm.pickTrack(track.index) }, enabled = !s.running) { Text(track.label) }
+                            TextButton(onClick = { vm.pickTrack(track.index) }, enabled = !s.running && !s.downloading) { Text(track.label) }
                         }
                     }
                 }, confirmButton = {}, dismissButton = { TextButton(onClick = vm::dismissPick) { Text("Cancel") } })

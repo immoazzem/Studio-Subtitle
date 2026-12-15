@@ -12,8 +12,8 @@ android {
         applicationId = "com.studiosubtitle"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-dev"
+        versionCode = 2
+        versionName = "0.1.1-dev"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake {
             arguments += listOf("-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")

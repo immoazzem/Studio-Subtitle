@@ -3,7 +3,6 @@ package com.studiosubtitle
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -22,9 +21,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.URL
 import java.security.MessageDigest
-import javax.net.ssl.HttpsURLConnection
 import kotlin.coroutines.coroutineContext
 
 enum class StudioMode(val title: String, val video: Boolean) {
@@ -40,7 +37,7 @@ data class StudioState(
     val projects: List<StudioProject> = emptyList(), val pick: StudioPick? = null,
     val active: StudioProject? = null, val cues: List<Cue> = emptyList(), val savedCues: Boolean = false,
     val hasAudio: Boolean = false, val modelsReady: Boolean = false, val running: Boolean = false,
-    val stage: String = "", val progress: Float? = null, val error: String? = null,
+    val downloading: Boolean = false, val stage: String = "", val progress: Float? = null, val error: String? = null,
     val info: String? = null, val storageAudioCount: Int = 0
 )
 
@@ -51,7 +48,10 @@ class StudioStore(private val ctx: Context) {
     private val root = File(ctx.filesDir, "studio").apply { mkdirs() }
     private val projects = File(root, "projects").apply { mkdirs() }
     private val audio = File(root, "audio").apply { mkdirs() }
-    val models = File(root, "models").apply { mkdirs() }
+    val legacyModels = File(root, "models")
+    val models = File(ctx.getExternalFilesDir(null) ?: root, "studio-models").apply { mkdirs() }
+    fun modelLocations(required: List<StudioModels.Model> = StudioModels.defaults): File =
+        if (StudioModels.available(legacyModels, required)) legacyModels else models
 
     private fun entry(id: String) = File(projects, id + ".json")
     private fun cueFile(id: String) = File(projects, id + ".cues")
@@ -140,68 +140,38 @@ object StudioModels {
     val vad = Model("firered-vad.gguf",
         "https://huggingface.co/cstr/firered-vad-GGUF/resolve/f965baa5daf11f6dbad5fd10068455666980c717/firered-vad.gguf",
         2357952, "72d37db1a5d2a9db386d1452b3f54d13f97bea79710105fc65acd050ea7db600")
-    fun available(dir: File) = listOf(speech, vad).all {
-        val f = File(dir, it.name); f.isFile && f.length() == it.bytes
+    val defaults = listOf(speech, vad)
+    fun isReady(dir: File, model: Model): Boolean {
+        val f = File(dir, model.name)
+        return f.isFile && f.length() == model.bytes
     }
+    fun available(dir: File, required: List<Model> = defaults) = required.all { isReady(dir, it) }
 
-    fun download(dir: File, model: Model, progress: (Float) -> Unit, checkCancelled: () -> Unit) {
-        val dest = File(dir, model.name)
-        if (dest.isFile && dest.length() == model.bytes) { progress(1f); return }
-        check(StatFs(dir.path).availableBytes > model.bytes + 32L * 1024 * 1024) { "Not enough space to download " + model.name }
-        val part = File(dir, model.name + ".download")
-        val digest = MessageDigest.getInstance("SHA-256")
-        val conn = URL(model.url).openConnection() as HttpsURLConnection
-        conn.connectTimeout = 20_000
-        conn.readTimeout = 25_000
-        try {
-            check(conn.responseCode in 200..299) { "Download failed (HTTP " + conn.responseCode + ")." }
-            var total = 0L
-            conn.inputStream.buffered().use { input ->
-                part.outputStream().use { out ->
-                    val b = ByteArray(128 * 1024)
-                    var last = 0
-                    while (true) {
-                        checkCancelled()
-                        val n = input.read(b)
-                        if (n < 0) break
-                        total += n
-                        check(total <= model.bytes) { "Model download was larger than expected." }
-                        digest.update(b, 0, n)
-                        out.write(b, 0, n)
-                        val p = (total * 100 / model.bytes).toInt()
-                        if (p != last) { last = p; progress(total.toFloat() / model.bytes) }
-                    }
-                    out.fd.sync()
-                }
-            }
-            check(total == model.bytes && digest.digest().joinToString("") { "%02x".format(it) } == model.sha) {
-                "Model verification failed. Try downloading again."
-            }
-            checkCancelled()
-            check(part.renameTo(dest)) { "Could not save the verified model." }
-            progress(1f)
-        } finally { conn.disconnect(); part.delete() }
-    }
 }
 
 class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx: Context = app
     private val store = StudioStore(ctx)
+    private val transfers = StudioModelTransfer(ctx, store.models)
+    private var watcher: Job? = null
     private val _state = MutableStateFlow(StudioState())
     val state = _state.asStateFlow()
     private var work: Job? = null
     private val revisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    init { viewModelScope.launch(Dispatchers.IO) { refresh() } }
+    init {
+        viewModelScope.launch(Dispatchers.IO) { refresh() }
+        if (transfers.hasPending(StudioModels.defaults)) watchModels(restore = true)
+    }
 
     private fun refresh() {
         val projects = store.projects()
-        val ready = StudioModels.available(store.models)
+        val ready = StudioModels.available(store.modelLocations())
         val count = store.cachedCount()
         _state.update { it.copy(projects = projects, modelsReady = ready, storageAudioCount = count) }
     }
     private fun runWork(initial: String, action: suspend (check: () -> Unit) -> Unit) {
-        if (work?.isActive == true) return
+        if (work?.isActive == true || watcher?.isActive == true) return
         _state.update { it.copy(running = true, stage = initial, progress = null, error = null, info = null) }
         work = viewModelScope.launch(Dispatchers.IO) {
             val scope = coroutineContext
@@ -240,10 +210,25 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
     fun open(p: StudioProject) = runWork("Opening project") { showProject(p) }
     fun home() { if (!_state.value.running) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false) } }
-    fun modelSetup() = runWork("Downloading speech model") { check ->
-        StudioModels.download(store.models, StudioModels.speech, { progress("Downloading speech model", it) }, check)
-        StudioModels.download(store.models, StudioModels.vad, { progress("Downloading speech detector", it) }, check)
-        _state.update { it.copy(info = "Models verified. Ready for offline transcription.") }
+    fun modelSetup() = watchModels(restore = false)
+
+    private fun watchModels(restore: Boolean) {
+        if (watcher?.isActive == true || StudioModels.available(store.modelLocations())) return
+        _state.update { it.copy(downloading = true, stage = "Checking model downloads", error = null, info = null) }
+        watcher = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                transfers.fetch(StudioModels.defaults, continueOnly = restore, report = ::progress)
+                if (StudioModels.available(store.modelLocations())) {
+                    _state.update { it.copy(info = "Models verified. Ready for offline transcription.") }
+                }
+            } catch (c: CancellationException) { throw c }
+            catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "Model download failed.") }
+            } finally {
+                _state.update { it.copy(downloading = false, stage = "", progress = null) }
+                refresh()
+            }
+        }
     }
     private fun progress(label: String, value: Float?) { _state.update { it.copy(stage = label, progress = value?.coerceIn(0f, 1f)) } }
     fun start() {
@@ -262,9 +247,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(info = "Audio is ready. Use Save audio to keep a copy.") }
                 return@runWork
             }
-            check(StudioModels.available(store.models)) { "Download the speech models first." }
+            check(StudioModels.available(store.modelLocations())) { "Download the speech models first." }
             progress(if (reusable) "Transcribing cached audio" else "Transcribing Japanese speech", null)
-            val cues = NativeAsr.transcribe(out, File(store.models, StudioModels.speech.name),
+            val cues = NativeAsr.transcribe(out, File(store.modelLocations(), StudioModels.speech.name),
                 { progress("Transcribing Japanese speech", it) }, check)
             check()
             store.saveCues(p.id, cues)
