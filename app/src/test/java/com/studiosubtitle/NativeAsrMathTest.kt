@@ -7,6 +7,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeAsrMathTest {
+    @Test fun whisperRowsOnlyAcceptTheirOwnModelFiles() {
+        assertTrue("whisper-turbo-q8.bin" in NativeRecipe.WhisperTurbo.modelFiles)
+        assertTrue("ggml-large-v3-turbo-q8_0.bin" in NativeRecipe.WhisperTurbo.modelFiles)
+        assertTrue("ggml-large-v2-q8_0.bin" in NativeRecipe.WhisperLarge.modelFiles)
+        assertTrue("ggml-large-v3-q5_0.bin" in NativeRecipe.WhisperLarge.modelFiles)
+        assertTrue("ggml-kotoba-whisper-v2.0-q5_0.bin" in NativeRecipe.Kotoba.modelFiles)
+        assertTrue(NativeRecipe.entries.flatMap { it.modelFiles }.groupingBy { it }.eachCount().values.all { it == 1 })
+    }
+
+    @Test fun fireRedSensitivityMatchesReference() {
+        val thresholds = NativeSensitivity.entries.map { it.threshold }
+        val minimums = NativeSensitivity.entries.map { it.minSpeechSec to it.minSilenceSec }
+        assertEquals(listOf(.5f, .4f, .3f), thresholds)
+        assertEquals(listOf(.25f to .25f, .20f to .20f, .15f to .15f), minimums)
+    }
+
     @Test fun speechGroupsArePaddedAndBounded() {
         val input = listOf(SampleSpan(4000, 13000), SampleSpan(15000, 21000), SampleSpan(35000, 162000))
         val output = makeSpeechGroups(input, 163000)

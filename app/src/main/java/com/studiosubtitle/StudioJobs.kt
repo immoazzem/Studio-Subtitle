@@ -36,6 +36,7 @@ data class StudioPick(val uri: Uri, val title: String, val mode: StudioMode, val
 data class StudioState(
     val projects: List<StudioProject> = emptyList(), val pick: StudioPick? = null,
     val active: StudioProject? = null, val cues: List<Cue> = emptyList(), val savedCues: Boolean = false,
+    val preset: StudioPreset = StudioPreset.TurboQ8, val sensitivity: NativeSensitivity = NativeSensitivity.Balanced,
     val hasAudio: Boolean = false, val modelsReady: Boolean = false, val running: Boolean = false,
     val downloading: Boolean = false, val stage: String = "", val progress: Float? = null, val error: String? = null,
     val info: String? = null, val storageAudioCount: Int = 0
@@ -154,21 +155,29 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val store = StudioStore(ctx)
     private val transfers = StudioModelTransfer(ctx, store.models)
     private var watcher: Job? = null
-    private val _state = MutableStateFlow(StudioState())
+    private var pendingEditorExport: StudioEditorExport? = null
+    private val engineSettings = ctx.getSharedPreferences("studio_engine", Context.MODE_PRIVATE)
+    private val _state = MutableStateFlow(StudioState(
+        preset = StudioPreset.entries.find { it.name == engineSettings.getString("preset", null) } ?: StudioPreset.TurboQ8,
+        sensitivity = NativeSensitivity.entries.find { it.name == engineSettings.getString("sensitivity", null) } ?: NativeSensitivity.Balanced,
+    ))
     val state = _state.asStateFlow()
     private var work: Job? = null
     private val revisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     init {
         viewModelScope.launch(Dispatchers.IO) { refresh() }
-        if (transfers.hasPending(StudioModels.defaults)) watchModels(restore = true)
+        if (transfers.hasPending(StudioPreset.allFiles)) watchModels(restore = true)
     }
 
     private fun refresh() {
         val projects = store.projects()
-        val ready = StudioModels.available(store.modelLocations())
         val count = store.cachedCount()
-        _state.update { it.copy(projects = projects, modelsReady = ready, storageAudioCount = count) }
+        _state.update { s ->
+            val files = s.preset.required
+            s.copy(projects = projects, modelsReady = StudioModels.available(store.modelLocations(files), files),
+                storageAudioCount = count)
+        }
     }
     private fun runWork(initial: String, action: suspend (check: () -> Unit) -> Unit) {
         if (work?.isActive == true || watcher?.isActive == true) return
@@ -210,15 +219,30 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
     fun open(p: StudioProject) = runWork("Opening project") { showProject(p) }
     fun home() { if (!_state.value.running) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false) } }
+    fun setPreset(preset: StudioPreset) {
+        if (_state.value.running || _state.value.downloading) return
+        engineSettings.edit().putString("preset", preset.name).apply()
+        _state.update { it.copy(preset = preset, modelsReady = false, error = null, info = null) }
+        viewModelScope.launch(Dispatchers.IO) { refresh() }
+    }
+
+    fun setSensitivity(sensitivity: NativeSensitivity) {
+        if (_state.value.running || _state.value.downloading) return
+        engineSettings.edit().putString("sensitivity", sensitivity.name).apply()
+        _state.update { it.copy(sensitivity = sensitivity) }
+    }
+
     fun modelSetup() = watchModels(restore = false)
 
     private fun watchModels(restore: Boolean) {
-        if (watcher?.isActive == true || StudioModels.available(store.modelLocations())) return
+        if (watcher?.isActive == true) return
+        val files = _state.value.preset.required
+        if (!restore && StudioModels.available(store.modelLocations(files), files)) return
         _state.update { it.copy(downloading = true, stage = "Checking model downloads", error = null, info = null) }
         watcher = viewModelScope.launch(Dispatchers.IO) {
             try {
-                transfers.fetch(StudioModels.defaults, continueOnly = restore, report = ::progress)
-                if (StudioModels.available(store.modelLocations())) {
+                transfers.fetch(if (restore) StudioPreset.allFiles else files, continueOnly = restore, report = ::progress)
+                if (StudioModels.available(store.modelLocations(files), files)) {
                     _state.update { it.copy(info = "Models verified. Ready for offline transcription.") }
                 }
             } catch (c: CancellationException) { throw c }
@@ -232,7 +256,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun progress(label: String, value: Float?) { _state.update { it.copy(stage = label, progress = value?.coerceIn(0f, 1f)) } }
     fun start() {
-        val p = _state.value.active ?: return
+        val selection = _state.value
+        val p = selection.active ?: return
+        val preset = selection.preset
+        val files = preset.required
+        val readyDir = store.modelLocations(files)
         runWork("Preparing audio") { check ->
             val out = store.audioFile(p)
             val reusable = validAudio(p)
@@ -247,10 +275,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(info = "Audio is ready. Use Save audio to keep a copy.") }
                 return@runWork
             }
-            check(StudioModels.available(store.modelLocations())) { "Download the speech models first." }
+            check(StudioModels.available(readyDir, files)) { "Download the speech models first." }
             progress(if (reusable) "Transcribing cached audio" else "Transcribing Japanese speech", null)
-            val cues = NativeAsr.transcribe(out, File(store.modelLocations(), StudioModels.speech.name),
-                { progress("Transcribing Japanese speech", it) }, check)
+            val cues = NativeAsr.transcribe(out, File(readyDir, preset.model.name),
+                { progress("Transcribing Japanese speech", it) }, check,
+                recipe = preset.recipe, sensitivity = selection.sensitivity)
             check()
             store.saveCues(p.id, cues)
             _state.update { it.copy(cues = cues, savedCues = true,
@@ -285,6 +314,22 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 } else out.write(Subtitle.srt(s.cues).toByteArray(Charsets.UTF_8))
             } ?: error("Could not open the export destination.")
             _state.update { it.copy(info = if (audio) "Audio saved." else "SRT exported.") }
+        }
+    }
+    fun prepareEditorExport(output: StudioEditorExport) { pendingEditorExport = output }
+    fun saveEditorExport(uri: Uri?) {
+        val output = pendingEditorExport
+        pendingEditorExport = null
+        if (uri == null) return
+        if (output == null) {
+            _state.update { it.copy(error = "The export was interrupted. Open Export and try again.") }
+            return
+        }
+        runWork("Exporting subtitles") {
+            ctx.contentResolver.openOutputStream(uri, "wt")?.use {
+                it.write(output.body.toByteArray(Charsets.UTF_8))
+            } ?: error("Could not open the export destination.")
+            _state.update { it.copy(info = output.extension.uppercase(java.util.Locale.ROOT) + " exported.") }
         }
     }
     fun audioPath(p: StudioProject): File = store.audioFile(p)

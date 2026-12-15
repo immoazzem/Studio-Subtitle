@@ -5,27 +5,30 @@
 package com.studiosubtitle
 
 import android.content.Context
+import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -38,6 +41,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +72,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -77,9 +83,28 @@ fun StudioEditor(
     wav: File?,
     cues: List<Cue>,
     onCuesChanged: (List<Cue>) -> Unit,
+    onExportFormat: ((StudioEditorExport) -> Unit)? = null,
+    projectKey: String? = null,
     onExport: () -> Unit,
 ) {
     val context = LocalContext.current
+    val identity = remember(source, projectKey) {
+        MessageDigest.getInstance("SHA-256").digest((projectKey ?: source.toString()).toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+    val design = remember(identity) { EditorDesignPrefs(context.applicationContext, identity) }
+    var style by remember(identity) { mutableStateOf(design.style()) }
+    var captionX by remember(identity) { mutableStateOf(design.x()) }
+    var captionY by remember(identity) { mutableStateOf(design.y()) }
+    var safe by remember(identity) { mutableStateOf(design.safe()) }
+    var highlighted by remember(identity) { mutableStateOf(design.highlight()) }
+    var accent by remember(identity) { mutableStateOf(design.accent()) }
+    var pop by remember(identity) { mutableStateOf(design.pop()) }
+    var tab by remember(source) { mutableStateOf("Script") }
+    var zoom by remember(source) { mutableStateOf(false) }
+    var zoomCenter by remember(source) { mutableLongStateOf(0L) }
+    var exporting by remember(source) { mutableStateOf(false) }
+    var cleanDialog by remember(source) { mutableStateOf(false) }
     val playback = remember(source) { StudioPlayback() }
     val undo = remember(source) { mutableStateListOf<List<Cue>>() }
     val redo = remember(source) { mutableStateListOf<List<Cue>>() }
@@ -92,6 +117,22 @@ fun StudioEditor(
     val canSeek = playback.ready && playback.duration > 0L
     val at = dragPosition?.roundToLong() ?: playback.position
     val caption = cues.firstOrNull { at >= it.startMs && at < it.endMs }
+    val fillerCount = remember(cues) { cues.count { studioIsFillerCue(it.text) } }
+    val ratio = if (isVideo) playback.aspectRatio ?: (9f / 16f) else 3f
+    val ratioText = if (!isVideo) "AUDIO" else when {
+        playback.aspectRatio == null -> "VIDEO"
+        abs(ratio - 9f / 16f) < .025f -> "9:16"
+        abs(ratio - 16f / 9f) < .06f -> "16:9"
+        abs(ratio - 1f) < .04f -> "1:1"
+        else -> "VIDEO"
+    }
+    LaunchedEffect(design, style, captionX, captionY, safe, highlighted, accent, pop) {
+        delay(160)
+        design.save(style, captionX, captionY, safe, highlighted, accent, pop)
+    }
+    DisposableEffect(design) { onDispose {
+        design.save(style, captionX, captionY, safe, highlighted, accent, pop)
+    } }
 
     DisposableEffect(context, source) {
         playback.open(context, source)
@@ -134,33 +175,22 @@ fun StudioEditor(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Script & timing", style = MaterialTheme.typography.titleLarge)
-                if (isVideo) {
-                    BoxWithConstraints(
-                        Modifier.fillMaxWidth().height(196.dp)
-                            .clip(RoundedCornerShape(14.dp)).background(Color.Black),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val ratio = playback.aspectRatio ?: (16f / 9f)
-                        val videoWidth = minOf(maxWidth, maxHeight * ratio)
-                        val videoHeight = minOf(maxHeight, videoWidth / ratio)
-                        AndroidView(
-                            factory = { SurfaceView(it).also { view -> view.holder.addCallback(playback) } },
-                            modifier = Modifier.size(videoWidth, videoHeight),
-                        )
-                        if (caption != null) {
-                            Text(
-                                caption.text,
-                                color = Color.White,
-                                modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp)
-                                    .background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                StudioEditorCanvas(
+                    ratio = ratio, ratioText = ratioText,
+                    caption = caption?.text ?: cues.getOrNull(selected ?: -1)?.text?.takeIf { tab != "Script" },
+                    style = style, x = captionX, y = captionY,
+                    onPosition = { x, y -> captionX = x; captionY = y },
+                    safe = safe, onSafe = { safe = !safe }, removable = fillerCount,
+                    onClean = { cleanDialog = true }, accent = accent.takeIf { highlighted && caption != null },
+                    pop = pop, activeCueStart = caption?.startMs, video = if (isVideo) ({
+                        key(playback) {
+                            AndroidView(
+                                factory = { TextureView(it).also { view -> view.surfaceTextureListener = playback } },
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
-                    }
-                } else if (caption != null) {
-                    Text(caption.text, style = MaterialTheme.typography.titleMedium)
-                }
+                    }) else null,
+                )
                 playback.error?.let { error ->
                     Text(error, color = MaterialTheme.colorScheme.error)
                 }
@@ -177,18 +207,31 @@ fun StudioEditor(
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.labelMedium,
                     )
-                    Button(onClick = onExport, enabled = cues.isNotEmpty()) { Text("Export SRT") }
+                    Button(onClick = { exporting = true }, enabled = cues.any { it.text.isNotBlank() }) { Text("Export") }
                 }
                 if (duration > 0L) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("Timeline", style = MaterialTheme.typography.labelLarge)
+                        FilterChip(selected = zoom, onClick = { zoomCenter = at; zoom = !zoom },
+                            label = { Text(if (zoom) "2×" else "1×") })
+                    }
+                    val span = if (zoom) (duration / 2).coerceAtLeast(1) else duration
+                    val windowStart = if (zoom) (zoomCenter - span / 2).coerceIn(0, duration - span) else 0L
                     StudioWaveform(
-                        waveform, cues, duration, at, canSeek,
-                        seek = { playback.seek(it) },
+                        waveform, cues, duration, windowStart, span, at, canSeek,
+                        seek = { playback.seek(it) }, preview = { dragPosition = it.toFloat() },
+                        endScrub = { dragPosition?.let { playback.seek(it.roundToLong()) }; dragPosition = null },
+                        cancelScrub = { dragPosition = null },
                     )
                     Slider(
                         value = at.toFloat().coerceIn(0f, duration.toFloat()),
                         onValueChange = { dragPosition = it },
                         onValueChangeFinished = {
-                            dragPosition?.let { playback.seek(it.roundToLong()) }
+                            dragPosition?.let {
+                                playback.seek(it.roundToLong())
+                                if (zoom) zoomCenter = it.roundToLong()
+                            }
                             dragPosition = null
                         },
                         modifier = Modifier.semantics { contentDescription = "Seek in media" },
@@ -196,7 +239,15 @@ fun StudioEditor(
                         valueRange = 0f..duration.toFloat(),
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    listOf("Script", "Style", "Animate").forEach { name ->
+                        FilterChip(selected = tab == name, onClick = {
+                            if (name != "Script" && selected == null && cues.isNotEmpty()) selected = 0
+                            tab = name
+                        }, label = { Text(name) })
+                    }
+                }
+                if (tab == "Script") Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(
                         enabled = undo.isNotEmpty(),
                         onClick = {
@@ -221,10 +272,14 @@ fun StudioEditor(
                         },
                     ) { Text("Add cue") }
                 }
-                if (cues.isEmpty()) Text("No captions yet. You can add one manually.")
+                if (tab == "Script" && cues.isEmpty()) Text("No captions yet. You can add one manually.")
             }
         }
-        itemsIndexed(cues) { index, cue ->
+        if (tab == "Style") item { StudioStylePanel(style) { style = it } }
+        if (tab == "Animate") item {
+            StudioAnimatePanel(highlighted, accent, pop, { highlighted = it }, { accent = it }, { pop = it })
+        }
+        if (tab == "Script") itemsIndexed(cues) { index, cue ->
             val active = index == selected || cue == caption
             Card(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
@@ -239,7 +294,11 @@ fun StudioEditor(
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = FontFamily.Monospace,
                     )
-                    Text(cue.text.ifBlank { "(Empty cue)" }, Modifier.padding(top = 6.dp))
+                    TextButton(
+                        onClick = { selected = index; editing = index },
+                    ) {
+                        Text(cue.text.ifBlank { "(Empty cue)" }, Modifier.fillMaxWidth())
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -247,6 +306,7 @@ fun StudioEditor(
                         TextButton(enabled = canSeek, onClick = {
                             selected = index
                             playback.seek(cue.startMs)
+                            if (zoom) zoomCenter = cue.startMs
                         }) { Text("Seek") }
                         TextButton(onClick = { selected = index; editing = index }) { Text("Edit") }
                         TextButton(
@@ -271,6 +331,23 @@ fun StudioEditor(
                 }
             }
         }
+    }
+    if (cleanDialog) {
+        AlertDialog(
+            onDismissRequest = { cleanDialog = false }, title = { Text("Clean filler cues?") },
+            text = { Text("Remove $fillerCount standalone filler cue(s). Dialogue containing these words is left alone. You can undo.") },
+            confirmButton = { TextButton(onClick = {
+                update(cues.filterNot { studioIsFillerCue(it.text) })
+                selected = null
+                cleanDialog = false
+            }) { Text("Clean") } },
+            dismissButton = { TextButton(onClick = { cleanDialog = false }) { Text("Cancel") } },
+        )
+    }
+    if (exporting) StudioExportSheet(onClose = { exporting = false }, formats = onExportFormat != null) { kind ->
+        exporting = false
+        if (onExportFormat == null) onExport()
+        else onExportFormat(studioSidecar(kind, cues, style, captionX, captionY, if (isVideo) ratio else 16f / 9f))
     }
     draft?.let { cue ->
         CueEditDialog(
@@ -331,6 +408,14 @@ private fun CueEditDialog(
                     value = body, onValueChange = { body = it },
                     label = { Text("Subtitle text") }, minLines = 2, maxLines = 5,
                 )
+                val trimmed = body.lines().joinToString("\n") {
+                    it.trim().replace(Regex("[ \t]{2,}"), " ")
+                }
+                if (trimmed != body) TextButton(onClick = { body = trimmed }) { Text("Clean spacing") }
+                if (body.isNotBlank() && body.any { it in 'ぁ'..'ヿ' || it in '一'..'龯' } &&
+                    body.trim().last() !in "。！？?!…") {
+                    TextButton(onClick = { body = body.trimEnd() + "。" }) { Text("Add Japanese full stop") }
+                }
                 OutlinedTextField(
                     value = start, onValueChange = { start = it },
                     label = { Text("Start (hh:mm:ss.mmm)") }, isError = startMs == null,
@@ -357,48 +442,118 @@ private fun CueEditDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StudioExportSheet(onClose: () -> Unit, formats: Boolean, export: (StudioSidecar) -> Unit) {
+    var selected by remember { mutableStateOf(StudioSidecar.SRT) }
+    ModalBottomSheet(onDismissRequest = onClose) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Export & delivery", style = MaterialTheme.typography.titleLarge)
+            Text("Sidecar subtitles", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StudioSidecar.entries.filter { formats || it == StudioSidecar.SRT }.forEach { kind ->
+                    FilterChip(selected = kind == selected, onClick = { selected = kind },
+                        label = { Text(kind.name) })
+                }
+            }
+            Text(when (selected) {
+                StudioSidecar.SRT -> "Plain text and timing for most players."
+                StudioSidecar.VTT -> "Plain text and timing for web players."
+                StudioSidecar.ASS -> "Includes caption position and basic style. Playback support varies by player."
+            }, style = MaterialTheme.typography.bodySmall)
+            Text("Burned-in video, 4K and 60 fps rendering are not available.",
+                style = MaterialTheme.typography.bodySmall)
+            Button(onClick = { export(selected) }, modifier = Modifier.fillMaxWidth()) { Text("Save ${selected.name}") }
+        }
+    }
+}
+
 @Composable
 private fun StudioWaveform(
-    samples: FloatArray?,
-    cues: List<Cue>,
-    duration: Long,
-    position: Long,
-    canSeek: Boolean,
-    seek: (Long) -> Unit,
+    samples: FloatArray?, cues: List<Cue>, duration: Long, windowStart: Long, span: Long,
+    position: Long, canSeek: Boolean, seek: (Long) -> Unit, preview: (Long) -> Unit,
+    endScrub: () -> Unit, cancelScrub: () -> Unit,
 ) {
     val foreground = MaterialTheme.colorScheme.primary
     val track = MaterialTheme.colorScheme.surfaceVariant
     val marker = MaterialTheme.colorScheme.onSurface
+    val seekNow by rememberUpdatedState(seek)
+    val previewNow by rememberUpdatedState(preview)
+    val finishNow by rememberUpdatedState(endScrub)
+    val cancelNow by rememberUpdatedState(cancelScrub)
     Canvas(
-        Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(8.dp))
+        Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(8.dp))
             .background(track)
             .semantics { contentDescription = if (samples == null) "Subtitle timeline" else "Audio waveform and subtitle timeline" }
-            .pointerInput(canSeek, duration) {
+            .pointerInput(canSeek, windowStart, span) {
                 if (canSeek) detectTapGestures { p ->
-                    val fraction = (p.x / size.width).coerceIn(0f, 1f)
-                    seek((duration * fraction).roundToLong())
+                    seekNow(windowStart + (span * (p.x / size.width).coerceIn(0f, 1f)).roundToLong())
+                }
+            }
+            .pointerInput(canSeek, windowStart, span) {
+                if (canSeek) detectHorizontalDragGestures(
+                    onDragEnd = { finishNow() }, onDragCancel = { cancelNow() },
+                ) { change, _ ->
+                    change.consume()
+                    previewNow(windowStart + (span * (change.position.x / size.width).coerceIn(0f, 1f)).roundToLong())
                 }
             },
     ) {
-        if (duration <= 0) return@Canvas
-        val center = size.height * 0.4f
+        if (duration <= 0 || span <= 0) return@Canvas
+        val center = size.height * .38f
         samples?.let { values ->
-            val width = size.width / values.size
-            for (i in values.indices) {
-                val height = (size.height * 0.32f * values[i]).coerceAtLeast(1f)
-                val x = (i + 0.5f) * width
-                drawLine(foreground.copy(alpha = 0.7f), Offset(x, center - height),
-                    Offset(x, center + height), strokeWidth = (width * 0.65f).coerceAtLeast(1f))
+            val slots = 96
+            val step = size.width / slots
+            for (i in 0 until slots) {
+                val time = windowStart + span * (i + .5f) / slots
+                val index = (time * values.size / duration).toInt().coerceIn(0, values.lastIndex)
+                val height = (size.height * .32f * values[index]).coerceAtLeast(1f)
+                val px = (i + .5f) * step
+                drawLine(foreground.copy(alpha = .7f), Offset(px, center - height),
+                    Offset(px, center + height), strokeWidth = (step * .65f).coerceAtLeast(1f))
             }
         }
         for (cue in cues) {
-            val start = size.width * cue.startMs.toFloat() / duration
-            val end = size.width * cue.endMs.toFloat() / duration
-            if (end > start) drawRect(foreground, Offset(start, size.height * 0.8f),
-                Size(end - start, size.height * 0.12f))
+            if (cue.endMs <= windowStart || cue.startMs >= windowStart + span) continue
+            val start = size.width * (cue.startMs - windowStart).coerceIn(0L, span).toFloat() / span
+            val end = size.width * (cue.endMs - windowStart).coerceIn(0L, span).toFloat() / span
+            if (end > start) drawRect(foreground, Offset(start, size.height * .77f),
+                Size(end - start, size.height * .13f))
         }
-        val playhead = size.width * position.coerceIn(0L, duration).toFloat() / duration
-        drawLine(marker, Offset(playhead, 0f), Offset(playhead, size.height), strokeWidth = 2.dp.toPx())
+        if (position in windowStart..(windowStart + span)) {
+            val playhead = size.width * (position - windowStart).toFloat() / span
+            drawLine(marker, Offset(playhead, 0f), Offset(playhead, size.height), strokeWidth = 2.dp.toPx())
+        }
+    }
+}
+
+private class EditorDesignPrefs(context: Context, private val id: String) {
+    private val store = context.getSharedPreferences("studio-editor-style", Context.MODE_PRIVATE)
+    private fun key(prop: String) = "$id.$prop"
+    fun style(): StudioCaptionStyle {
+        val look = runCatching { StudioLook.valueOf(store.getString(key("look"), "") ?: "") }
+            .getOrDefault(StudioLook.CREATOR_POP)
+        val d = StudioCaptionStyle.forLook(look)
+        return d.copy(size = store.getInt(key("size"), d.size).coerceIn(11, 22),
+            opacity = store.getInt(key("opacity"), d.opacity).coerceIn(0, 100),
+            radius = store.getInt(key("radius"), d.radius).coerceIn(0, 20),
+            foreground = store.getInt(key("fg"), d.foreground), caps = store.getBoolean(key("caps"), d.caps))
+    }
+    fun x() = store.getFloat(key("x"), .5f).coerceIn(.08f, .92f)
+    fun y() = store.getFloat(key("y"), .68f).coerceIn(.10f, .90f)
+    fun safe() = store.getBoolean(key("safe"), false)
+    fun highlight() = store.getBoolean(key("highlight"), false)
+    fun pop() = store.getBoolean(key("pop"), false)
+    fun accent() = store.getInt(key("accent"), 0xFACC15)
+    fun save(s: StudioCaptionStyle, x: Float, y: Float, safe: Boolean, highlighted: Boolean, accent: Int, pop: Boolean) {
+        store.edit()
+            .putString(key("look"), s.look.name).putInt(key("size"), s.size)
+            .putInt(key("opacity"), s.opacity).putInt(key("radius"), s.radius)
+            .putInt(key("fg"), s.foreground).putBoolean(key("caps"), s.caps)
+            .putFloat(key("x"), x).putFloat(key("y"), y).putBoolean(key("safe"), safe)
+            .putBoolean(key("highlight"), highlighted).putInt(key("accent"), accent)
+            .putBoolean(key("pop"), pop).apply()
     }
 }
 
@@ -437,7 +592,7 @@ private suspend fun sampleEditorWaveform(file: File): FloatArray? =
         peak
     }
 
-private class StudioPlayback : SurfaceHolder.Callback {
+private class StudioPlayback : TextureView.SurfaceTextureListener {
     var ready by mutableStateOf(false)
         private set
     var playing by mutableStateOf(false)
@@ -451,7 +606,7 @@ private class StudioPlayback : SurfaceHolder.Callback {
     var error by mutableStateOf<String?>(null)
         private set
     private var player: MediaPlayer? = null
-    private var holder: SurfaceHolder? = null
+    private var surface: Surface? = null
 
     fun open(context: Context, uri: Uri) {
         close()
@@ -489,7 +644,7 @@ private class StudioPlayback : SurfaceHolder.Callback {
                 true
             }
             p.setDataSource(context, uri)
-            holder?.takeIf { it.surface?.isValid == true }?.let(p::setDisplay)
+            surface?.takeIf { it.isValid }?.let(p::setSurface)
             p.prepareAsync()
         } catch (_: Exception) {
             close()
@@ -533,15 +688,17 @@ private class StudioPlayback : SurfaceHolder.Callback {
         runCatching { p?.release() }
     }
 
-    override fun surfaceCreated(surface: SurfaceHolder) {
-        holder = surface
-        runCatching { player?.setDisplay(surface) }
+    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+        surface?.release()
+        surface = Surface(texture).also { output -> runCatching { player?.setSurface(output) } }
     }
-    override fun surfaceChanged(surface: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-    override fun surfaceDestroyed(surface: SurfaceHolder) {
-        if (holder === surface) {
-            holder = null
-            runCatching { player?.setDisplay(null) }
-        }
+
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+        runCatching { player?.setSurface(null) }
+        surface?.release()
+        surface = null
+        return true
     }
 }

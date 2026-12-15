@@ -1,5 +1,6 @@
 package com.studiosubtitle
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.Intent
 import android.content.IntentFilter
@@ -57,6 +58,7 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
     var overlay by rememberSaveable { mutableStateOf(false) }
     var clear by rememberSaveable { mutableStateOf(false) }
     var rerun by rememberSaveable { mutableStateOf(false) }
+    var presets by rememberSaveable { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.select(uri, StudioMode.valueOf(nextMode))
     }
@@ -65,6 +67,9 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
     }
     val saveSrt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
         if (uri != null) vm.export(uri, false)
+    }
+    val saveFormatted = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        vm.saveEditorExport(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
     }
     val project = s.active
     BackHandler(project != null && !s.running) { vm.home() }
@@ -102,7 +107,7 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                                 picker.launch(if (m.video) arrayOf("video/*") else arrayOf("audio/*"))
                             }, enabled = !s.running && !s.downloading, modifier = Modifier.fillMaxWidth()) { Text(m.title) }
                         }
-                        ModelCard(s.modelsReady, s.running || s.downloading, vm::modelSetup)
+                        ModelCard(s, vm::modelSetup, onPresets = { presets = true })
                         Text("Recent projects", style = MaterialTheme.typography.titleLarge)
                         if (s.projects.isEmpty()) Text("Imported projects and recovered jobs will appear here.")
                         s.projects.forEach { entry ->
@@ -123,6 +128,11 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                     }
                 } else {
                     val shortName = project.title.substringBeforeLast('.', project.title).ifBlank { "studio-subtitle" }
+                    if (project.mode != StudioMode.EXTRACT) {
+                        TextButton(onClick = { presets = true }, enabled = !s.running && !s.downloading) {
+                            Text(s.preset.label + " · " + s.preset.format + " · " + s.sensitivity.name)
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         val needsModel = project.mode != StudioMode.EXTRACT && !s.modelsReady
                         if (needsModel) {
@@ -145,14 +155,22 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                         key(project.id) {
                             StudioEditor(source = Uri.parse(project.uri), isVideo = project.mode.video,
                                 wav = if (s.hasAudio) vm.audioPath(project) else null, cues = s.cues,
-                                onCuesChanged = vm::updateCues, onExport = { saveSrt.launch(shortName + ".ja.srt") })
+                                onCuesChanged = vm::updateCues, projectKey = project.id,
+                                onExportFormat = { output ->
+                                    vm.prepareEditorExport(output)
+                                    saveFormatted.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                        type = output.mime
+                                        putExtra(Intent.EXTRA_TITLE, shortName + ".ja." + output.extension)
+                                    })
+                                }, onExport = { saveSrt.launch(shortName + ".ja.srt") })
                         }
                     } else if (!s.running) {
                         Spacer(Modifier.height(10.dp))
                         Text(if (s.hasAudio) "Extracted audio is saved for recovery." else
                             "Track " + (project.track + 1) + " • the app saves a recovery copy after extraction.")
                         if (project.mode != StudioMode.EXTRACT && !s.modelsReady) {
-                            Text("One-time download: about 877 MB. No network needed to transcribe once models are installed.",
+                            Text("One-time download: " + s.preset.sizeMb + " MB plus the FireRed speech detector. Transcription runs offline after setup.",
                                 style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -170,6 +188,7 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                     }
                 }, confirmButton = {}, dismissButton = { TextButton(onClick = vm::dismissPick) { Text("Cancel") } })
         }
+        if (presets) StudioPresetPicker(s, vm::setPreset, vm::setSensitivity) { presets = false }
         if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("Clear recovery audio?") },
             text = { Text("Your subtitle edits and exported audio will stay. Unfinished projects may need to extract again.") },
             confirmButton = { TextButton(onClick = { clear = false; vm.clearAudio() }) { Text("Clear") } },
@@ -182,12 +201,19 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
 }
 
 @Composable
-private fun ModelCard(ready: Boolean, busy: Boolean, download: () -> Unit) {
+private fun ModelCard(s: StudioState, download: () -> Unit, onPresets: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(13.dp)) {
-            Text("Whisper Turbo + FireRedVAD", style = MaterialTheme.typography.titleMedium)
-            Text(if (ready) "Models ready for offline use" else "One-time download • about 877 MB")
-            if (!ready) TextButton(onClick = download, enabled = !busy) { Text("Download models") }
+            Text("Transcription preset", style = MaterialTheme.typography.titleMedium)
+            Text(s.preset.label + " · " + s.preset.format + " · " + s.sensitivity.name)
+            Text(if (s.modelsReady) "Models ready for offline use"
+                else "One-time download · " + s.preset.sizeMb + " MB plus FireRedVAD")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onPresets, enabled = !s.running && !s.downloading) { Text("Choose preset") }
+                if (!s.modelsReady) TextButton(onClick = download, enabled = !s.running && !s.downloading) {
+                    Text("Download models")
+                }
+            }
         }
     }
 }

@@ -8,9 +8,34 @@ import java.nio.charset.CodingErrorAction
 import kotlin.math.roundToLong
 
 /**
- * CPU implementation of the Whisper-Turbo-CrispASR path. The phone uses the pinned
- * CrispASR session and native FireRed DFSMN. Fixed analysis windows replace the
- * upstream Python semantic scene detector in this milestone: do not claim parity.
+ * Actual Android decode recipes: the three upstream CrispASR Whisper-family rows
+ * have the same FireRed defaults and token/sentence timing. Their model files
+ * differ. Do not map classic desktop 'Balanced' etc. to these.
+ */
+enum class NativeRecipe(val upstreamId: String, val modelLabel: String, internal val modelFiles: Set<String>) {
+    WhisperTurbo("whisper-turbo-crispasr", "Whisper Large v3 Turbo", setOf(
+        "ggml-large-v3-turbo.bin", "ggml-large-v3-turbo-q8_0.bin", "whisper-turbo-q8.bin",
+    )),
+    WhisperLarge("whisper-large-crispasr", "Whisper Large", setOf(
+        "ggml-large-v2.bin", "ggml-large-v2-q8_0.bin",
+        "ggml-large-v3.bin", "ggml-large-v3-q5_0.bin",
+    )),
+    Kotoba("kotoba-crispasr", "Kotoba Whisper v2.0", setOf(
+        "ggml-kotoba-whisper-v2.0.bin", "ggml-kotoba-whisper-v2.0-q5_0.bin",
+    )),
+}
+
+/** FireRed probability and duration presets from WhisperJAV v1.10.4. */
+enum class NativeSensitivity(internal val threshold: Float, internal val minSpeechSec: Float, internal val minSilenceSec: Float) {
+    Conservative(.5f, .25f, .25f),
+    Balanced(.4f, .20f, .20f),
+    Aggressive(.3f, .15f, .15f),
+}
+
+/**
+ * CPU implementation of three CrispASR Whisper-family recipes. The phone uses
+ * the pinned CrispASR session and native FireRed DFSMN. Fixed analysis windows
+ * replace upstream Python semantic scene detection: do not claim full parity.
  */
 object NativeAsr {
     private const val RATE = 16_000
@@ -19,8 +44,16 @@ object NativeAsr {
     private val loadNative by lazy { System.loadLibrary("studiosubtitle_jni") }
     const val VAD_FILENAME = "firered-vad.gguf"
 
-    fun transcribe(wav: File, model: File, progress: (Float?) -> Unit, checkCancelled: () -> Unit): List<Cue> {
-        require(model.isFile && model.length() > 0) { "Download the Whisper Turbo model first." }
+    fun transcribe(
+        wav: File,
+        model: File,
+        progress: (Float?) -> Unit,
+        checkCancelled: () -> Unit,
+        recipe: NativeRecipe = NativeRecipe.WhisperTurbo,
+        sensitivity: NativeSensitivity = NativeSensitivity.Balanced,
+    ): List<Cue> {
+        require(model.name in recipe.modelFiles) { "The selected model does not belong to ${recipe.modelLabel}." }
+        require(model.isFile && model.length() > 0) { "Download the ${recipe.modelLabel} model first." }
         val vadModel = File(model.parentFile, VAD_FILENAME)
         require(vadModel.isFile && vadModel.length() > 0) { "Download the FireRed speech detector first." }
         val count = StudioMedia.wavSampleCount(wav)
@@ -39,7 +72,7 @@ object NativeAsr {
                 val contextFrom = maxOf(0L, from - CONTEXT)
                 val contextUntil = minOf(count, until + CONTEXT)
                 val audio = StudioMedia.readWavWindow(wav, contextFrom, (contextUntil - contextFrom).toInt())
-                val found = detect(vad, audio)
+                val found = detectWithSettings(vad, audio, sensitivity.threshold, sensitivity.minSpeechSec, sensitivity.minSilenceSec)
                 var i = 0
                 while (i + 1 < found.size) {
                     val a = found[i++]
@@ -85,7 +118,9 @@ object NativeAsr {
     private external fun decode(handle: Long, audio: FloatArray): ByteArray
     private external fun openVad(path: String): Long
     private external fun closeVad(handle: Long)
-    private external fun detect(handle: Long, audio: FloatArray): FloatArray
+    private external fun detectWithSettings(
+        handle: Long, audio: FloatArray, threshold: Float, minSpeechSec: Float, minSilenceSec: Float,
+    ): FloatArray
 }
 
 internal data class SampleSpan(val start: Long, val end: Long)

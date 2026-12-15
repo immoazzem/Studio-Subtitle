@@ -8,14 +8,14 @@ An Android-first port in progress of the original [WhisperJAV](https://github.co
 2. Go to **Actions → Build APK → Run workflow** and select your branch. Your repository may require enabling Actions first.
 3. Wait until the build is green. The run's **Artifacts** section contains **Studio-Subtitle-Android-arm64**. Unzip it and install the APK on the S24 Ultra. You may need to let the browser or file manager install apps from that source. This is a debug APK, not a Play release; an APK signed with a different key can't update a previous installation.
 
-The app downloads models separately: open **Studio Subtitle → Download models** (roughly 877 MB). The pinned files are checked for size and SHA-256 before being made available. You can switch to airplane mode after installing the models and use locally accessible media.
+The app downloads models separately: choose a transcription preset, then tap **Download models** (the initial Turbo Q8 + FireRed pair is roughly 877 MB). Android’s download service owns the transfer, shows progress, and retries supported interruptions independently of the app screen. When you reopen the app it reconnects to queued transfers and verifies size and SHA-256 before marking them ready. You can switch to airplane mode after installing the models and use locally accessible media.
 
 ## Use the app
 
 - **Video → Subtitles:** Pick a video and audio track, then tap **Transcribe**. After a successful extraction, a completed, app-private mono 16 kHz WAV can be reused when reopening the job. A crash during extraction restarts extraction; a crash during recognition restarts recognition from the saved WAV.
 - **Extract Audio → Save audio:** Save a separate normalized WAV through Android's file picker. The original file is not modified. **Clear cached audio** removes only app-private copies, not your audio exports or subtitle edits.
 - **Audio → Subtitles:** Pick WAV or another Android-supported audio file and go through the same subtitle workflow, without opening the original video.
-- **Editor:** Preview the source, scrub the waveform, edit cue text and times, split or merge cues, use undo/redo, and export an SRT. For audio preview, Android needs access to the original source; the exported WAV is separate.
+- **Editor:** Preview and scrub real media; use the prototype’s Script, Style and Animate panels, four visual presets, caption positioning, safe zones and waveform zoom. Edit cue text and times, split or merge cues, use undo/redo, and export SRT, WebVTT or ASS. Styling is written to ASS where supported; burn-in and word-level karaoke are not implemented. For audio preview, Android needs access to the original source; the exported WAV is separate.
 - **Stats:** App CPU (100% is one core), app RAM, available phone RAM, battery/charging, and Android thermal status. It doesn't need a permission to draw over other apps.
 
 ## Local build
@@ -29,6 +29,6 @@ The normal APK build links the pinned CrispASR source; never share an APK built 
 
 ## What is ported now
 
-The first pipeline uses Whisper Turbo and native FireRed speech detection from pinned CrispASR, bounded 16 kHz windows, timestamped Japanese cue assembly, conservative overlap/text cleanup, and native SRT export. Fixed analysis windows are a substitute for desktop semantic scene clustering, not a claim of parity. The selected backend/build, cue cleanup and streaming resampling need comparison against the desktop recipe on identical files and weights before relying on equivalent output. Other pipelines, translation, burn-in, karaoke, and GPU are not in this build.
+The Android picker has three Whisper-family recipes (Turbo, Large and Kotoba), eight real pinned weight variants, and Conservative, Balanced and Aggressive FireRed sensitivity. These use pinned CrispASR, bounded 16 kHz windows, timestamped Japanese cue assembly and conservative cleanup. Fixed analysis windows are a substitute for desktop semantic scene clustering, not a claim of parity. The selected backend/build, cue cleanup and streaming resampling need comparison against the desktop recipe on identical files and weights before relying on equivalent output. Anime-Whisper and Qwen-based ChronosJAV, classic desktop modes, other GGUF engines, Ensemble, translation, burn-in, word-level karaoke and GPU are not in this build. [Full upstream inventory](docs/whisperjav-parity.md) and [Android differences](docs/native-preset-parity.md).
 
 See [device acceptance checklist](docs/device-acceptance.md). [Original WhisperJAV license](docs/WHISPERJAV-LICENSE), [third-party notices](docs/WHISPERJAV-NOTICES), and [CrispASR license](docs/CRISPASR-LICENSE) are included. Model weights are downloaded from their original pinned repositories; obey their separate terms.

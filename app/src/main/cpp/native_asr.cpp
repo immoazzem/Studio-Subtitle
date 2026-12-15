@@ -63,7 +63,7 @@ Java_com_studiosubtitle_NativeAsr_openWhisper(JNIEnv* env, jobject, jstring path
     try {
         const crispasr_open_params_v1 params{2, threads, 0, 0, 0, 0, {}};
         auto* session = crispasr_session_open_with_params(name.ptr, "whisper", &params);
-        if (!session) fail(env, "CrispASR could not open the Whisper Turbo model.");
+        if (!session) fail(env, "CrispASR could not open the selected Whisper-family model.");
         return to_handle(session);
     } catch (const std::exception&) {
         fail(env, "Native error while opening the Whisper model.");
@@ -130,14 +130,16 @@ Java_com_studiosubtitle_NativeAsr_closeVad(JNIEnv*, jobject, jlong handle) {
 }
 
 extern "C" JNIEXPORT jfloatArray JNICALL
-Java_com_studiosubtitle_NativeAsr_detect(JNIEnv* env, jobject, jlong handle, jfloatArray input) {
+Java_com_studiosubtitle_NativeAsr_detectWithSettings(
+        JNIEnv* env, jobject, jlong handle, jfloatArray input,
+        jfloat threshold, jfloat min_speech_sec, jfloat min_silence_sec) {
     try {
         auto audio = samples(env, input);
         if (env->ExceptionCheck()) return nullptr;
         firered_vad_segment* spans = nullptr;
         int n = 0;
         const int status = firered_vad_detect(from_handle<firered_vad_context>(handle), audio.data(),
-                     static_cast<int>(audio.size()), &spans, &n, 0.4f, 0.2f, 0.2f);
+                     static_cast<int>(audio.size()), &spans, &n, threshold, min_speech_sec, min_silence_sec);
         std::unique_ptr<firered_vad_segment, decltype(&std::free)> owner(spans, std::free);
         if (status < 0 || n < 0 || (n > 0 && !spans)) {
             fail(env, "FireRedVAD failed to analyze an audio window.");
