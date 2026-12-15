@@ -1,5 +1,8 @@
 #include <jni.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <mutex>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -56,6 +59,68 @@ std::vector<float> samples(JNIEnv* env, jfloatArray input) {
     if (!out.empty()) env->GetFloatArrayRegion(input, 0, static_cast<jsize>(out.size()), out.data());
     return out;
 }
+
+// Lower-level Whisper callbacks are synchronous with whisper_full(), but its
+// graph can run on native worker threads. Never share the caller JNIEnv.
+struct DecodeControl {
+    JavaVM* vm = nullptr;
+    jobject target = nullptr;
+    jmethodID method = nullptr;
+    std::atomic<bool> cancelled{false};
+    std::mutex mutex;
+    std::chrono::steady_clock::time_point last_poll;
+
+    DecodeControl(JNIEnv* env, jobject callback) {
+        if (!callback) return;
+        if (env->GetJavaVM(&vm) != JNI_OK) {
+            fail(env, "Could not initialize the native cancellation callback.");
+            return;
+        }
+        jclass kind = env->GetObjectClass(callback);
+        if (!kind) return;
+        method = env->GetMethodID(kind, "update", "(I)Z");
+        env->DeleteLocalRef(kind);
+        if (method) target = env->NewGlobalRef(callback);
+    }
+
+    bool update(int percent) {
+        if (!target) return false;
+        if (cancelled.load(std::memory_order_relaxed)) return true;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (cancelled.load(std::memory_order_relaxed)) return true;
+        const auto now = std::chrono::steady_clock::now();
+        if (percent < 0 && now - last_poll < std::chrono::milliseconds(80)) return false;
+        last_poll = now;
+        JNIEnv* env = nullptr;
+        const auto status = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+        bool attached = false;
+        if (status == JNI_EDETACHED) {
+#ifdef __ANDROID__
+            attached = vm->AttachCurrentThread(&env, nullptr) == JNI_OK;
+#else
+            attached = vm->AttachCurrentThread(reinterpret_cast<void**>(&env), nullptr) == JNI_OK;
+#endif
+            if (!attached) return false;  // A later call from the owner can still poll.
+        } else if (status != JNI_OK) {
+            return false;
+        }
+        bool stop = env->CallBooleanMethod(target, method, static_cast<jint>(percent)) == JNI_TRUE;
+        if (env->ExceptionCheck()) {
+            stop = true;
+            if (attached) env->ExceptionClear();
+        }
+        if (attached) vm->DetachCurrentThread();
+        if (stop) cancelled.store(true, std::memory_order_relaxed);
+        return stop;
+    }
+};
+
+bool decode_abort(void* control) { return static_cast<DecodeControl*>(control)->update(-1); }
+
+void decode_progress(whisper_context*, whisper_state*, int percent, void* control) {
+    static_cast<DecodeControl*>(control)->update(std::clamp(percent, 0, 100));
+}
+
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -139,7 +204,7 @@ Java_com_studiosubtitle_NativeAsr_closeAnime(JNIEnv*, jobject, jlong handle) {
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_studiosubtitle_NativeAsr_decodeAnime(
-        JNIEnv* env, jobject, jlong handle, jfloatArray input, jint threads) {
+        JNIEnv* env, jobject, jlong handle, jfloatArray input, jint threads, jobject callback) {
     try {
         auto audio = samples(env, input);
         if (env->ExceptionCheck()) return nullptr;
@@ -166,7 +231,26 @@ Java_com_studiosubtitle_NativeAsr_decodeAnime(
         p.print_timestamps = false;
         p.print_progress = false;
         p.print_special = false;
-        if (whisper_full(ctx, p, audio.data(), static_cast<int>(audio.size())) != 0) {
+        DecodeControl control(env, callback);
+        struct GlobalRef {
+            JNIEnv* env;
+            jobject obj;
+            ~GlobalRef() { if (obj) env->DeleteGlobalRef(obj); }
+        } cleanup{env, control.target};
+        if (env->ExceptionCheck()) return nullptr;
+        if (control.target) {
+            p.progress_callback = decode_progress;
+            p.progress_callback_user_data = &control;
+            p.abort_callback = decode_abort;
+            p.abort_callback_user_data = &control;
+        }
+        const int status = control.update(-1) ? -1 :
+            whisper_full(ctx, p, audio.data(), static_cast<int>(audio.size()));
+        if (control.cancelled.load(std::memory_order_relaxed)) {
+            // Kotlin checks its coroutine cancellation after the empty result.
+            return env->ExceptionCheck() ? nullptr : env->NewByteArray(0);
+        }
+        if (status != 0) {
             fail(env, "Anime-Whisper failed to generate text for a speech group.");
             return nullptr;
         }

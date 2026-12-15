@@ -6,6 +6,7 @@ import java.nio.ByteOrder
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CancellationException
 
 /**
  * Actual Android decode recipes: the three upstream CrispASR Whisper-family rows
@@ -43,6 +44,10 @@ enum class NativeSensitivity(internal val threshold: Float, internal val minSpee
  */
 enum class NativeSpeechPhase { DETECT, LOAD_MODEL, RECOGNIZE }
 
+fun interface NativeDecodeControl {
+    fun update(percent: Int): Boolean
+}
+
 object NativeAsr {
     private const val RATE = 16_000
     private const val CORE_WINDOW = 24 * RATE
@@ -59,6 +64,7 @@ object NativeAsr {
         sensitivity: NativeSensitivity = NativeSensitivity.Balanced,
         onRawCues: ((List<Cue>) -> Unit)? = null,
         onPhase: ((NativeSpeechPhase, Float?) -> Unit)? = null,
+        onUnit: ((NativeSpeechPhase, Int, Int) -> Unit)? = null,
     ): List<Cue> {
         require(model.name in recipe.modelFiles) { "The selected model does not belong to ${recipe.modelLabel}." }
         require(model.isFile && model.length() > 0) { "Download the ${recipe.modelLabel} model first." }
@@ -78,7 +84,9 @@ object NativeAsr {
         val raw = mutableListOf<SampleSpan>()
         try {
             var from = 0L
+            val windows = ((count - 1) / CORE_WINDOW + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             while (from < count) {
+                onUnit?.invoke(NativeSpeechPhase.DETECT, (from / CORE_WINDOW).toInt() + 1, windows)
                 checkCancelled()
                 val until = minOf(from + CORE_WINDOW, count)
                 val contextFrom = maxOf(0L, from - CONTEXT)
@@ -116,17 +124,23 @@ object NativeAsr {
         val cues = mutableListOf<Cue>()
         val rawCues = onRawCues?.let { mutableListOf<Cue>() }
         try {
-            onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, 0f)
+            onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, null)
             for ((i, group) in groups.withIndex()) {
                 checkCancelled()
+                onUnit?.invoke(NativeSpeechPhase.RECOGNIZE, i + 1, groups.size)
                 val audio = StudioMedia.readWavWindow(wav, group.start, (group.end - group.start).toInt())
                 if (isAnime) {
                     // ChronosJAV prepends silence for the text model only. Do not
                     // include these 200 ms in the cue's audio timeline.
                     val input = FloatArray(audio.size + RATE / 5)
                     audio.copyInto(input, RATE / 5)
-                    val text = decodeAnime(session, input, threads).toString(Charsets.UTF_8)
+                    val bytes = decodeAnime(session, input, threads, NativeDecodeControl { percent ->
+                        try { checkCancelled() } catch (_: CancellationException) { return@NativeDecodeControl true }
+                        if (percent in 1..99) onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, (i + percent / 100f) / groups.size)
+                        false
+                    })
                     checkCancelled()
+                    val text = bytes.toString(Charsets.UTF_8)
                     if (text.isNotBlank() && group.end / 16 > group.start / 16) {
                         rawCues?.add(Cue(group.start / 16, group.end / 16, text))
                     }
@@ -151,7 +165,7 @@ object NativeAsr {
     private external fun decode(handle: Long, audio: FloatArray): ByteArray
     private external fun openAnime(path: String): Long
     private external fun closeAnime(handle: Long)
-    private external fun decodeAnime(handle: Long, audio: FloatArray, threads: Int): ByteArray
+    private external fun decodeAnime(handle: Long, audio: FloatArray, threads: Int, control: NativeDecodeControl?): ByteArray
     private external fun openVad(path: String): Long
     private external fun closeVad(handle: Long)
     private external fun detectWithSettings(

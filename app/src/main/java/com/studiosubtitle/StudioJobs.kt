@@ -180,6 +180,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx: Context = app
     private val store = StudioStore(ctx)
     private val transfers = StudioModelTransfer(ctx, store.models)
+    private val diagnostics = StudioDebugLog(ctx)
+    fun debugLogToCopy(): String = diagnostics.copyText(_state.value)
     private val queue = StudioQueueStore(ctx)
     internal val batchEntries = queue.entries
     private var watcher: Job? = null
@@ -234,14 +236,26 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
         work = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             val scope = coroutineContext
+            if (background) diagnostics.begin(initial, _state.value)
+            var outcome = "Finished"
             try {
                 scope.ensureActive()
                 action { scope.ensureActive() }
             }
-            catch (_: CancellationException) { _state.update { it.copy(info = it.info ?: "Cancelled. Completed audio is kept.") } }
-            catch (e: Exception) { _state.update { it.copy(error = e.message ?: "This operation failed.") } }
-            catch (e: LinkageError) { _state.update { it.copy(error = "The native engine could not load on this device. Use the ARM64 APK.") } }
+            catch (_: CancellationException) {
+                outcome = "Cancelled"
+                _state.update { it.copy(info = it.info ?: "Cancelled. Completed audio is kept.") }
+            }
+            catch (e: Exception) {
+                outcome = "Failed: " + e.javaClass.simpleName
+                _state.update { it.copy(error = e.message ?: "This operation failed.") }
+            }
+            catch (e: LinkageError) {
+                outcome = "Native linkage failed: " + e.javaClass.simpleName
+                _state.update { it.copy(error = "The native engine could not load on this device. Use the ARM64 APK.") }
+            }
             finally {
+                if (background) diagnostics.finish(outcome)
                 _state.update { current ->
                     val finish = current.error?.let { "Stopped: " + it } ?: current.info ?: "Processing finished"
                     current.copy(running = false, backgroundWork = false, stage = "", progress = null,
@@ -376,15 +390,19 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             jobTrace = listOf(StudioJobEvent(0, "Checking model downloads")),
             stage = "Checking model downloads", progress = null, error = null, info = null) }
         watcher = viewModelScope.launch(Dispatchers.IO) {
+            diagnostics.begin("Model downloads", _state.value)
+            var outcome = "Download tracking finished"
             try {
                 transfers.fetch(if (restore) StudioPreset.allFiles else files, continueOnly = restore, report = ::progress)
                 if (missingModelFiles(_state.value).isEmpty()) {
                     _state.update { it.copy(info = "Models verified. Ready for offline transcription.") }
                 }
-            } catch (c: CancellationException) { throw c }
+            } catch (c: CancellationException) { outcome = "Download tracking stopped"; throw c }
             catch (e: Exception) {
+                outcome = "Download failed: " + e.javaClass.simpleName
                 _state.update { it.copy(error = e.message ?: "Model download failed.") }
             } finally {
+                diagnostics.finish(outcome)
                 _state.update { current ->
                     val end = current.error?.let { "Stopped: " + it } ?: current.info ?: "Download tracking ended"
                     current.copy(downloading = false, stage = "", progress = null,
@@ -395,6 +413,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     private fun progress(label: String, value: Float?) {
+        val state = _state.value
+        if (state.backgroundWork || state.downloading) diagnostics.phase(label)
         _state.update { current ->
             current.copy(stage = label, progress = value?.takeIf(Float::isFinite)?.coerceIn(0f, 1f),
                 jobTrace = if (current.backgroundWork || current.downloading)
@@ -413,12 +433,15 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun processProject(p: StudioProject, selection: StudioState, check: () -> Unit): String {
         val out = store.audioFile(p)
         val reusable = validAudio(p)
+        diagnostics.note(if (reusable) "Using completed recovery audio" else "Preparing new audio")
         if (!reusable) {
             val uri = Uri.parse(p.uri)
             check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again to make a new project." }
             StudioMedia.prepare(ctx, uri, p.track, out, { progress("Extracting audio", it) }, check)
         }
-        check(validAudio(p)) { "Audio extraction did not produce a complete file." }
+        val samples = StudioMedia.wavSampleCount(out)
+        check(samples > 0) { "Audio extraction did not produce a complete file." }
+        diagnostics.note("Normalized audio: " + debugElapsed(samples * 1000 / 16000))
         _state.update { if (it.active?.id == p.id) it.copy(hasAudio = true) else it }
         if (p.mode == StudioMode.EXTRACT) {
             return "Audio is ready. Use Save audio to keep a copy."
@@ -432,16 +455,30 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             val readyDir = store.modelLocations(preset.required)
             val pass = if (passes.size == 2) " · Pass " + (index + 1) + " of 2" else ""
             progress("Preparing speech engine" + pass, null)
+            var previousPhase: NativeSpeechPhase? = null
+            var part = ""
+            var lastFraction: Float? = null
+            fun showPhase(phase: NativeSpeechPhase) {
+                val label = when (phase) {
+                    NativeSpeechPhase.DETECT -> "Detecting speech"
+                    NativeSpeechPhase.LOAD_MODEL -> "Loading " + preset.label
+                    NativeSpeechPhase.RECOGNIZE -> "Transcribing Japanese speech"
+                }
+                progress(label + part + pass, lastFraction)
+            }
             return NativeAsr.transcribe(out, File(readyDir, preset.model.name), {}, check,
                 recipe = preset.recipe, sensitivity = sensitivity,
                 onRawCues = if (index == 0) ({ rawFirst = it }) else null,
                 onPhase = { phase, fraction ->
-                    val label = when (phase) {
-                        NativeSpeechPhase.DETECT -> "Detecting speech"
-                        NativeSpeechPhase.LOAD_MODEL -> "Loading " + preset.label
-                        NativeSpeechPhase.RECOGNIZE -> "Transcribing Japanese speech"
-                    }
-                    progress(label + pass, fraction)
+                    if (previousPhase != phase) { part = ""; previousPhase = phase }
+                    lastFraction = fraction?.takeIf { it > 0f }
+                    showPhase(phase)
+                },
+                onUnit = { phase, index, total ->
+                    if (previousPhase != phase) lastFraction = null
+                    previousPhase = phase
+                    part = if (phase == NativeSpeechPhase.DETECT) " · Window $index/$total" else " · Chunk $index/$total"
+                    showPhase(phase)
                 })
         }
         val first = runPass(0)
@@ -526,6 +563,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                         withContext(NonCancellable) { queue.interrupt(item.id) }
                         throw c
                     } catch (e: Exception) {
+                        diagnostics.note("Queued item failed: " + e.javaClass.simpleName)
                         queue.fail(item.id, e.message ?: "Could not transcribe this file.")
                         failed++
                         progress("Queued item failed", null)

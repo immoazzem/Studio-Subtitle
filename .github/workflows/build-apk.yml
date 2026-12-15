@@ -36,6 +36,8 @@ jobs:
         run: bash scripts/prepare-crispasr.sh
       - name: Test and build APK
         run: bash ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace
+      - name: Verify native optimization in the sideload APK
+        run: python3 scripts/verify-android-native-optimization.py
       - name: Upload APK
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

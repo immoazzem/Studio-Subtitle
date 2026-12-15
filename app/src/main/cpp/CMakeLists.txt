@@ -22,6 +22,11 @@ set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
 set(GGML_CUDA OFF CACHE BOOL "" FORCE)
 set(CRISPASR_NO_C2PA_NATIVE ON CACHE BOOL "" FORCE)
 set(CMAKE_DISABLE_FIND_PACKAGE_OpenMP ON)
+# Sideloaded Android APKs are debug-signed, but running the inference
+# hot loops at -O0 is not appropriate. Keep debug symbols and optimize CPU code.
+if(ANDROID AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options("$<$<CONFIG:Debug>:-O3>")
+endif()
 add_subdirectory("${CRISPASR_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/crispasr" EXCLUDE_FROM_ALL)
 add_library(studiosubtitle_jni SHARED native_asr.cpp)
 target_include_directories(studiosubtitle_jni PRIVATE "${CRISPASR_SOURCE_DIR}/include" "${CRISPASR_SOURCE_DIR}/src")

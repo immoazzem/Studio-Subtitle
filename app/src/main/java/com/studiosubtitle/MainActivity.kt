@@ -76,6 +76,7 @@ fun StudioApp(vm: StudioViewModel) {
     var batchMode by rememberSaveable { mutableStateOf(StudioQueueMode.VIDEO) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    fun copyDebugLog() = copyStudioDebugLog(context, vm.debugLogToCopy())
     var nextMode by rememberSaveable { mutableStateOf(StudioMode.VIDEO.name) }
     var overlay by rememberSaveable { mutableStateOf(false) }
     var appearance by remember { mutableStateOf(StudioAppearance.read(context)) }
@@ -187,6 +188,7 @@ fun StudioApp(vm: StudioViewModel) {
                         notificationAvailable = notificationAllowed && tracking,
                         startedMs = s.jobStartedMs, download = s.downloading,
                         extractOnly = project?.mode == StudioMode.EXTRACT && !s.downloading) {
+                        TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
                         if (jobMonitor) StudioPerformanceMonitor()
                         if (!notificationAllowed) TextButton(onClick = {
                             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -222,6 +224,7 @@ fun StudioApp(vm: StudioViewModel) {
                         }, busyElsewhere = !available && !s.queueActive, stage = s.stage,
                         progress = s.progress, jobInfo = s.info, jobError = s.error,
                         onCancelCurrent = if (s.queueActive) vm::cancel else null) {
+                        TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
                         if (s.queueActive && jobMonitor) StudioPerformanceMonitor()
                         if (s.queueActive && !notificationAllowed) TextButton(onClick = {
                             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -255,6 +258,7 @@ fun StudioApp(vm: StudioViewModel) {
                     if (overlay) ModalBottomSheet(onDismissRequest = { overlay = false }) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
                             StudioPerformanceMonitor()
+                            TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
                         }
                     }
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
@@ -311,6 +315,7 @@ fun StudioApp(vm: StudioViewModel) {
         if (overlay && !studioEditorVisible && !showStudioProgress) ModalBottomSheet(onDismissRequest = { overlay = false }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
                 StudioPerformanceMonitor()
+                TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
             }
         }
         if (projectTools && project != null) ModalBottomSheet(onDismissRequest = { projectTools = false }) {
@@ -329,6 +334,7 @@ fun StudioApp(vm: StudioViewModel) {
                 TextButton(onClick = { projectTools = false; rerun = true },
                     enabled = available && s.modelsReady) { Text("Transcribe again") }
                 TextButton(onClick = { projectTools = false; themePicker = true }) { Text("App theme") }
+                TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
                 if (s.jobTrace.isNotEmpty()) TextButton(onClick = { projectTools = false; lastRun = true }) {
                     Text("Pipeline console")
                 }
@@ -344,6 +350,7 @@ fun StudioApp(vm: StudioViewModel) {
         }
         if (lastRun) ModalBottomSheet(onDismissRequest = { lastRun = false }) {
             Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(14.dp)) {
+                TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
                 StudioJobConsole(s.jobTrace, all = true)
             }
         }
