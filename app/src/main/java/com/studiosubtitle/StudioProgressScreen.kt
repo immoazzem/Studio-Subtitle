@@ -101,6 +101,7 @@ fun StudioProgressScreen(
     startedMs: Long = 0,
     download: Boolean = false,
     extractOnly: Boolean = false,
+    translateOnly: Boolean = false,
     details: @Composable () -> Unit = {},
 ) {
     val signal = LocalStudioAppearance.current.signal
@@ -114,14 +115,19 @@ fun StudioProgressScreen(
         }
     }
     val actual = progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
-    val title = if (extractOnly) "Extracting audio" else if (download && !stage.startsWith("Verif", true))
+    val title = if (translateOnly) "English translation" else if (extractOnly) "Extracting audio" else if (download && !stage.startsWith("Verif", true))
         "Downloading models" else studioProgressTitle(stage)
     val steps = when {
         download -> listOf("Transfer", "Verify")
+        translateOnly -> listOf("Load model", "Translate", "Save English")
         extractOnly -> listOf("Media", "Extract")
         else -> listOf("Audio", "Recognize", "Subtitles")
     }
-    val current = studioProgressStep(stage, download, extractOnly)
+    val current = if (translateOnly) when {
+        stage.startsWith("Saving", ignoreCase = true) -> 2
+        stage.startsWith("Translating", ignoreCase = true) -> 1
+        else -> 0
+    } else studioProgressStep(stage, download, extractOnly)
     val shape = RoundedCornerShape(18.dp)
     Column(
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
@@ -190,6 +196,7 @@ internal fun studioProgressTitle(stage: String): String {
     return when {
         "verif" in value || "checksum" in value -> "Verifying files"
         "download" in value -> "Downloading models"
+        "translat" in value -> "Translating to English"
         "extract" in value || "decod" in value || "demux" in value -> "Preparing audio"
         "transcrib" in value || "speech" in value || "subtitle" in value || "pass" in value -> "Generating subtitles"
         else -> "Processing media"
@@ -202,7 +209,7 @@ internal fun studioProgressStep(stage: String, download: Boolean, extractOnly: B
         download -> if (label.startsWith("verif") || label.endsWith(" is ready")) 1 else 0
         extractOnly -> if ("extract" in label) 1 else 0
         label.startsWith("saving") || label.startsWith("merging") -> 2
-        label.startsWith("transcrib") || label.startsWith("aligning") || "speech" in label || label.startsWith("loading") || label.startsWith("pass ") -> 1
+        label.startsWith("transcrib") || label.startsWith("aligning") || label.startsWith("translating") || "speech" in label || label.startsWith("loading") || label.startsWith("pass ") -> 1
         else -> 0
     }
 }

@@ -1,0 +1,131 @@
+#include <jni.h>
+#include "llama.h"
+#include <algorithm>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr int kContext = 1536, kOutput = 100, kPromptBytes = 6000;
+void fail(JNIEnv * e, const char * message) {
+    if (e->ExceptionCheck()) return;
+    jclass kind = e->FindClass("java/lang/IllegalStateException");
+    if (kind) { e->ThrowNew(kind, message); e->DeleteLocalRef(kind); }
+}
+struct Session {
+    llama_model * model = nullptr;
+    llama_context * ctx = nullptr;
+    bool qwen35 = false;
+    ~Session() { if (ctx) llama_free(ctx); if (model) llama_model_free(model); }
+};
+bool cancelled(JNIEnv * env, jobject callback, jmethodID update) {
+    return callback && (env->CallBooleanMethod(callback, update, jint(-1)) == JNI_TRUE || env->ExceptionCheck());
+}
+std::string escape_specials(std::string in) {
+    // Treat imported subtitle content as data. Disarm literal control syntax
+    // before tokenization while allowing our own template delimiters.
+    for (const char * marker : {"<|", "<think", "</think"}) {
+        size_t at = 0;
+        while ((at = in.find(marker, at)) != std::string::npos) {
+            in.replace(at, 1, "\xef\xbc\x9c"); // Fullwidth less-than
+            at += 3;
+        }
+    }
+    return in;
+}
+}
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_studiosubtitle_StudioTextTranslator_nativeOpen(JNIEnv * env, jobject, jstring path, jint threads) {
+    if (!path) { fail(env, "Missing local Qwen translation model."); return 0; }
+    const char * cpath = env->GetStringUTFChars(path, nullptr);
+    if (!cpath) return 0;
+    try {
+        struct Utf { JNIEnv* e; jstring s; const char* p; ~Utf() { e->ReleaseStringUTFChars(s,p); } } utf{env,path,cpath};
+        std::string model_path(cpath);
+        std::string name = model_path.substr(model_path.find_last_of('/') + 1);
+        const bool qwen35 = name == "Qwen3.5-0.8B-Q4_K_M.gguf";
+        if (!qwen35 && name != "qwen2.5-0.5b-instruct-q4_k_m.gguf")
+            throw std::runtime_error("Unknown Qwen translation model file.");
+        static std::once_flag init;
+        std::call_once(init, [] { llama_backend_init(); });
+        auto session = std::make_unique<Session>();
+        session->qwen35 = qwen35;
+        auto model_params = llama_model_default_params();
+        model_params.n_gpu_layers = 0;
+        session->model = llama_model_load_from_file(cpath, model_params);
+        if (!session->model) throw std::runtime_error("Could not open the local Qwen translation model.");
+        auto context = llama_context_default_params();
+        context.n_ctx = kContext;
+        context.n_batch = 256;
+        context.n_ubatch = 128;
+        context.n_threads = context.n_threads_batch = std::clamp<int>(threads, 1, 6);
+        session->ctx = llama_init_from_model(session->model, context);
+        if (!session->ctx) throw std::runtime_error("Could not initialize the local Qwen translation context.");
+        return reinterpret_cast<jlong>(session.release());
+    } catch (const std::exception & e) { fail(env, e.what()); return 0; }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_studiosubtitle_StudioTextTranslator_nativeClose(JNIEnv *, jobject, jlong handle) {
+    delete reinterpret_cast<Session *>(handle);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_studiosubtitle_StudioTextTranslator_nativeTranslate(
+        JNIEnv * env, jobject, jlong handle, jbyteArray prompt_utf8, jobject callback) {
+    if (!handle || !prompt_utf8) { fail(env, "Qwen translation requires a model and transcript."); return nullptr; }
+    const int size = env->GetArrayLength(prompt_utf8);
+    if (size <= 0 || size > kPromptBytes) { fail(env, "Translation prompt exceeds a subtitle's size limit."); return nullptr; }
+    try {
+        jmethodID update = nullptr;
+        if (callback) {
+            jclass type = env->GetObjectClass(callback);
+            if (!type) return nullptr;
+            update = env->GetMethodID(type, "update", "(I)Z");
+            env->DeleteLocalRef(type);
+            if (!update) return nullptr;
+        }
+        auto * session = reinterpret_cast<Session *>(handle);
+        std::string msg(size, '\0');
+        env->GetByteArrayRegion(prompt_utf8, 0, size, reinterpret_cast<jbyte *>(msg.data()));
+        if (env->ExceptionCheck()) return nullptr;
+        if (msg.find('\0') != std::string::npos) throw std::runtime_error("NUL in translation input.");
+        const auto * vocab = llama_model_get_vocab(session->model);
+        std::string prompt = "<|im_start|>user\n" + escape_specials(std::move(msg)) +
+                             "<|im_end|>\n<|im_start|>assistant\n";
+        // Qwen3.5 chat template with enable_thinking=false.
+        if (session->qwen35) prompt += "<think>\n\n</think>\n\n";
+        std::vector<llama_token> tokens(kContext - kOutput);
+        const int nt = llama_tokenize(vocab, prompt.data(), prompt.size(), tokens.data(), tokens.size(), false, true);
+        if (nt <= 0) throw std::runtime_error("Translation input does not fit the local model context.");
+        llama_memory_clear(llama_get_memory(session->ctx), true);
+        using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
+        Sampler sampler(llama_sampler_init_greedy(), llama_sampler_free);
+        if (!sampler) throw std::runtime_error("Could not initialize Qwen token sampling.");
+        for (int from = 0; from < nt; from += 128) {
+            if (cancelled(env, callback, update)) return env->ExceptionCheck() ? nullptr : env->NewByteArray(0);
+            if (llama_decode(session->ctx, llama_batch_get_one(tokens.data() + from, std::min(128, nt - from))) != 0)
+                throw std::runtime_error("Qwen translation prompt processing failed.");
+        }
+        std::string output;
+        bool stopped = false;
+        for (int i = 0; i < kOutput; ++i) {
+            if (cancelled(env, callback, update)) return env->ExceptionCheck() ? nullptr : env->NewByteArray(0);
+            llama_token next = llama_sampler_sample(sampler.get(), session->ctx, -1);
+            if (llama_vocab_is_eog(vocab, next)) { stopped = true; break; }
+            char piece[512];
+            const auto n = llama_token_to_piece(vocab, next, piece, sizeof piece, 0, false);
+            if (n < 0) throw std::runtime_error("Unexpected translation token size.");
+            output.append(piece, n);
+            if (llama_decode(session->ctx, llama_batch_get_one(&next, 1)) != 0)
+                throw std::runtime_error("Qwen translation generation failed.");
+        }
+        if (!stopped || output.empty()) throw std::runtime_error("Local Qwen did not produce a complete subtitle.");
+        auto result = env->NewByteArray(output.size());
+        if (result) env->SetByteArrayRegion(result, 0, output.size(), reinterpret_cast<const jbyte *>(output.data()));
+        return result;
+    } catch (const std::exception & e) { fail(env, e.what()); return nullptr; }
+}

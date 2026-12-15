@@ -92,7 +92,11 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     }
 
     private fun label(model: StudioModels.Model) =
-        if (model == StudioModels.vad) "FireRed speech detector" else model.name.removeSuffix(".bin")
+        when (model) {
+            StudioModels.vad -> "FireRed speech detector"
+            StudioTranslationModel.file -> "English translation model"
+            else -> model.name.removeSuffix(".bin")
+        }
 
     // Queue the whole explicitly requested model set while the user is here.
     // Android, not this observer, will keep both transfers alive in background.

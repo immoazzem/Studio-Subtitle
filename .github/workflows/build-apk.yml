@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, test/studio-translation-qa]
 
 permissions:
   contents: read
@@ -32,12 +32,17 @@ jobs:
           export ANDROID_HOME="$sdk"
           "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
-      - name: Fetch pinned CrispASR sources
-        run: bash scripts/prepare-crispasr.sh
+      - name: Fetch pinned native sources
+        run: |
+          bash scripts/prepare-crispasr.sh
+          bash scripts/prepare-llama.sh
       - name: Test and build APK
         run: bash ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace
       - name: Verify native optimization in the sideload APK
         run: python3 scripts/verify-android-native-optimization.py
+      - name: Verify bundled text translator
+        run: |
+          python3 scripts/verify-android-translator.py app/build/outputs/apk/debug/app-debug.apk
       - name: Upload APK
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
