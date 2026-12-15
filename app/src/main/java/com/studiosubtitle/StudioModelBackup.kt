@@ -40,9 +40,9 @@ internal class StudioModelBackup(private val context: Context, private val store
         val parentId = DocumentsContract.getTreeDocumentId(folder)
         val parent = DocumentsContract.buildDocumentUriUsingTree(folder, parentId)
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, parentId)
-        val names = resolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+        val names: Set<String> = resolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
             null, null, null)?.use { cursor ->
-            buildSet {
+            buildSet<String> {
                 while (cursor.moveToNext()) cursor.getString(0)?.let { add(it.lowercase(Locale.ROOT)) }
             }
         } ?: error("Could not list the chosen folder. Try a local folder.")
