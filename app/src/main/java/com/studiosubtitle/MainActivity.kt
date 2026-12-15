@@ -49,10 +49,31 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class StudioSection(val label: String, val glyph: EditorIcon) {
+    STUDIO("Studio", EditorIcon.FRAME), PIPELINE("Pipeline", EditorIcon.STYLE),
+    QUEUE("Queue", EditorIcon.SCRIPT), EXPORT("Export", EditorIcon.EXPORT)
+}
+
+@Composable
+private fun StudioNavigation(section: StudioSection, onChange: (StudioSection) -> Unit) {
+    NavigationBar(containerColor = StudioPanel, windowInsets = NavigationBarDefaults.windowInsets) {
+        StudioSection.entries.forEach { entry ->
+            NavigationBarItem(selected = section == entry, onClick = { onChange(entry) },
+                icon = { EditorGlyph(entry.glyph, if (section == entry) StudioBlue else StudioMuted, Modifier.size(21.dp)) },
+                label = { Text(entry.label, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall) },
+                colors = NavigationBarItemDefaults.colors(indicatorColor = StudioRaised, selectedTextColor = StudioBlue,
+                    unselectedTextColor = StudioMuted))
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudioApp(vm: StudioViewModel) {
     val s by vm.state.collectAsState()
+    val batch by vm.batchEntries.collectAsState()
+    var section by rememberSaveable { mutableStateOf(StudioSection.STUDIO) }
+    var batchMode by rememberSaveable { mutableStateOf(StudioQueueMode.VIDEO) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var nextMode by rememberSaveable { mutableStateOf(StudioMode.VIDEO.name) }
@@ -87,11 +108,13 @@ fun StudioApp(vm: StudioViewModel) {
     fun startModelDownloads() { vm.modelSetup(); maybeAskForJobNotifications() }
     var clear by rememberSaveable { mutableStateOf(false) }
     var rerun by rememberSaveable { mutableStateOf(false) }
-    var presets by rememberSaveable { mutableStateOf(false) }
     var projectTools by rememberSaveable { mutableStateOf(false) }
     var lastRun by rememberSaveable { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.select(uri, StudioMode.valueOf(nextMode))
+    }
+    val multiPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
+        vm.addBatchFiles(batchMode, files)
     }
     val saveAudio = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
         if (uri != null) vm.export(uri, true)
@@ -108,26 +131,56 @@ fun StudioApp(vm: StudioViewModel) {
     val project = s.active
     val liveJob = s.backgroundWork || s.downloading
     val editorVisible = project != null && project.mode != StudioMode.EXTRACT && s.savedCues && !liveJob
+    val studioEditorVisible = editorVisible && section == StudioSection.STUDIO
+    val showStudioProgress = liveJob && !s.queueActive && (section == StudioSection.STUDIO ||
+        (s.downloading && section == StudioSection.PIPELINE))
     val available = !s.running && !s.downloading
     val editorSnackbar = remember { SnackbarHostState() }
-    LaunchedEffect(project?.id, editorVisible, s.error, s.info) {
-        if (editorVisible) (s.error ?: s.info)?.let { editorSnackbar.showSnackbar(it) }
+    LaunchedEffect(project?.id, studioEditorVisible, section, s.error, s.info) {
+        if (studioEditorVisible || section == StudioSection.EXPORT) (s.error ?: s.info)?.let { editorSnackbar.showSnackbar(it) }
     }
     val shortName = project?.title?.let { it.substringBeforeLast('.', it) }
         ?.ifBlank { "studio-subtitle" } ?: "studio-subtitle"
-    BackHandler(project != null && available) { vm.home() }
+    fun saveFormattedFile(output: StudioEditorExport) {
+        vm.prepareEditorExport(output)
+        saveFormatted.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = output.mime
+            putExtra(Intent.EXTRA_TITLE, shortName + ".ja." + output.extension)
+        })
+    }
+    fun shareFormattedFile(output: StudioEditorExport) {
+        scope.launch {
+            try {
+                val send = stageStudioSubtitleShare(context, shortName, output)
+                context.startActivity(Intent.createChooser(send, "Share subtitles"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                editorSnackbar.showSnackbar("Could not share subtitles. Try Save file instead.")
+            }
+        }
+    }
+    BackHandler(section != StudioSection.STUDIO || (project != null && available)) {
+        if (section != StudioSection.STUDIO) section = StudioSection.STUDIO else vm.home()
+    }
     StudioAppearanceTheme(appearance) {
         Scaffold(
             containerColor = StudioBase,
+            bottomBar = { StudioNavigation(section) { itSection -> section = itSection } },
             topBar = {
-                if (!editorVisible) {
-                    StudioWorkspaceBar(project, available, if (liveJob) jobMonitor else overlay, vm::home,
-                        jobTitle = if (liveJob) "Live job" else null, onTheme = if (liveJob) null else ({ themePicker = true })) { if (liveJob) jobMonitor = !jobMonitor else overlay = !overlay }
+                if (!studioEditorVisible && !(section == StudioSection.PIPELINE && !showStudioProgress)) {
+                    val barProject = if (section == StudioSection.STUDIO) project else null
+                    StudioWorkspaceBar(barProject, available, if (showStudioProgress || s.queueActive) jobMonitor else overlay, vm::home,
+                        jobTitle = if (showStudioProgress) "Live job" else if (section != StudioSection.STUDIO) section.label else null,
+                        onTheme = if (liveJob) null else ({ themePicker = true })) {
+                        if (showStudioProgress || s.queueActive) jobMonitor = !jobMonitor else overlay = !overlay
+                    }
                 }
             }
         ) { pad ->
             Box(Modifier.fillMaxSize().padding(pad)) {
-                if (liveJob) {
+                if (showStudioProgress) {
                     StudioProgressScreen(stage = s.stage, progress = s.progress,
                         onCancel = if (s.backgroundWork) vm::cancel else null,
                         modifier = Modifier.fillMaxSize(),
@@ -142,37 +195,62 @@ fun StudioApp(vm: StudioViewModel) {
                         else if (!tracking) TextButton(onClick = vm::trackRunningJob) { Text("Track in notifications") }
                         StudioJobConsole(s.jobTrace)
                     }
+                } else if (section == StudioSection.PIPELINE) {
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f)) {
+                            StudioPipelineWorkspace(s, vm::setPreset, vm::setSensitivity, vm::setSecondPreset,
+                                vm::setSecondSensitivity, vm::setMergeStrategy, vm::saveNamedPreset, vm::loadNamedPreset) {
+                                section = StudioSection.STUDIO
+                            }
+                        }
+                        if (!s.modelsReady) Button(onClick = ::startModelDownloads, enabled = available,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) { Text("Download selected models") }
+                    }
+                } else if (section == StudioSection.QUEUE) {
+                    StudioQueueScreen(batch, s.queueActive, s.queuePauseRequested,
+                        onAdd = { mode ->
+                            batchMode = mode
+                            multiPicker.launch(if (mode == StudioQueueMode.VIDEO) arrayOf("video/*") else arrayOf("audio/*"))
+                        },
+                        onStart = { vm.runBatch(); maybeAskForJobNotifications() },
+                        onPause = vm::pauseBatch, onRetry = vm::retryBatch, onRemove = vm::removeBatch,
+                        onOpenCompleted = { id ->
+                            if (available) {
+                                vm.openProjectById(id)
+                                section = StudioSection.STUDIO
+                            }
+                        }, busyElsewhere = !available && !s.queueActive, stage = s.stage,
+                        progress = s.progress, jobInfo = s.info, jobError = s.error,
+                        onCancelCurrent = if (s.queueActive) vm::cancel else null) {
+                        if (s.queueActive && jobMonitor) StudioPerformanceMonitor()
+                        if (s.queueActive && !notificationAllowed) TextButton(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                        }) { Text("Enable queue notifications") }
+                        else if (s.queueActive && !tracking) TextButton(onClick = vm::trackRunningJob) { Text("Track in notifications") }
+                        StudioJobConsole(s.jobTrace)
+                    }
+                } else if (section == StudioSection.EXPORT) {
+                    StudioExportWorkspace(project, s.projects, s.cues, s.hasRawJapanese, s.hasAudio, available,
+                        onChoose = vm::open, onGoStudio = { section = StudioSection.STUDIO },
+                        onSave = ::saveFormattedFile, onShare = ::shareFormattedFile,
+                        onRaw = { saveRaw.launch(shortName + ".raw.ja.srt") },
+                        onWav = { saveAudio.launch(shortName + ".wav") })
+                    SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (editorVisible) {
                     key(project.id) {
                         StudioEditor(source = Uri.parse(project.uri), isVideo = project.mode.video,
                             wav = if (s.hasAudio) vm.audioPath(project) else null, cues = s.cues,
                             onCuesChanged = vm::updateCues, projectKey = project.id,
-                            onExportFormat = { output ->
-                                vm.prepareEditorExport(output)
-                                saveFormatted.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                                    addCategory(Intent.CATEGORY_OPENABLE)
-                                    type = output.mime
-                                    putExtra(Intent.EXTRA_TITLE, shortName + ".ja." + output.extension)
-                                })
-                            }, onExport = { saveSrt.launch(shortName + ".ja.srt") },
+                            onExportFormat = ::saveFormattedFile,
+                            onExport = { saveSrt.launch(shortName + ".ja.srt") },
                             projectTitle = project.title,
                             onBack = if (available) vm::home else null,
                             onProjectTools = { projectTools = true },
                             onSaveRawJapanese = if (s.hasRawJapanese && available) {
                                 { saveRaw.launch(shortName + ".raw.ja.srt") }
                             } else null,
-                            onShareFormat = { output ->
-                                scope.launch {
-                                    try {
-                                        val send = stageStudioSubtitleShare(context, shortName, output)
-                                        context.startActivity(Intent.createChooser(send, "Share subtitles"))
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        editorSnackbar.showSnackbar("Could not share subtitles. Try Save file instead.")
-                                    }
-                                }
-                            })
+                            onShareFormat = ::shareFormattedFile)
                     }
                     if (overlay) ModalBottomSheet(onDismissRequest = { overlay = false }) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
@@ -181,22 +259,24 @@ fun StudioApp(vm: StudioViewModel) {
                     }
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else {
-                    Column(
+                    if (project == null && !s.running) {
+                        StudioWorkspaceScreen(s.projects, onImport = { mode ->
+                            if (available) {
+                                nextMode = mode.name
+                                picker.launch(if (mode.video) arrayOf("video/*") else arrayOf("audio/*"))
+                            }
+                        }, onOpen = { p -> if (available) vm.open(p) },
+                            onSettings = { section = StudioSection.PIPELINE })
+                    } else Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        if (overlay) StudioPerformanceMonitor()
                         StudioTaskFeedback(s, vm::cancel)
                         if (s.jobTrace.isNotEmpty()) TextButton(onClick = { lastRun = true }) { Text("Last job details") }
-                        if (project == null) {
-                            StudioWorkspaceHome(s, available,
-                                onImport = { mode ->
-                                    nextMode = mode.name
-                                    picker.launch(if (mode.video) arrayOf("video/*") else arrayOf("audio/*"))
-                                },
-                                onPreset = { presets = true }, onDownload = ::startModelDownloads,
-                                onProject = vm::open, onClear = { clear = true })
-                        } else if (!s.running) {
+                        if (s.storageAudioCount > 0) TextButton(onClick = { clear = true }, enabled = available) {
+                            Text("Clear cached audio (" + s.storageAudioCount + ")")
+                        }
+                        if (project != null && !s.running) {
                             val needsModel = project.mode != StudioMode.EXTRACT && !s.modelsReady
                             Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(project.mode.title, color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
@@ -206,7 +286,7 @@ fun StudioApp(vm: StudioViewModel) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
                             if (project.mode != StudioMode.EXTRACT) {
-                                ModelCard(s, ::startModelDownloads, onPresets = { presets = true })
+                                ModelCard(s, ::startModelDownloads, onPresets = { section = StudioSection.PIPELINE })
                             }
                             if (!needsModel) {
                                 Button(onClick = { if (s.savedCues) rerun = true else runMediaJob() },
@@ -228,11 +308,16 @@ fun StudioApp(vm: StudioViewModel) {
                 }
             }
         }
+        if (overlay && !studioEditorVisible && !showStudioProgress) ModalBottomSheet(onDismissRequest = { overlay = false }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
+                StudioPerformanceMonitor()
+            }
+        }
         if (projectTools && project != null) ModalBottomSheet(onDismissRequest = { projectTools = false }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Project tools", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                TextButton(onClick = { projectTools = false; presets = true }, enabled = available) { Text("Transcription presets") }
+                TextButton(onClick = { projectTools = false; section = StudioSection.PIPELINE }, enabled = available) { Text("Transcription presets") }
                 if (!s.modelsReady) TextButton(onClick = { projectTools = false; startModelDownloads() },
                     enabled = available) { Text("Download selected models") }
                 if (s.hasAudio) TextButton(onClick = { projectTools = false; saveAudio.launch(shortName + ".wav") },
@@ -273,8 +358,6 @@ fun StudioApp(vm: StudioViewModel) {
                     }
                 }, confirmButton = {}, dismissButton = { TextButton(onClick = vm::dismissPick) { Text("Cancel") } })
         }
-        if (presets) StudioPresetPicker(s, vm::setPreset, vm::setSensitivity, vm::setSecondPreset,
-            vm::setSecondSensitivity, vm::setMergeStrategy, vm::saveNamedPreset, vm::loadNamedPreset) { presets = false }
         if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("Clear recovery audio?") },
             text = { Text("Your subtitle edits and exported audio will stay. Unfinished projects may need to extract again.") },
             confirmButton = { TextButton(onClick = { clear = false; vm.clearAudio() }) { Text("Clear") } },
@@ -308,64 +391,6 @@ private fun StudioWorkspaceBar(
                 TextButton(onClick = stats) { Text(if (overlay) "Hide stats" else "Stats") }
             }
             HorizontalDivider(color = StudioStroke)
-        }
-    }
-}
-
-@Composable
-private fun StudioWorkspaceHome(
-    s: StudioState, available: Boolean, onImport: (StudioMode) -> Unit, onPreset: () -> Unit,
-    onDownload: () -> Unit, onProject: (StudioProject) -> Unit, onClear: () -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)) {
-        Surface(shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, StudioStroke), color = Color.Transparent) {
-            Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(StudioRaised, StudioPanel, StudioBase)))
-                .padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("OFFLINE WORKSPACE", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall,
-                    letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
-                Text("New project", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
-                Text("Turn Japanese video or audio into editable subtitles.",
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick = { onImport(StudioMode.VIDEO) }, enabled = available,
-                    modifier = Modifier.fillMaxWidth().padding(top = 3.dp).heightIn(min = 50.dp)) {
-                    Text("Import video", fontWeight = FontWeight.Bold)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onImport(StudioMode.AUDIO) }, enabled = available, modifier = Modifier.weight(1f)) {
-                        Text("Import audio")
-                    }
-                    OutlinedButton(onClick = { onImport(StudioMode.EXTRACT) }, enabled = available, modifier = Modifier.weight(1f)) {
-                        Text("Extract audio")
-                    }
-                }
-            }
-        }
-        ModelCard(s, onDownload, onPreset)
-        Text("Recent projects", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        if (s.projects.isEmpty()) {
-            Surface(shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, StudioStroke)) {
-                Text("Your imported projects will appear here.", Modifier.fillMaxWidth().padding(16.dp),
-                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        s.projects.forEach { entry ->
-            OutlinedCard(onClick = { onProject(entry) }, enabled = available, modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, StudioStroke)) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (entry.mode == StudioMode.VIDEO) "CC" else "WAV", color = MaterialTheme.colorScheme.secondary,
-                        fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
-                    Column(Modifier.weight(1f)) {
-                        Text(entry.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(entry.mode.title, style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Text("›", color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-        if (s.storageAudioCount > 0) TextButton(onClick = onClear, enabled = available) {
-            Text("Clear cached audio (" + s.storageAudioCount + ")")
         }
     }
 }

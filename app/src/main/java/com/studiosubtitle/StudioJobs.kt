@@ -12,7 +12,10 @@ import android.app.Application
 import android.util.AtomicFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,7 +59,8 @@ data class StudioState(
     val downloading: Boolean = false, val stage: String = "", val progress: Float? = null, val error: String? = null,
     val info: String? = null, val storageAudioCount: Int = 0, val backgroundWork: Boolean = false,
     val jobStartedMs: Long = 0, val hasRawJapanese: Boolean = false,
-    val jobTrace: List<StudioJobEvent> = emptyList()
+    val jobTrace: List<StudioJobEvent> = emptyList(),
+    val queueActive: Boolean = false, val queuePauseRequested: Boolean = false
 )
 
 private fun sha256(input: String): String = MessageDigest.getInstance("SHA-256")
@@ -176,6 +180,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx: Context = app
     private val store = StudioStore(ctx)
     private val transfers = StudioModelTransfer(ctx, store.models)
+    private val queue = StudioQueueStore(ctx)
+    internal val batchEntries = queue.entries
     private var watcher: Job? = null
     private var pendingEditorExport: StudioEditorExport? = null
     private val engineSettings = ctx.getSharedPreferences("studio_engine", Context.MODE_PRIVATE)
@@ -217,6 +223,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             s.copy(projects = projects, modelsReady = missingModelFiles(s).isEmpty(), storageAudioCount = count)
         }
     }
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun runWork(initial: String, background: Boolean = false, action: suspend (check: () -> Unit) -> Unit) {
         if (_state.value.running || _state.value.downloading || work?.isActive == true || watcher?.isActive == true) return
         _state.update { current ->
@@ -225,9 +232,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 jobTrace = if (background) listOf(StudioJobEvent(0, initial)) else current.jobTrace,
                 stage = initial, progress = null, error = null, info = null)
         }
-        work = viewModelScope.launch(Dispatchers.IO) {
+        work = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             val scope = coroutineContext
-            try { action { scope.ensureActive() } }
+            try {
+                scope.ensureActive()
+                action { scope.ensureActive() }
+            }
             catch (_: CancellationException) { _state.update { it.copy(info = it.info ?: "Cancelled. Completed audio is kept.") } }
             catch (e: Exception) { _state.update { it.copy(error = e.message ?: "This operation failed.") } }
             catch (e: LinkageError) { _state.update { it.copy(error = "The native engine could not load on this device. Use the ARM64 APK.") } }
@@ -395,56 +405,143 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val selection = _state.value
         val p = selection.active ?: return
         runWork("Preparing audio", background = true) { check ->
-            val out = store.audioFile(p)
-            val reusable = validAudio(p)
-            if (!reusable) {
-                val uri = Uri.parse(p.uri)
-                check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again to make a new project." }
-                StudioMedia.prepare(ctx, uri, p.track, out, { progress("Extracting audio", it) }, check)
-            }
-            check(validAudio(p)) { "Audio extraction did not produce a complete file." }
-            _state.update { it.copy(hasAudio = true) }
-            if (p.mode == StudioMode.EXTRACT) {
-                _state.update { it.copy(info = "Audio is ready. Use Save audio to keep a copy.") }
-                return@runWork
-            }
-            check(missingModelFiles(selection).isEmpty()) { "Download the speech models first." }
-            val passes = listOf(selection.preset to selection.sensitivity) +
-                listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
-            var rawFirst = emptyList<Cue>()
-            fun runPass(index: Int): List<Cue> {
-                val (preset, sensitivity) = passes[index]
-                val readyDir = store.modelLocations(preset.required)
-                val pass = if (passes.size == 2) " · Pass " + (index + 1) + " of 2" else ""
-                progress("Preparing speech engine" + pass, null)
-                return NativeAsr.transcribe(out, File(readyDir, preset.model.name), {}, check,
-                    recipe = preset.recipe, sensitivity = sensitivity,
-                    onRawCues = if (index == 0) ({ rawFirst = it }) else null,
-                    onPhase = { phase, fraction ->
-                        val label = when (phase) {
-                            NativeSpeechPhase.DETECT -> "Detecting speech"
-                            NativeSpeechPhase.LOAD_MODEL -> "Loading " + preset.label
-                            NativeSpeechPhase.RECOGNIZE -> "Transcribing Japanese speech"
-                        }
-                        progress(label + pass, fraction)
-                    })
-            }
-            val first = runPass(0)
-            val cues = if (passes.size == 1) first else {
-                check()
-                val second = runPass(1)
-                check()
-                progress("Merging passes · " + selection.mergeStrategy.id, null)
-                EnsembleMerge.merge(first, second, selection.mergeStrategy).cues
-            }
-            check()
-            progress("Saving subtitles", null)
-            store.saveCues(p.id, cues)
-            store.saveRawJapanese(p.id, rawFirst)
-            _state.update { it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),
-                info = if (cues.isEmpty()) "No subtitles were found." else cues.size.toString() + " subtitles ready.") }
+            val result = processProject(p, selection, check)
+            _state.update { it.copy(info = result) }
         }
     }
+
+    private suspend fun processProject(p: StudioProject, selection: StudioState, check: () -> Unit): String {
+        val out = store.audioFile(p)
+        val reusable = validAudio(p)
+        if (!reusable) {
+            val uri = Uri.parse(p.uri)
+            check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again to make a new project." }
+            StudioMedia.prepare(ctx, uri, p.track, out, { progress("Extracting audio", it) }, check)
+        }
+        check(validAudio(p)) { "Audio extraction did not produce a complete file." }
+        _state.update { if (it.active?.id == p.id) it.copy(hasAudio = true) else it }
+        if (p.mode == StudioMode.EXTRACT) {
+            return "Audio is ready. Use Save audio to keep a copy."
+        }
+        check(missingModelFiles(selection).isEmpty()) { "Download the speech models first." }
+        val passes = listOf(selection.preset to selection.sensitivity) +
+            listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
+        var rawFirst = emptyList<Cue>()
+        fun runPass(index: Int): List<Cue> {
+            val (preset, sensitivity) = passes[index]
+            val readyDir = store.modelLocations(preset.required)
+            val pass = if (passes.size == 2) " · Pass " + (index + 1) + " of 2" else ""
+            progress("Preparing speech engine" + pass, null)
+            return NativeAsr.transcribe(out, File(readyDir, preset.model.name), {}, check,
+                recipe = preset.recipe, sensitivity = sensitivity,
+                onRawCues = if (index == 0) ({ rawFirst = it }) else null,
+                onPhase = { phase, fraction ->
+                    val label = when (phase) {
+                        NativeSpeechPhase.DETECT -> "Detecting speech"
+                        NativeSpeechPhase.LOAD_MODEL -> "Loading " + preset.label
+                        NativeSpeechPhase.RECOGNIZE -> "Transcribing Japanese speech"
+                    }
+                    progress(label + pass, fraction)
+                })
+        }
+        val first = runPass(0)
+        val cues = if (passes.size == 1) first else {
+            check()
+            val second = runPass(1)
+            check()
+            progress("Merging passes · " + selection.mergeStrategy.id, null)
+            EnsembleMerge.merge(first, second, selection.mergeStrategy).cues
+        }
+        check()
+        progress("Saving subtitles", null)
+        store.saveCues(p.id, cues)
+        store.saveRawJapanese(p.id, rawFirst)
+        _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty()) else it }
+        return if (cues.isEmpty()) "No subtitles were found." else cues.size.toString() + " subtitles ready."
+    }
+
+    internal fun addBatchFiles(mode: StudioQueueMode, files: List<Uri>) {
+        if (files.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            var added = 0
+            for (uri in files.distinct()) {
+                runCatching {
+                    ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    queue.enqueue(uri, store.sourceTitle(uri), mode)
+                }.onSuccess { added++ }
+            }
+            _state.update { it.copy(error = if (added == files.distinct().size) null
+                else "Some files could not be added. Pick files Android can grant persistent access to.") }
+        }
+    }
+
+    fun retryBatch(id: String) {
+        viewModelScope.launch(Dispatchers.IO) { queue.retry(id) }
+    }
+
+    fun removeBatch(id: String) {
+        viewModelScope.launch(Dispatchers.IO) { queue.remove(id) }
+    }
+
+    fun openProjectById(id: String) {
+        _state.value.projects.firstOrNull { it.id == id }?.let(::open)
+    }
+
+    fun pauseBatch() {
+        _state.update { if (it.queueActive) it.copy(queuePauseRequested = !it.queuePauseRequested) else it }
+    }
+
+    fun runBatch() {
+        val selection = _state.value
+        if (batchEntries.value.none { it.status == StudioQueueStatus.QUEUED }) return
+        if (missingModelFiles(selection).isNotEmpty()) {
+            _state.update { it.copy(error = "Download the selected speech models in Pipeline first.") }
+            return
+        }
+        runWork("Starting batch queue", background = true) { check ->
+            _state.update { it.copy(queueActive = true, queuePauseRequested = false) }
+            var completed = 0
+            var failed = 0
+            try {
+                while (!_state.value.queuePauseRequested) {
+                    check()
+                    val item = withContext(NonCancellable) { queue.claimNext() } ?: break
+                    try {
+                        check()
+                        progress("Opening queued media", null)
+                        val mode = if (item.mode == StudioQueueMode.VIDEO) StudioMode.VIDEO else StudioMode.AUDIO
+                        val tracks = StudioMedia.audioTracks(ctx, item.uri)
+                        val track = tracks.firstOrNull() ?: error("No supported audio track in this file.")
+                        val key = store.fingerprint(item.uri)
+                        val id = sha256(key + ":" + track.index + ":" + mode.name)
+                        val project = StudioProject(id, item.uri.toString(), item.title, track.index, mode, key, System.currentTimeMillis())
+                        store.save(project)
+                        // Queue retries never discard manually edited subtitles.
+                        if (!store.hasCues(id)) processProject(project, selection, check)
+                        queue.complete(item.id, id)
+                        completed++
+                        progress("Queued item complete", null)
+                        refresh()
+                    } catch (c: CancellationException) {
+                        withContext(NonCancellable) { queue.interrupt(item.id) }
+                        throw c
+                    } catch (e: Exception) {
+                        queue.fail(item.id, e.message ?: "Could not transcribe this file.")
+                        failed++
+                        progress("Queued item failed", null)
+                    } catch (e: LinkageError) {
+                        queue.fail(item.id, "The native engine could not load. Install the ARM64 APK.")
+                        throw e
+                    }
+                }
+                val label = if (_state.value.queuePauseRequested) "Batch paused" else "Batch finished"
+                _state.update { it.copy(info = "$label · $completed finished, $failed failed") }
+            } finally {
+                _state.update { it.copy(queueActive = false, queuePauseRequested = false) }
+            }
+        }
+    }
+
     fun cancel() { work?.cancel() }
     fun updateCues(cues: List<Cue>) {
         val id = _state.value.active?.id ?: return

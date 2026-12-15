@@ -1,5 +1,6 @@
 package com.studiosubtitle
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,7 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun StudioPresetPicker(
+internal fun StudioPipelineWorkspace(
     state: StudioState,
     onPreset: (StudioPreset) -> Unit,
     onSensitivity: (NativeSensitivity) -> Unit,
@@ -36,12 +37,35 @@ internal fun StudioPresetPicker(
     val editingSecond = second && state.secondPreset != null
     val selectedPreset = if (editingSecond) state.secondPreset else state.preset
     val selectedSensitivity = if (editingSecond) state.secondSensitivity else state.sensitivity
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Column { PresetStage("STUDIO SUBTITLE / ENGINE SETUP"); Text("Transcription presets") } },
-        text = {
-            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    BackHandler(onBack = onDismiss)
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    PresetStage("STUDIO SUBTITLE / SETTINGS")
+                    Text("Pipeline", style = MaterialTheme.typography.headlineMedium)
+                }
+                TextButton(onClick = onDismiss) { Text("Done") }
+            }
+            HorizontalDivider()
+            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        PresetStage("CURRENT PIPELINE")
+                        Text("Pass 1 · " + state.preset.label + " · " + state.sensitivity.name,
+                            style = MaterialTheme.typography.titleSmall)
+                        val secondModel = state.secondPreset
+                        Text(secondModel?.let { "Pass 2 · " + it.label + " · " + state.secondSensitivity.name }
+                            ?: "Single pass", style = MaterialTheme.typography.bodySmall)
+                        if (secondModel != null) Text("Merge · " + state.mergeStrategy.displayName(),
+                            style = MaterialTheme.typography.bodySmall)
+                        Text("Japanese audio → FireRed speech detection → local transcription → subtitles",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 PresetStage("SAVED CONFIGURATIONS")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { name = ""; saveError = null; saving = true }) { Text("Save current") }
@@ -123,24 +147,28 @@ internal fun StudioPresetPicker(
                 var tips by remember { mutableStateOf(false) }
                 TextButton(onClick = { tips = !tips }) { Text(if (tips) "Hide pipeline details" else "Show pipeline details") }
                 if (tips) {
+                    PresetStage("AUDIO / 16 KHZ MONO")
+                    Text("This app extracts the selected track once and reuses the cached audio for both passes. Model inference runs offline after the first download.",
+                        style = MaterialTheme.typography.bodySmall)
+                    PresetStage("DETECTION / FIREREDVAD")
                     Text("FireRed detects speech before transcription. Conservative / Balanced / Aggressive thresholds: 0.50 / 0.40 / 0.30.",
                         style = MaterialTheme.typography.bodySmall)
+                    PresetStage("TIMING / " + if (selectedPreset == StudioPreset.AnimeQ5) "SPEECH GROUPS" else "MODEL TIMESTAMPS")
                     Text("Whisper-family models use native timestamps to form subtitle lines. Anime-Whisper uses one cue per detected speech group.",
                         style = MaterialTheme.typography.bodySmall)
                     Text("Model sizes describe downloads, not peak RAM. Both passes run locally and sequentially.",
                         style = MaterialTheme.typography.bodySmall)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 5.dp))
-                Text("Not ported to Android", style = MaterialTheme.typography.titleSmall)
+                PresetStage("DESKTOP FEATURES / NOT AVAILABLE ON ANDROID")
                 Text("Qwen3 ChronosJAV, classic Balanced/Fidelity/Fast/Faster, Transformers, " +
                     "and other GGUF engines. These are not selectable.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("These Android recipes use fixed analysis windows instead of the original desktop semantic scenes.",
                     style = MaterialTheme.typography.bodySmall)
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-    )
+        }
+    }
 }
 
 

@@ -677,7 +677,7 @@ private fun StudioCueInlineEditor(cue: Cue, onDismiss: () -> Unit, onDelete: () 
     }
 }
 
-private class EditorDesignPrefs(context: Context, private val id: String) {
+internal class EditorDesignPrefs(context: Context, private val id: String) {
     private val store = context.getSharedPreferences("studio-editor-style", Context.MODE_PRIVATE)
     private fun key(prop: String) = "$id.$prop"
     fun style(): StudioCaptionStyle {
