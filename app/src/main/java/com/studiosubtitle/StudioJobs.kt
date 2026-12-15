@@ -33,10 +33,18 @@ data class StudioProject(
     val mode: StudioMode, val fingerprint: String, val opened: Long
 )
 data class StudioPick(val uri: Uri, val title: String, val mode: StudioMode, val tracks: List<AudioTrack>)
+data class StudioSavedPreset(
+    val label: String, val first: StudioPreset, val firstSensitivity: NativeSensitivity,
+    val second: StudioPreset?, val secondSensitivity: NativeSensitivity, val merge: EnsembleMerge.Strategy,
+)
+
 data class StudioState(
     val projects: List<StudioProject> = emptyList(), val pick: StudioPick? = null,
     val active: StudioProject? = null, val cues: List<Cue> = emptyList(), val savedCues: Boolean = false,
     val preset: StudioPreset = StudioPreset.TurboQ8, val sensitivity: NativeSensitivity = NativeSensitivity.Balanced,
+    val secondPreset: StudioPreset? = null, val secondSensitivity: NativeSensitivity = NativeSensitivity.Aggressive,
+    val mergeStrategy: EnsembleMerge.Strategy = EnsembleMerge.Strategy.PASS1_PRIMARY,
+    val savedPresets: List<StudioSavedPreset> = emptyList(),
     val hasAudio: Boolean = false, val modelsReady: Boolean = false, val running: Boolean = false,
     val downloading: Boolean = false, val stage: String = "", val progress: Float? = null, val error: String? = null,
     val info: String? = null, val storageAudioCount: Int = 0
@@ -157,9 +165,27 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private var watcher: Job? = null
     private var pendingEditorExport: StudioEditorExport? = null
     private val engineSettings = ctx.getSharedPreferences("studio_engine", Context.MODE_PRIVATE)
+    private fun savedPresets(): List<StudioSavedPreset> = runCatching {
+        val list = JSONArray(engineSettings.getString("namedPresets", "[]") ?: "[]")
+        List(list.length()) { i ->
+            val row = list.getJSONObject(i)
+            StudioSavedPreset(row.getString("label"), StudioPreset.valueOf(row.getString("first")),
+                NativeSensitivity.valueOf(row.getString("firstSensitivity")),
+                row.optString("second").takeIf(String::isNotEmpty)?.let { StudioPreset.valueOf(it) },
+                NativeSensitivity.valueOf(row.getString("secondSensitivity")),
+                EnsembleMerge.Strategy.fromId(row.getString("merge")))
+        }
+    }.getOrDefault(emptyList())
+
     private val _state = MutableStateFlow(StudioState(
         preset = StudioPreset.entries.find { it.name == engineSettings.getString("preset", null) } ?: StudioPreset.TurboQ8,
         sensitivity = NativeSensitivity.entries.find { it.name == engineSettings.getString("sensitivity", null) } ?: NativeSensitivity.Balanced,
+        secondPreset = StudioPreset.entries.find { it.name == engineSettings.getString("secondPreset", null) },
+        secondSensitivity = NativeSensitivity.entries.find { it.name == engineSettings.getString("secondSensitivity", null) }
+            ?: NativeSensitivity.Aggressive,
+        mergeStrategy = EnsembleMerge.Strategy.entries.find { it.id == engineSettings.getString("mergeStrategy", null) }
+            ?: EnsembleMerge.Strategy.PASS1_PRIMARY,
+        savedPresets = savedPresets(),
     ))
     val state = _state.asStateFlow()
     private var work: Job? = null
@@ -174,9 +200,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val projects = store.projects()
         val count = store.cachedCount()
         _state.update { s ->
-            val files = s.preset.required
-            s.copy(projects = projects, modelsReady = StudioModels.available(store.modelLocations(files), files),
-                storageAudioCount = count)
+            s.copy(projects = projects, modelsReady = missingModelFiles(s).isEmpty(), storageAudioCount = count)
         }
     }
     private fun runWork(initial: String, action: suspend (check: () -> Unit) -> Unit) {
@@ -232,17 +256,73 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(sensitivity = sensitivity) }
     }
 
+    fun setSecondPreset(preset: StudioPreset?) {
+        if (_state.value.running || _state.value.downloading) return
+        engineSettings.edit().putString("secondPreset", preset?.name).apply()
+        _state.update { it.copy(secondPreset = preset, modelsReady = false, error = null, info = null) }
+        viewModelScope.launch(Dispatchers.IO) { refresh() }
+    }
+
+    fun setSecondSensitivity(sensitivity: NativeSensitivity) {
+        if (_state.value.running || _state.value.downloading) return
+        engineSettings.edit().putString("secondSensitivity", sensitivity.name).apply()
+        _state.update { it.copy(secondSensitivity = sensitivity) }
+    }
+
+    fun setMergeStrategy(strategy: EnsembleMerge.Strategy) {
+        if (_state.value.running || _state.value.downloading) return
+        engineSettings.edit().putString("mergeStrategy", strategy.id).apply()
+        _state.update { it.copy(mergeStrategy = strategy) }
+    }
+
+    fun saveNamedPreset(input: String): String? {
+        val name = input.trim()
+        val state = _state.value
+        if (state.running || state.downloading) return "Wait for the current operation."
+        if (name.isBlank() || name.length > 48) return "Use a name with 1–48 characters."
+        if (state.savedPresets.any { it.label.equals(name, ignoreCase = true) }) return "That name already exists."
+        if (state.savedPresets.size >= 50) return "The 50-preset limit has been reached."
+        val next = state.savedPresets + StudioSavedPreset(name, state.preset, state.sensitivity,
+            state.secondPreset, state.secondSensitivity, state.mergeStrategy)
+        val encoded = JSONArray()
+        next.forEach {
+            encoded.put(JSONObject().put("label", it.label).put("first", it.first.name)
+                .put("firstSensitivity", it.firstSensitivity.name).put("second", it.second?.name ?: "")
+                .put("secondSensitivity", it.secondSensitivity.name).put("merge", it.merge.id))
+        }
+        engineSettings.edit().putString("namedPresets", encoded.toString()).apply()
+        _state.update { it.copy(savedPresets = next) }
+        return null
+    }
+
+    fun loadNamedPreset(saved: StudioSavedPreset) {
+        val state = _state.value
+        if (state.running || state.downloading) return
+        engineSettings.edit().putString("preset", saved.first.name)
+            .putString("sensitivity", saved.firstSensitivity.name).putString("secondPreset", saved.second?.name)
+            .putString("secondSensitivity", saved.secondSensitivity.name).putString("mergeStrategy", saved.merge.id).apply()
+        _state.update { it.copy(preset = saved.first, sensitivity = saved.firstSensitivity,
+            secondPreset = saved.second, secondSensitivity = saved.secondSensitivity,
+            mergeStrategy = saved.merge, modelsReady = false, error = null, info = null) }
+        viewModelScope.launch(Dispatchers.IO) { refresh() }
+    }
+
+    private fun missingModelFiles(state: StudioState): List<StudioModels.Model> =
+        listOfNotNull(state.preset, state.secondPreset).distinct()
+            .filterNot { StudioModels.available(store.modelLocations(it.required), it.required) }
+            .flatMap { it.required }.distinctBy { it.name }
+
     fun modelSetup() = watchModels(restore = false)
 
     private fun watchModels(restore: Boolean) {
         if (watcher?.isActive == true) return
-        val files = _state.value.preset.required
-        if (!restore && StudioModels.available(store.modelLocations(files), files)) return
+        val files = missingModelFiles(_state.value)
+        if (!restore && files.isEmpty()) return
         _state.update { it.copy(downloading = true, stage = "Checking model downloads", error = null, info = null) }
         watcher = viewModelScope.launch(Dispatchers.IO) {
             try {
                 transfers.fetch(if (restore) StudioPreset.allFiles else files, continueOnly = restore, report = ::progress)
-                if (StudioModels.available(store.modelLocations(files), files)) {
+                if (missingModelFiles(_state.value).isEmpty()) {
                     _state.update { it.copy(info = "Models verified. Ready for offline transcription.") }
                 }
             } catch (c: CancellationException) { throw c }
@@ -258,9 +338,6 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun start() {
         val selection = _state.value
         val p = selection.active ?: return
-        val preset = selection.preset
-        val files = preset.required
-        val readyDir = store.modelLocations(files)
         runWork("Preparing audio") { check ->
             val out = store.audioFile(p)
             val reusable = validAudio(p)
@@ -275,11 +352,27 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(info = "Audio is ready. Use Save audio to keep a copy.") }
                 return@runWork
             }
-            check(StudioModels.available(readyDir, files)) { "Download the speech models first." }
-            progress(if (reusable) "Transcribing cached audio" else "Transcribing Japanese speech", null)
-            val cues = NativeAsr.transcribe(out, File(readyDir, preset.model.name),
-                { progress("Transcribing Japanese speech", it) }, check,
-                recipe = preset.recipe, sensitivity = selection.sensitivity)
+            check(missingModelFiles(selection).isEmpty()) { "Download the speech models first." }
+            val passes = listOf(selection.preset to selection.sensitivity) +
+                listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
+            fun runPass(index: Int): List<Cue> {
+                val (preset, sensitivity) = passes[index]
+                val readyDir = store.modelLocations(preset.required)
+                val label = if (passes.size == 2) "Pass " + (index + 1) + " of 2 · " + preset.label
+                    else if (reusable) "Transcribing cached audio" else "Transcribing Japanese speech"
+                progress(label, null)
+                return NativeAsr.transcribe(out, File(readyDir, preset.model.name),
+                    { fraction -> progress(label, fraction?.let { (index + it) / passes.size }) }, check,
+                    recipe = preset.recipe, sensitivity = sensitivity)
+            }
+            val first = runPass(0)
+            val cues = if (passes.size == 1) first else {
+                check()
+                val second = runPass(1)
+                check()
+                progress("Merging passes · " + selection.mergeStrategy.id, null)
+                EnsembleMerge.merge(first, second, selection.mergeStrategy).cues
+            }
             check()
             store.saveCues(p.id, cues)
             _state.update { it.copy(cues = cues, savedCues = true,

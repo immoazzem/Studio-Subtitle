@@ -1,6 +1,6 @@
 # Studio Subtitle: WhisperJAV parity inventory
 
-**Reference:** [WhisperJAV v1.10.4 source at `18d29a5`](https://github.com/meizhong986/WhisperJAV/tree/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c). **Android 0.1.2 source:** Whisper Turbo, Whisper Large, and Kotoba-CrispASR with FireRedVAD, eight weight variants and three sensitivity settings. Earlier APKs had only Turbo Q8. Android is not desktop parity, and an entry in this inventory does not mean Android can run it. Do not expose unavailable choices as working; enable individual modes only after matching their reference behavior and testing on an S24 Ultra.
+**Reference:** [WhisperJAV v1.10.4 source at `18d29a5`](https://github.com/meizhong986/WhisperJAV/tree/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c). **Android 0.1.3 source:** Whisper Turbo, Whisper Large, Kotoba-CrispASR, and an experimental GGML Anime-Whisper route with FireRed speech-group timing; nine weights and three sensitivity settings. The app can run two of these supported passes, use all seven upstream cue merge strategies, and store named presets. This is not the desktop default pairing or full ChronosJAV parity. Android is not desktop parity, and an entry in this inventory does not mean Android can run it. Do not expose unavailable choices as working; enable individual modes only after matching their reference behavior and testing on an S24 Ultra.
 
 ## Modes and desktop model menus
 

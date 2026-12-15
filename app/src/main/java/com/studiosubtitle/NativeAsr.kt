@@ -23,6 +23,9 @@ enum class NativeRecipe(val upstreamId: String, val modelLabel: String, internal
     Kotoba("kotoba-crispasr", "Kotoba Whisper v2.0", setOf(
         "ggml-kotoba-whisper-v2.0.bin", "ggml-kotoba-whisper-v2.0-q5_0.bin",
     )),
+    AnimeWhisper("anime-whisper", "Anime-Whisper", setOf(
+        "ggml-anime-whisper-q5_0.bin",
+    )),
 }
 
 /** FireRed probability and duration presets from WhisperJAV v1.10.4. */
@@ -33,9 +36,10 @@ enum class NativeSensitivity(internal val threshold: Float, internal val minSpee
 }
 
 /**
- * CPU implementation of three CrispASR Whisper-family recipes. The phone uses
- * the pinned CrispASR session and native FireRed DFSMN. Fixed analysis windows
- * replace upstream Python semantic scene detection: do not claim full parity.
+ * CPU implementation of three CrispASR Whisper-family recipes and a separate
+ * experimental Anime-Whisper generator. All use native FireRed DFSMN; the Anime
+ * preview uses this as a fallback for ChronosJAV's default WhisperSeg/TEN.
+ * Fixed analysis windows replace Python semantic scenes, so this is not parity.
  */
 object NativeAsr {
     private const val RATE = 16_000
@@ -89,26 +93,37 @@ object NativeAsr {
             closeVad(vad)
         }
 
-        val groups = makeSpeechGroups(raw, count)
+        val isAnime = recipe == NativeRecipe.AnimeWhisper
+        val groups = makeSpeechGroups(raw, count, if (isAnime) animeFireRedGrouping(sensitivity) else TURBO_GROUPING)
         if (groups.isEmpty()) {
             progress(1f)
             return emptyList()
         }
         checkCancelled()
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-        val session = openWhisper(model.absolutePath, threads)
+        val session = if (isAnime) openAnime(model.absolutePath) else openWhisper(model.absolutePath, threads)
         val cues = mutableListOf<Cue>()
         try {
             for ((i, group) in groups.withIndex()) {
                 checkCancelled()
                 val audio = StudioMedia.readWavWindow(wav, group.start, (group.end - group.start).toInt())
-                val bytes = decode(session, audio)
-                checkCancelled()
-                cues += nativeCues(bytes, group.start / 16, group.end / 16)
+                if (isAnime) {
+                    // ChronosJAV prepends silence for the text model only. Do not
+                    // include these 200 ms in the cue's audio timeline.
+                    val input = FloatArray(audio.size + RATE / 5)
+                    audio.copyInto(input, RATE / 5)
+                    val text = decodeAnime(session, input, threads).toString(Charsets.UTF_8)
+                    checkCancelled()
+                    animeCue(text, group.start / 16, group.end / 16)?.let(cues::add)
+                } else {
+                    val bytes = decode(session, audio)
+                    checkCancelled()
+                    cues += nativeCues(bytes, group.start / 16, group.end / 16)
+                }
                 progress(.2f + .8f * (i + 1) / groups.size)
             }
         } finally {
-            closeWhisper(session)
+            if (isAnime) closeAnime(session) else closeWhisper(session)
         }
         return cleanupCues(cues)
     }
@@ -116,6 +131,9 @@ object NativeAsr {
     private external fun openWhisper(path: String, threads: Int): Long
     private external fun closeWhisper(handle: Long)
     private external fun decode(handle: Long, audio: FloatArray): ByteArray
+    private external fun openAnime(path: String): Long
+    private external fun closeAnime(handle: Long)
+    private external fun decodeAnime(handle: Long, audio: FloatArray, threads: Int): ByteArray
     private external fun openVad(path: String): Long
     private external fun closeVad(handle: Long)
     private external fun detectWithSettings(
@@ -125,8 +143,24 @@ object NativeAsr {
 
 internal data class SampleSpan(val start: Long, val end: Long)
 
-/** Baseline Turbo recipe: 3 s groups, 300 ms maximum join gap, 100 ms pads. */
-internal fun makeSpeechGroups(spans: List<SampleSpan>, total: Long): List<SampleSpan> {
+/** Sample units at 16 kHz. */
+internal data class SpeechGrouping(val maxGroup: Long, val gap: Long, val startPad: Long, val endPad: Long)
+private val TURBO_GROUPING = SpeechGrouping(48000L, 4800L, 1600L, 1600L)
+
+/** Upstream anime_whisper_group_defaults("firered-vad", sensitivity), not the WhisperSeg values. */
+internal fun animeFireRedGrouping(sensitivity: NativeSensitivity): SpeechGrouping = when (sensitivity) {
+    NativeSensitivity.Conservative -> SpeechGrouping(112000L, 16000L, 800L, 4000L)
+    NativeSensitivity.Balanced -> SpeechGrouping(96000L, 16000L, 800L, 2400L)
+    NativeSensitivity.Aggressive -> SpeechGrouping(80000L, 16000L, 800L, 1600L)
+}
+
+/** ChronosJAV vad_only: assign the generator's text to its VAD group, not guessed token times. */
+internal fun animeCue(text: String, startMs: Long, endMs: Long): Cue? =
+    if (endMs <= startMs || text.isBlank()) null else Cue(startMs, endMs, text.trim())
+
+internal fun makeSpeechGroups(
+    spans: List<SampleSpan>, total: Long, grouping: SpeechGrouping = TURBO_GROUPING,
+): List<SampleSpan> {
     if (spans.isEmpty()) return emptyList()
     val sorted = spans.sortedBy { it.start }
     val joined = mutableListOf<SampleSpan>()
@@ -139,18 +173,17 @@ internal fun makeSpeechGroups(spans: List<SampleSpan>, total: Long): List<Sample
         else joined += SampleSpan(a, b)
     }
     val output = mutableListOf<SampleSpan>()
-    val pad = 1600L
-    val maxGroup = 48000L
+    val maxGroup = grouping.maxGroup
     val minGroup = 3200L
     for ((i, span) in joined.withIndex()) {
-        val first = maxOf(0L, span.start - pad, joined.getOrNull(i - 1)?.let { (it.end + span.start) / 2 } ?: 0L)
-        val last = minOf(total, span.end + pad, joined.getOrNull(i + 1)?.let { (span.end + it.start) / 2 } ?: total)
+        val first = maxOf(0L, span.start - grouping.startPad, joined.getOrNull(i - 1)?.let { (it.end + span.start) / 2 } ?: 0L)
+        val last = minOf(total, span.end + grouping.endPad, joined.getOrNull(i + 1)?.let { (span.end + it.start) / 2 } ?: total)
         var start = first
         while (start < last) {
             var end = minOf(last, start + maxGroup)
             if (last - end in 1L until minGroup) end = last - minGroup
             val prior = output.lastOrNull()
-            if (prior != null && start - prior.end <= 4800L && end - prior.start <= maxGroup) {
+            if (prior != null && start - prior.end <= grouping.gap && end - prior.start <= maxGroup) {
                 output[output.lastIndex] = SampleSpan(prior.start, end)
             } else if (end - start >= minGroup) {
                 output += SampleSpan(start, end)

@@ -23,6 +23,26 @@ class NativeAsrMathTest {
         assertEquals(listOf(.25f to .25f, .20f to .20f, .15f to .15f), minimums)
     }
 
+    @Test fun animePreviewAcceptsOnlyAttributedConversion() {
+        assertEquals(setOf("ggml-anime-whisper-q5_0.bin"), NativeRecipe.AnimeWhisper.modelFiles)
+        assertTrue("ggml-kotoba-whisper-v2.0-q5_0.bin" !in NativeRecipe.AnimeWhisper.modelFiles)
+    }
+
+    @Test fun animePreviewUsesFireRedFallbackGroupingPerSensitivity() {
+        assertEquals(SpeechGrouping(112000L, 16000L, 800L, 4000L),
+            animeFireRedGrouping(NativeSensitivity.Conservative))
+        assertEquals(SpeechGrouping(96000L, 16000L, 800L, 2400L),
+            animeFireRedGrouping(NativeSensitivity.Balanced))
+        assertEquals(SpeechGrouping(80000L, 16000L, 800L, 1600L),
+            animeFireRedGrouping(NativeSensitivity.Aggressive))
+    }
+
+    @Test fun animeTextKeepsOwnSpeechGroupTimesWithoutTimingPunctuation() {
+        assertEquals(Cue(1200L, 4500L, "猫。 犬"), animeCue("  猫。 犬  ", 1200L, 4500L))
+        assertEquals(null, animeCue(" ", 5L, 10L))
+        assertEquals(null, animeCue("こんにちは", 10L, 10L))
+    }
+
     @Test fun speechGroupsArePaddedAndBounded() {
         val input = listOf(SampleSpan(4000, 13000), SampleSpan(15000, 21000), SampleSpan(35000, 162000))
         val output = makeSpeechGroups(input, 163000)

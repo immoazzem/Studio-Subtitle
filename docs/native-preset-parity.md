@@ -44,3 +44,7 @@ Desktop merge strategies are `pass1_primary`, `pass2_primary`, `pass1_overlap`, 
 - [CLI dispatch and mode flags](https://github.com/meizhong986/WhisperJAV/blob/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c/whisperjav/main.py)
 - [CrispASR pass setting resolver](https://github.com/meizhong986/WhisperJAV/blob/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c/whisperjav/crispasr/pass_settings.py) and [pinned model manifest](https://github.com/meizhong986/WhisperJAV/blob/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c/whisperjav/crispasr/manifest.py)
 - [CrispASR and classic pipeline rows](https://github.com/meizhong986/WhisperJAV/tree/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c/whisperjav/pipelines) and [Ensemble source](https://github.com/meizhong986/WhisperJAV/tree/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c/whisperjav/ensemble)
+
+## Anime-Whisper experimental mobile preview
+
+This preview uses the real [litagin Anime-Whisper model](https://huggingface.co/litagin/anime-whisper), from the [pinned MIT-licensed Aratako GGML conversion](https://huggingface.co/Aratako/anime-whisper-ggml/tree/35b467f144c62a3ab2d84bfbb517d6af5135444a), not a relabeled Turbo/Kotoba model. The converter cautions that the model may emit stray leading text. Studio Subtitle uses FireRed (not the desktop Anime-Whisper WhisperSeg/TEN choices) and one subtitle per VAD speech group, with no forced aligner. Device inference and desktop comparison are pending. Two-pass now runs any two implemented Android routes sequentially using the upstream cue merge strategies, not the full upstream preset menu.

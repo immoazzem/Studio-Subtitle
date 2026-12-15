@@ -4,8 +4,10 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "crispasr.h"
 #include "crispasr_session.h"
 #include "firered_vad.h"
 
@@ -106,6 +108,82 @@ Java_com_studiosubtitle_NativeAsr_decode(JNIEnv* env, jobject, jlong handle, jfl
         return raw;
     } catch (const std::exception&) {
         fail(env, "Native error while decoding a speech group.");
+        return nullptr;
+    }
+}
+
+// The Anime-Whisper model is a text generator, not a timestamp model.
+// Use the lower-level Whisper interface to set no-timestamps, deterministic
+// greedy decode, and no initial prompt/context explicitly.
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_studiosubtitle_NativeAsr_openAnime(JNIEnv* env, jobject, jstring path) {
+    UTF name(env, path);
+    if (!name.ptr) return 0;
+    try {
+        auto params = whisper_context_default_params();
+        params.use_gpu = false;
+        params.flash_attn = false;
+        auto* anime = whisper_init_from_file_with_params(name.ptr, params);
+        if (!anime) fail(env, "CrispASR could not open the experimental Anime-Whisper model.");
+        return to_handle(anime);
+    } catch (const std::exception&) {
+        fail(env, "Native error while opening Anime-Whisper.");
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_studiosubtitle_NativeAsr_closeAnime(JNIEnv*, jobject, jlong handle) {
+    if (handle) whisper_free(from_handle<whisper_context>(handle));
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_studiosubtitle_NativeAsr_decodeAnime(
+        JNIEnv* env, jobject, jlong handle, jfloatArray input, jint threads) {
+    try {
+        auto audio = samples(env, input);
+        if (env->ExceptionCheck()) return nullptr;
+        auto* ctx = from_handle<whisper_context>(handle);
+        auto p = whisper_full_default_params(CRISPASR_SAMPLING_GREEDY);
+        p.language = "ja";
+        p.translate = false;
+        p.detect_language = false;
+        p.n_threads = static_cast<int>(threads);
+        p.greedy.best_of = 1;
+        p.temperature = 0.0f;
+        p.temperature_inc = 0.0f;
+        p.no_context = true;
+        p.n_max_text_ctx = 0;
+        p.initial_prompt = nullptr;
+        p.prompt_tokens = nullptr;
+        p.prompt_n_tokens = 0;
+        p.carry_initial_prompt = false;
+        p.no_timestamps = true;
+        p.token_timestamps = false;
+        p.single_segment = true;
+        p.max_tokens = 444;
+        p.print_realtime = false;
+        p.print_timestamps = false;
+        p.print_progress = false;
+        p.print_special = false;
+        if (whisper_full(ctx, p, audio.data(), static_cast<int>(audio.size())) != 0) {
+            fail(env, "Anime-Whisper failed to generate text for a speech group.");
+            return nullptr;
+        }
+        // Keep raw UTF-8, not JNI modified UTF-8, for Japanese supplementary characters.
+        std::string transcript;
+        const int n = whisper_full_n_segments(ctx);
+        for (int i = 0; i < n; ++i) {
+            if (const char* part = whisper_full_get_segment_text(ctx, i)) transcript += part;
+        }
+        auto result = env->NewByteArray(static_cast<jsize>(transcript.size()));
+        if (result && !transcript.empty()) {
+            env->SetByteArrayRegion(result, 0, static_cast<jsize>(transcript.size()),
+                                    reinterpret_cast<const jbyte*>(transcript.data()));
+        }
+        return result;
+    } catch (const std::exception&) {
+        fail(env, "Native error while generating Anime-Whisper text.");
         return nullptr;
     }
 }

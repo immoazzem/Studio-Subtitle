@@ -21,7 +21,11 @@ enum class StudioPreset(
     KotobaQ5("Kotoba Whisper v2.0", "Q5", NativeRecipe.Kotoba, kotoba(
         "ggml-kotoba-whisper-v2.0-q5_0.bin", 537819875, "4a3b92192b5d3578ff854a5876213e2e27af0c2d357492c2d14271e82c303658")),
     KotobaF16("Kotoba Whisper v2.0", "F16 · desktop default", NativeRecipe.Kotoba, kotoba(
-        "ggml-kotoba-whisper-v2.0.bin", 1519521155, "eff70a8a236e731abba774ba71e1f6d0fce53302137208c32207e694e0bf4546"));
+        "ggml-kotoba-whisper-v2.0.bin", 1519521155, "eff70a8a236e731abba774ba71e1f6d0fce53302137208c32207e694e0bf4546")),
+    AnimeQ5("Anime-Whisper", "Q5 · experimental", NativeRecipe.AnimeWhisper, StudioModels.Model(
+        "ggml-anime-whisper-q5_0.bin",
+        "https://huggingface.co/Aratako/anime-whisper-ggml/resolve/35b467f144c62a3ab2d84bfbb517d6af5135444a/ggml-anime-whisper-q5_0.bin",
+        537819875, "d5b6111bc84107bc641413516a9af083820014ea175ae3a42be05499b86d155c"));
 
     val required: List<StudioModels.Model> get() = listOf(model, StudioModels.vad)
     val sizeMb: Long get() = (model.bytes + 500000L) / 1000000L

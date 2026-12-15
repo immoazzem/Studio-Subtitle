@@ -170,7 +170,7 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                         Text(if (s.hasAudio) "Extracted audio is saved for recovery." else
                             "Track " + (project.track + 1) + " • the app saves a recovery copy after extraction.")
                         if (project.mode != StudioMode.EXTRACT && !s.modelsReady) {
-                            Text("One-time download: " + s.preset.sizeMb + " MB plus the FireRed speech detector. Transcription runs offline after setup.",
+                            Text("Downloads the selected speech models and FireRed once. Transcription runs offline after setup.",
                                 style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -188,7 +188,8 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                     }
                 }, confirmButton = {}, dismissButton = { TextButton(onClick = vm::dismissPick) { Text("Cancel") } })
         }
-        if (presets) StudioPresetPicker(s, vm::setPreset, vm::setSensitivity) { presets = false }
+        if (presets) StudioPresetPicker(s, vm::setPreset, vm::setSensitivity, vm::setSecondPreset,
+            vm::setSecondSensitivity, vm::setMergeStrategy, vm::saveNamedPreset, vm::loadNamedPreset) { presets = false }
         if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("Clear recovery audio?") },
             text = { Text("Your subtitle edits and exported audio will stay. Unfinished projects may need to extract again.") },
             confirmButton = { TextButton(onClick = { clear = false; vm.clearAudio() }) { Text("Clear") } },
@@ -206,8 +207,10 @@ private fun ModelCard(s: StudioState, download: () -> Unit, onPresets: () -> Uni
         Column(Modifier.padding(13.dp)) {
             Text("Transcription preset", style = MaterialTheme.typography.titleMedium)
             Text(s.preset.label + " · " + s.preset.format + " · " + s.sensitivity.name)
+            if (s.secondPreset != null) Text("Pass 2: " + s.secondPreset.label + " · " + s.mergeStrategy.id)
             Text(if (s.modelsReady) "Models ready for offline use"
-                else "One-time download · " + s.preset.sizeMb + " MB plus FireRedVAD")
+                else "One-time setup · " + listOfNotNull(s.preset, s.secondPreset).distinct()
+                    .sumOf { it.sizeMb } + " MB for selected weights, plus FireRedVAD")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = onPresets, enabled = !s.running && !s.downloading) { Text("Choose preset") }
                 if (!s.modelsReady) TextButton(onClick = download, enabled = !s.running && !s.downloading) {
