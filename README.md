@@ -1,0 +1,34 @@
+# Studio Subtitle
+
+An Android-first port in progress of the original [WhisperJAV](https://github.com/meizhong986/WhisperJAV/tree/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c) subtitle workflow. The initial target is a Galaxy S24 Ultra and Japanese transcription. This milestone is not yet equivalent to desktop WhisperJAV.
+
+## Build an APK using GitHub Actions
+
+1. Place the contents of this directory at the root of a new GitHub repository. The repository can be private.
+2. Go to **Actions → Build APK → Run workflow** and select your branch. Your repository may require enabling Actions first.
+3. Wait until the build is green. The run's **Artifacts** section contains **Studio-Subtitle-Android-arm64**. Unzip it and install the APK on the S24 Ultra. You may need to let the browser or file manager install apps from that source. This is a debug APK, not a Play release; an APK signed with a different key can't update a previous installation.
+
+The app downloads models separately: open **Studio Subtitle → Download models** (roughly 877 MB). The pinned files are checked for size and SHA-256 before being made available. You can switch to airplane mode after installing the models and use locally accessible media.
+
+## Use the app
+
+- **Video → Subtitles:** Pick a video and audio track, then tap **Transcribe**. After a successful extraction, a completed, app-private mono 16 kHz WAV can be reused when reopening the job. A crash during extraction restarts extraction; a crash during recognition restarts recognition from the saved WAV.
+- **Extract Audio → Save audio:** Save a separate normalized WAV through Android's file picker. The original file is not modified. **Clear cached audio** removes only app-private copies, not your audio exports or subtitle edits.
+- **Audio → Subtitles:** Pick WAV or another Android-supported audio file and go through the same subtitle workflow, without opening the original video.
+- **Editor:** Preview the source, scrub the waveform, edit cue text and times, split or merge cues, use undo/redo, and export an SRT. For audio preview, Android needs access to the original source; the exported WAV is separate.
+- **Stats:** App CPU (100% is one core), app RAM, available phone RAM, battery/charging, and Android thermal status. It doesn't need a permission to draw over other apps.
+
+## Local build
+
+The checked-in wrapper uses Gradle 8.11.1, JDK 17 and Android SDK 35. Install Android build-tools 35.0.0, NDK 27.2.12479018 and CMake 3.22.1; put the SDK path in ANDROID_HOME or local.properties.
+
+    bash scripts/prepare-crispasr.sh
+    ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+
+The normal APK build links the pinned CrispASR source; never share an APK built with the local-only skipNative switch. No model files are committed. GitHub Actions does not require Android Studio and does not need a model to package the app.
+
+## What is ported now
+
+The first pipeline uses Whisper Turbo and native FireRed speech detection from pinned CrispASR, bounded 16 kHz windows, timestamped Japanese cue assembly, conservative overlap/text cleanup, and native SRT export. Fixed analysis windows are a substitute for desktop semantic scene clustering, not a claim of parity. The selected backend/build, cue cleanup and streaming resampling need comparison against the desktop recipe on identical files and weights before relying on equivalent output. Other pipelines, translation, burn-in, karaoke, and GPU are not in this build.
+
+See [device acceptance checklist](docs/device-acceptance.md). [Original WhisperJAV license](docs/WHISPERJAV-LICENSE), [third-party notices](docs/WHISPERJAV-NOTICES), and [CrispASR license](docs/CRISPASR-LICENSE) are included. Model weights are downloaded from their original pinned repositories; obey their separate terms.
