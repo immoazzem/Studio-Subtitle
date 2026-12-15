@@ -4,6 +4,7 @@ import json
 import pathlib
 import re
 import struct
+import tempfile
 import subprocess
 import time
 import xml.etree.ElementTree as ET
@@ -92,9 +93,17 @@ def local_write(suffix, obj):
     # Use run-as in the disposable debug app only; no content provider fixture or APK code is changed.
     name = f"{ROOT}/{ID}{suffix}"
     raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-    first = adb("exec-in", "run-as", PKG, "tee", name, content=raw)
-    assert first == raw or first.replace("\r\n", "\n") == raw
-    assert json.loads(adb("shell", "run-as", PKG, "cat", name)) == obj
+    # ADB exec-in does not reliably keep stdout attached when stdin closes.
+    # Transfer a fixture owned by the shell, then pipe it into the debug UID.
+    remote = "/data/local/tmp/studio-translation-fixture.json"
+    with tempfile.TemporaryDirectory() as directory:
+        local = pathlib.Path(directory) / "fixture.json"
+        local.write_text(raw, encoding="utf-8")
+        adb("push", str(local), remote)
+    adb("shell", f"cat {remote} | run-as {PKG} tee {name} >/dev/null")
+    adb("shell", "rm", "-f", remote)
+    payload = adb("shell", "run-as", PKG, "cat", name)
+    assert json.loads(payload) == obj, f"Fixture verification failed for {name}"
 
 
 def cue_revision(cues):

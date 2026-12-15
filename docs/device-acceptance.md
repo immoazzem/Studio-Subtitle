@@ -30,3 +30,9 @@ Use recordings you have permission to process. A short Japanese voice clip with 
 
 - In Pipeline, start a model download. Switch to Studio, Queue and Export and back to Pipeline while the progress strip is active. Each tab should show its own content. Tap **Job details** and then **Back to workspace**; you should return to the same tab and the download should not restart.
 - Run a multi-line Japanese file. While it is running, open Studio and check **Live Japanese**, then switch tabs and return. Completed first-pass lines should appear one group at a time. They are a preview, not the cleaned/timed result. After the job, Studio should open the finished Script list. If cleanup removes every line, the app should still offer the Raw Japanese SRT when raw lines exist.
+
+### Offline English subtitles
+
+- Reopen a project with completed Japanese cues and export its Japanese SRT. Try **Translate to English** and confirm the optional model download. Japanese export should still work if you decline.
+- After the model verifies, use airplane mode. Translate a short clip with multiple lines including a time, a negated statement, and shared context. Compare the start and end times in both exports and confirm Raw Japanese still exports separately.
+- Reopen the project and check **View English** and **Save English SRT**. Edit one Japanese cue and check that the previous English is marked stale rather than replaced. Cancel a retranslation and verify that the previous English is still there.

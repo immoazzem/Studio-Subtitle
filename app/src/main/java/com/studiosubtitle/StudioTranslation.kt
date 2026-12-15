@@ -166,6 +166,20 @@ internal object StudioTranslation {
         append(quoted(request.source))
     }
 
+    /** The pinned dedicated translator's source/background prompt shape, not ChatML. */
+    fun hunyuanPrompt(request: Request): String {
+        fun literal(value: String) = value.replace("[Background Information]", "［Background Information］")
+            .replace("[Source Text]", "［Source Text］")
+        val source = literal(request.source)
+        val context = boundedContext(request.previousSource.takeLast(4)).map(::literal)
+        return if (context.isEmpty()) {
+            "Translate the following text into English. Note that you should only output the translated result without any additional explanation:\n" + source
+        } else {
+            "[Background Information]\n" + context.joinToString("\n") +
+                "\nPlease translate the following text into English, taking the provided background information into consideration. Only output the translated result.\n[Source Text]\n" + source
+        }
+    }
+
     private fun parse(text: String, checkCancelled: () -> Unit): List<Field> {
         data class Line(val from: Int, val until: Int, val value: String, val newline: String)
         val lines = sequence {

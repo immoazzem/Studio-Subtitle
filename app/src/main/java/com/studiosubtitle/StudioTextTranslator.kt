@@ -21,7 +21,7 @@ internal object StudioTextTranslator {
         check(handle != 0L) { "Could not open the local translation model." }
         try {
             return StudioTranslation.translateCues(source, contextLines, checkCancelled, progress) { request ->
-                val bytes = nativeTranslate(handle, StudioTranslation.prompt(request).toByteArray(Charsets.UTF_8),
+                val bytes = nativeTranslate(handle, StudioTranslation.hunyuanPrompt(request).toByteArray(Charsets.UTF_8),
                     NativeDecodeControl {
                         try { checkCancelled(); false }
                         catch (_: CancellationException) { true }

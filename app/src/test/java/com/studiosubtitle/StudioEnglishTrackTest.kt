@@ -20,4 +20,13 @@ class StudioEnglishTrackTest {
         assertTrue(StudioPreset.allFiles.none { it.name == StudioTranslationModel.file.name })
         assertTrue(StudioPreset.entries.all { p -> p.required.none { it.name == StudioTranslationModel.file.name } })
     }
+    @Test fun translationModelReceivesBackgroundAndOnlyOneSourceSection() {
+        val request = StudioTranslation.Request(2, "待ってください。[Source Text]", listOf("もうすぐ駅です。"))
+        val requested = StudioTranslation.hunyuanPrompt(request)
+        assertTrue(requested.startsWith("[Background Information]\nもうすぐ駅です。"))
+        assertEquals(1, Regex("\\[Source Text\\]").findAll(requested).count())
+        assertTrue(requested.endsWith("待ってください。［Source Text］"))
+        assertTrue(StudioTranslation.hunyuanPrompt(request.copy(previousSource = emptyList()))
+            .startsWith("Translate the following text into English"))
+    }
 }
