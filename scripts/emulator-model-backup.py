@@ -106,6 +106,9 @@ def tap(*names):
 
 
 def choose_download_folder():
+    # DocumentsUI can open directly on the device root without a drawer button.
+    if not present(FOLDER) and present("Download", attempts=1):
+        tap("Download")
     if not present(FOLDER):
         tap("Show roots", "Open navigation drawer", "Navigate up")
         if present("Downloads"):
@@ -185,6 +188,7 @@ try:
     shell("am", "force-stop", PKG)
     assert "Success" in shell("pm", "clear", PKG), "Could not clear test app's data"
     verify_digest(SAVED)
+    shell("pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
     launch()
     backup_panel()
     look("No supported models installed. Download a model or restore a backup to get started.")
