@@ -1,0 +1,159 @@
+#include <jni.h>
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+#include "crispasr_session.h"
+#include "firered_vad.h"
+
+// ABI defined privately by the pinned CrispASR C API (crispasr_c_api.cpp).
+struct crispasr_open_params_v1 {
+    int abi_version, n_threads, use_gpu, verbosity, flash_attn, n_gpu_layers;
+    int reserved[6];
+};
+
+namespace {
+void fail(JNIEnv* e, const char* message) {
+    if (e->ExceptionCheck()) return;
+    jclass type = e->FindClass("java/lang/IllegalStateException");
+    if (type) { e->ThrowNew(type, message); e->DeleteLocalRef(type); }
+}
+
+struct UTF {
+    JNIEnv* e;
+    jstring str;
+    const char* ptr;
+    UTF(JNIEnv* env, jstring text) : e(env), str(text), ptr(env->GetStringUTFChars(text, nullptr)) {}
+    ~UTF() { if (ptr) e->ReleaseStringUTFChars(str, ptr); }
+};
+
+template<class T>
+T* from_handle(jlong handle) { return reinterpret_cast<T*>(static_cast<intptr_t>(handle)); }
+
+template<class T>
+jlong to_handle(T* ptr) { return static_cast<jlong>(reinterpret_cast<intptr_t>(ptr)); }
+
+void put(std::vector<jbyte>& out, uint64_t n, int bytes) {
+    for (int i = 0; i < bytes; ++i) out.push_back(static_cast<jbyte>((n >> (i * 8)) & 0xff));
+}
+
+void record(std::vector<jbyte>& out, int64_t start, int64_t end, const char* text) {
+    if (!text) text = "";
+    const auto n = std::strlen(text);
+    put(out, start, 8);
+    put(out, end, 8);
+    put(out, n, 4);
+    for (size_t k = 0; k < n; ++k) out.push_back(static_cast<jbyte>(text[k]));
+}
+
+std::vector<float> samples(JNIEnv* env, jfloatArray input) {
+    std::vector<float> out(static_cast<size_t>(env->GetArrayLength(input)));
+    if (!out.empty()) env->GetFloatArrayRegion(input, 0, static_cast<jsize>(out.size()), out.data());
+    return out;
+}
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_studiosubtitle_NativeAsr_openWhisper(JNIEnv* env, jobject, jstring path, jint threads) {
+    UTF name(env, path);
+    if (!name.ptr) return 0;
+    try {
+        const crispasr_open_params_v1 params{2, threads, 0, 0, 0, 0, {}};
+        auto* session = crispasr_session_open_with_params(name.ptr, "whisper", &params);
+        if (!session) fail(env, "CrispASR could not open the Whisper Turbo model.");
+        return to_handle(session);
+    } catch (const std::exception&) {
+        fail(env, "Native error while opening the Whisper model.");
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_studiosubtitle_NativeAsr_closeWhisper(JNIEnv*, jobject, jlong handle) {
+    if (handle) crispasr_session_close(from_handle<crispasr_session>(handle));
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_studiosubtitle_NativeAsr_decode(JNIEnv* env, jobject, jlong handle, jfloatArray input) {
+    try {
+        auto audio = samples(env, input);
+        if (env->ExceptionCheck()) return nullptr;
+        using Res = std::unique_ptr<crispasr_session_result, decltype(&crispasr_session_result_free)>;
+        Res result(crispasr_session_transcribe_lang(from_handle<crispasr_session>(handle), audio.data(),
+                   static_cast<int>(audio.size()), "ja"), crispasr_session_result_free);
+        if (!result) { fail(env, "CrispASR failed to transcribe a speech group."); return nullptr; }
+
+        std::vector<jbyte> out;
+        const int segments = crispasr_session_result_n_segments(result.get());
+        put(out, segments, 4);
+        for (int i = 0; i < segments; ++i) {
+            record(out, crispasr_session_result_segment_t0(result.get(), i),
+                   crispasr_session_result_segment_t1(result.get(), i),
+                   crispasr_session_result_segment_text(result.get(), i));
+            const int tokens = crispasr_session_result_n_tokens(result.get(), i);
+            put(out, tokens, 4);
+            for (int j = 0; j < tokens; ++j) {
+                record(out, crispasr_session_result_token_t0(result.get(), i, j),
+                       crispasr_session_result_token_t1(result.get(), i, j),
+                       crispasr_session_result_token_text(result.get(), i, j));
+            }
+        }
+        auto raw = env->NewByteArray(static_cast<jsize>(out.size()));
+        if (raw) env->SetByteArrayRegion(raw, 0, static_cast<jsize>(out.size()), out.data());
+        return raw;
+    } catch (const std::exception&) {
+        fail(env, "Native error while decoding a speech group.");
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_studiosubtitle_NativeAsr_openVad(JNIEnv* env, jobject, jstring path) {
+    UTF name(env, path);
+    if (!name.ptr) return 0;
+    try {
+        auto* vad = firered_vad_init(name.ptr);
+        if (!vad) fail(env, "CrispASR could not open the FireRedVAD model.");
+        return to_handle(vad);
+    } catch (const std::exception&) {
+        fail(env, "Native error while opening FireRedVAD.");
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_studiosubtitle_NativeAsr_closeVad(JNIEnv*, jobject, jlong handle) {
+    if (handle) firered_vad_free(from_handle<firered_vad_context>(handle));
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_studiosubtitle_NativeAsr_detect(JNIEnv* env, jobject, jlong handle, jfloatArray input) {
+    try {
+        auto audio = samples(env, input);
+        if (env->ExceptionCheck()) return nullptr;
+        firered_vad_segment* spans = nullptr;
+        int n = 0;
+        const int status = firered_vad_detect(from_handle<firered_vad_context>(handle), audio.data(),
+                     static_cast<int>(audio.size()), &spans, &n, 0.4f, 0.2f, 0.2f);
+        std::unique_ptr<firered_vad_segment, decltype(&std::free)> owner(spans, std::free);
+        if (status < 0 || n < 0 || (n > 0 && !spans)) {
+            fail(env, "FireRedVAD failed to analyze an audio window.");
+            return nullptr;
+        }
+        std::vector<jfloat> values;
+        values.reserve(static_cast<size_t>(n) * 2);
+        for (int i = 0; i < n; ++i) {
+            values.push_back(spans[i].start_sec);
+            values.push_back(spans[i].end_sec);
+        }
+        auto raw = env->NewFloatArray(static_cast<jsize>(values.size()));
+        if (raw && !values.empty()) env->SetFloatArrayRegion(raw, 0, static_cast<jsize>(values.size()), values.data());
+        return raw;
+    } catch (const std::exception&) {
+        fail(env, "Native error while detecting speech.");
+        return nullptr;
+    }
+}

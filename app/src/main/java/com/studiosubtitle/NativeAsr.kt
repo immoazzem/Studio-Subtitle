@@ -1,0 +1,246 @@
+package com.studiosubtitle
+
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
+import kotlin.math.roundToLong
+
+/**
+ * CPU implementation of the Whisper-Turbo-CrispASR path. The phone uses the pinned
+ * CrispASR session and native FireRed DFSMN. Fixed analysis windows replace the
+ * upstream Python semantic scene detector in this milestone: do not claim parity.
+ */
+object NativeAsr {
+    private const val RATE = 16_000
+    private const val CORE_WINDOW = 24 * RATE
+    private const val CONTEXT = RATE
+    private val loadNative by lazy { System.loadLibrary("studiosubtitle_jni") }
+    const val VAD_FILENAME = "firered-vad.gguf"
+
+    fun transcribe(wav: File, model: File, progress: (Float?) -> Unit, checkCancelled: () -> Unit): List<Cue> {
+        require(model.isFile && model.length() > 0) { "Download the Whisper Turbo model first." }
+        val vadModel = File(model.parentFile, VAD_FILENAME)
+        require(vadModel.isFile && vadModel.length() > 0) { "Download the FireRed speech detector first." }
+        val count = StudioMedia.wavSampleCount(wav)
+        if (count < RATE / 5) return emptyList()
+        checkCancelled()
+        loadNative
+
+        progress(null)
+        val vad = openVad(vadModel.absolutePath)
+        val raw = mutableListOf<SampleSpan>()
+        try {
+            var from = 0L
+            while (from < count) {
+                checkCancelled()
+                val until = minOf(from + CORE_WINDOW, count)
+                val contextFrom = maxOf(0L, from - CONTEXT)
+                val contextUntil = minOf(count, until + CONTEXT)
+                val audio = StudioMedia.readWavWindow(wav, contextFrom, (contextUntil - contextFrom).toInt())
+                val found = detect(vad, audio)
+                var i = 0
+                while (i + 1 < found.size) {
+                    val a = found[i++]
+                    val b = found[i++]
+                    if (!a.isFinite() || !b.isFinite()) continue
+                    val start = maxOf(from, contextFrom + (a * RATE).roundToLong())
+                    val end = minOf(until, contextFrom + (b * RATE).roundToLong())
+                    if (end > start) raw += SampleSpan(start, end)
+                }
+                from = until
+                progress((0.2 * from / count).toFloat())
+            }
+        } finally {
+            closeVad(vad)
+        }
+
+        val groups = makeSpeechGroups(raw, count)
+        if (groups.isEmpty()) {
+            progress(1f)
+            return emptyList()
+        }
+        checkCancelled()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        val session = openWhisper(model.absolutePath, threads)
+        val cues = mutableListOf<Cue>()
+        try {
+            for ((i, group) in groups.withIndex()) {
+                checkCancelled()
+                val audio = StudioMedia.readWavWindow(wav, group.start, (group.end - group.start).toInt())
+                val bytes = decode(session, audio)
+                checkCancelled()
+                cues += nativeCues(bytes, group.start / 16, group.end / 16)
+                progress(.2f + .8f * (i + 1) / groups.size)
+            }
+        } finally {
+            closeWhisper(session)
+        }
+        return cleanupCues(cues)
+    }
+
+    private external fun openWhisper(path: String, threads: Int): Long
+    private external fun closeWhisper(handle: Long)
+    private external fun decode(handle: Long, audio: FloatArray): ByteArray
+    private external fun openVad(path: String): Long
+    private external fun closeVad(handle: Long)
+    private external fun detect(handle: Long, audio: FloatArray): FloatArray
+}
+
+internal data class SampleSpan(val start: Long, val end: Long)
+
+/** Baseline Turbo recipe: 3 s groups, 300 ms maximum join gap, 100 ms pads. */
+internal fun makeSpeechGroups(spans: List<SampleSpan>, total: Long): List<SampleSpan> {
+    if (spans.isEmpty()) return emptyList()
+    val sorted = spans.sortedBy { it.start }
+    val joined = mutableListOf<SampleSpan>()
+    for (span in sorted) {
+        val a = span.start.coerceIn(0L, total)
+        val b = span.end.coerceIn(a, total)
+        if (b <= a) continue
+        val last = joined.lastOrNull()
+        if (last != null && a <= last.end) joined[joined.lastIndex] = SampleSpan(last.start, maxOf(last.end, b))
+        else joined += SampleSpan(a, b)
+    }
+    val output = mutableListOf<SampleSpan>()
+    val pad = 1600L
+    val maxGroup = 48000L
+    val minGroup = 3200L
+    for ((i, span) in joined.withIndex()) {
+        val first = maxOf(0L, span.start - pad, joined.getOrNull(i - 1)?.let { (it.end + span.start) / 2 } ?: 0L)
+        val last = minOf(total, span.end + pad, joined.getOrNull(i + 1)?.let { (span.end + it.start) / 2 } ?: total)
+        var start = first
+        while (start < last) {
+            var end = minOf(last, start + maxGroup)
+            if (last - end in 1L until minGroup) end = last - minGroup
+            val prior = output.lastOrNull()
+            if (prior != null && start - prior.end <= 4800L && end - prior.start <= maxGroup) {
+                output[output.lastIndex] = SampleSpan(prior.start, end)
+            } else if (end - start >= minGroup) {
+                output += SampleSpan(start, end)
+            }
+            start = end
+        }
+    }
+    return output
+}
+
+private data class Record(val start: Long, val end: Long, val text: ByteArray)
+private data class TimedText(val start: Long, val end: Long, val text: String)
+private const val SENTENCE_END = "。？！…?!"
+
+private fun ByteBuffer.record(): Record {
+    val start = long
+    val end = long
+    val size = int
+    require(size >= 0 && size <= remaining()) { "Invalid transcription payload." }
+    return Record(start, end, ByteArray(size).also { get(it) })
+}
+
+/** JNI transports bytes, not strings. Native BPE can split one Japanese glyph across tokens. */
+private fun unpackTokens(records: List<Record>): List<TimedText> {
+    val decoder = Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPLACE).onUnmappableCharacter(CodingErrorAction.REPLACE)
+    val result = mutableListOf<TimedText>()
+    var carry = byteArrayOf()
+    var holdFrom = 0L
+    for (r in records) {
+        val input = ByteBuffer.wrap(carry + r.text)
+        val chars = CharBuffer.allocate(input.remaining() + 1)
+        decoder.decode(input, chars, false)
+        chars.flip()
+        if (chars.hasRemaining()) result += TimedText(if (carry.isEmpty()) r.start else holdFrom, r.end, chars.toString())
+        val priorCarry = carry.isNotEmpty()
+        carry = ByteArray(input.remaining()).also { input.get(it) }
+        if (carry.isNotEmpty() && (!priorCarry || chars.hasRemaining())) holdFrom = r.end
+    }
+    if (carry.isNotEmpty()) result += TimedText(holdFrom, holdFrom, carry.toString(Charsets.UTF_8))
+    return result
+}
+
+internal fun nativeCues(blob: ByteArray, groupStartMs: Long, groupEndMs: Long): List<Cue> {
+    val b = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
+    val duration = groupEndMs - groupStartMs
+    if (duration <= 0) return emptyList()
+    val result = mutableListOf<Cue>()
+    val units = mutableListOf<TimedText>()
+    val n = b.int
+    require(n in 0..(b.remaining() / 24)) { "Invalid segment count." }
+    repeat(n) {
+        val segment = b.record()
+        val tokenCount = b.int
+        require(tokenCount in 0..(b.remaining() / 20)) { "Invalid token count." }
+        val tokens = List(tokenCount) { b.record() }
+        val segmentText = segment.text.toString(Charsets.UTF_8).trim()
+        if (segmentText.isBlank()) return@repeat
+        if (tokens.isNotEmpty() && tokens.all { it.start >= 0 && it.end >= 0 }) {
+            // Token-leading ASCII spaces in Japanese are markers, not text. Use
+            // the segment string to decide if a particular boundary has a space.
+            var cursor = 0
+            val parsed = unpackTokens(tokens)
+            val mapped = mutableListOf<TimedText>()
+            for (unit in parsed) {
+                val core = unit.text.trim()
+                if (core.isEmpty()) continue
+                val at = segmentText.indexOf(core, cursor)
+                if (at < 0) { mapped.clear(); break }
+                val prefix = segmentText.substring(cursor, at)
+                if (prefix.any { !it.isWhitespace() }) { mapped.clear(); break }
+                mapped += unit.copy(text = prefix + core)
+                cursor = at + core.length
+            }
+            if (mapped.isNotEmpty() && segmentText.substring(cursor).isBlank()) units.addAll(mapped)
+            else units += TimedText(segment.start, segment.end, segmentText)
+        } else {
+            units += TimedText(segment.start, segment.end, segmentText)
+        }
+    }
+    require(!b.hasRemaining()) { "Trailing bytes in transcription payload." }
+    val line = StringBuilder()
+    var first = 0L
+    var last = 0L
+    var hasEnd = false
+    fun flush() {
+        val text = line.toString().trim()
+        if (text.isNotEmpty()) {
+            val start = first.coerceIn(0L, duration - 1)
+            val end = last.coerceIn(start + 1, duration)
+            result += Cue(groupStartMs + start, groupStartMs + end, text)
+        }
+        line.clear()
+        hasEnd = false
+    }
+    for (unit in units) {
+        val spoken = unit.text.any { it.isLetterOrDigit() }
+        if (hasEnd && spoken) flush()
+        if (line.isEmpty()) first = (unit.start.coerceIn(0L, duration / 10) * 10)
+        last = maxOf(if (line.isEmpty()) first else last, unit.end.coerceIn(0L, duration / 10) * 10)
+        line.append(unit.text)
+        if (unit.text.any { it in SENTENCE_END }) hasEnd = true
+    }
+    flush()
+    return result
+}
+
+/** Conservative cleanup: don't remove Japanese interjections that may be dialogue. */
+private fun cleanupCues(input: List<Cue>): List<Cue> {
+    val output = mutableListOf<Cue>()
+    val noise = Regex("""^[\s\p{P}\p{S}]+$""")
+    for (cue in input.sortedWith(compareBy<Cue> { it.startMs }.thenByDescending { it.endMs })) {
+        if (cue.text.isBlank() || noise.matches(cue.text)) continue
+        val last = output.lastOrNull()
+        if (last != null && cue.startMs < last.endMs && cue.text == last.text) {
+            output[output.lastIndex] = last.copy(endMs = maxOf(cue.endMs, last.endMs))
+        } else if (last != null && cue.startMs < last.endMs && cue.endMs > last.endMs) {
+            output += cue.copy(startMs = last.endMs)
+        } else if (last == null || cue.startMs >= last.endMs) {
+            output += cue
+        } else if (cue.text != last.text) {
+            // No safe retiming window for a fully nested independent line. Keep
+            // the text rather than silently dropping it.
+            output[output.lastIndex] = last.copy(text = last.text + "\n" + cue.text)
+        }
+    }
+    return output
+}

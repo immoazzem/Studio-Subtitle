@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+checkout="${1:-$repo_root/third_party/crispasr}"
+pin=ce620b0cf3686d3a1a98ad1777ab85005aba5d7f
+if [[ ! -e "$checkout/.git" ]]; then
+    mkdir -p "$checkout"
+    git -C "$checkout" init -q
+    git -C "$checkout" remote add origin https://github.com/CrispStrobe/CrispASR.git
+    git -C "$checkout" fetch -q --depth 1 origin "$pin"
+    git -C "$checkout" checkout -q --detach FETCH_HEAD
+fi
+if [[ "$(git -C "$checkout" rev-parse HEAD)" != "$pin" ]]; then
+    printf '%s\n' "Expected pinned CrispASR checkout at $pin: $checkout" >&2
+    exit 1
+fi
+git -C "$checkout" submodule update --init --depth 1 ggml third_party/c2pa-audio
+# When embedded via add_subdirectory, CMAKE_SOURCE_DIR refers to our app.
+# Scope the source references in the pinned dependency to its own project.
+python3 - "$checkout/src/CMakeLists.txt" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+old = "$" + "{CMAKE_SOURCE_DIR}"
+new = "$" + "{PROJECT_SOURCE_DIR}"
+for tail in ("/third_party/c2pa-audio", "/examples/talk-llama", "/crisp_audio/include",
+             "/third_party/webrtc", "/third_party)"):
+    source = source.replace(old + tail, new + tail)
+path.write_text(source, encoding="utf-8")
+PY

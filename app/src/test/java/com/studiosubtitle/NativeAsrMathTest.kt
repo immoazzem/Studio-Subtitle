@@ -1,0 +1,50 @@
+package com.studiosubtitle
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class NativeAsrMathTest {
+    @Test fun speechGroupsArePaddedAndBounded() {
+        val input = listOf(SampleSpan(4000, 13000), SampleSpan(15000, 21000), SampleSpan(35000, 162000))
+        val output = makeSpeechGroups(input, 163000)
+        assertEquals(SampleSpan(2400, 22600), output.first())
+        assertEquals(163000, output.last().end)
+        assertTrue(output.all { it.end - it.start in 3200..48000 })
+        assertTrue(output.zipWithNext().all { (a, b) -> a.end <= b.start })
+    }
+
+    @Test fun jniPayloadPreservesSplitUtf8AndOffsets() {
+        val raw = "猫".toByteArray()
+        val b = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN)
+        fun record(start: Long, end: Long, bytes: ByteArray) {
+            b.putLong(start).putLong(end).putInt(bytes.size).put(bytes)
+        }
+        b.putInt(1)
+        record(0, 100, "猫。犬".toByteArray())
+        b.putInt(4)
+        record(10, 20, raw.copyOfRange(0, 1))
+        record(20, 35, raw.copyOfRange(1, 3))
+        record(35, 36, "。".toByteArray())
+        record(50, 80, "犬".toByteArray())
+        assertEquals(
+            listOf(Cue(12200, 12360, "猫。"), Cue(12500, 12800, "犬")),
+            nativeCues(b.array().copyOf(b.position()), 12000, 13000),
+        )
+    }
+
+    @Test fun incompleteTokenTimingsUseWholeSegment() {
+        val b = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+        fun record(start: Long, end: Long, bytes: ByteArray) {
+            b.putLong(start).putLong(end).putInt(bytes.size).put(bytes)
+        }
+        b.putInt(1)
+        record(15, 75, "ここです。".toByteArray())
+        b.putInt(1)
+        record(-1, -1, "ここ".toByteArray())
+        assertEquals(listOf(Cue(20150, 20750, "ここです。")),
+            nativeCues(b.array().copyOf(b.position()), 20000, 21000))
+    }
+}
