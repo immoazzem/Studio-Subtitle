@@ -39,16 +39,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-internal val StudioVoid = Color(0xFF08090C)
-internal val StudioBase = Color(0xFF0D0F12)
-internal val StudioPanel = Color(0xFF171A21)
-internal val StudioRaised = Color(0xFF1F242D)
-internal val StudioStroke = Color(0xFF2A303C)
-internal val StudioBlue = Color(0xFFA8C7FA)
-internal val StudioOnBlue = Color(0xFF062E6F)
-internal val StudioInk = Color(0xFFE7EDF6)
-internal val StudioMuted = Color(0xFFA3ACC0)
-internal val StudioDim = Color(0xFF68758B)
+internal val StudioVoid: Color
+    @Composable get() = LocalStudioAppearance.current.void
+internal val StudioBase: Color
+    @Composable get() = LocalStudioAppearance.current.base
+internal val StudioPanel: Color
+    @Composable get() = LocalStudioAppearance.current.panel
+internal val StudioRaised: Color
+    @Composable get() = LocalStudioAppearance.current.raised
+internal val StudioStroke: Color
+    @Composable get() = LocalStudioAppearance.current.stroke
+internal val StudioBlue: Color
+    @Composable get() = LocalStudioAppearance.current.accent
+internal val StudioOnBlue: Color
+    @Composable get() = LocalStudioAppearance.current.onAccent
+internal val StudioInk: Color
+    @Composable get() = LocalStudioAppearance.current.ink
+internal val StudioMuted: Color
+    @Composable get() = LocalStudioAppearance.current.muted
+internal val StudioDim: Color
+    @Composable get() = LocalStudioAppearance.current.dim
 
 internal enum class EditorIcon { BACK, MORE, UNDO, REDO, EXPORT, PLAY, PAUSE, SCRIPT, STYLE, ANIMATE, EDIT, SPLIT, MERGE, PLUS, CLOSE, FRAME }
 

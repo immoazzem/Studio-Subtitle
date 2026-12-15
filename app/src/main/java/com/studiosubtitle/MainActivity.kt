@@ -1,17 +1,14 @@
 package com.studiosubtitle
 
 import android.app.Activity
-import android.app.ActivityManager
+import android.Manifest
+import android.app.NotificationManager
 import android.content.Intent
-import android.content.IntentFilter
+import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
-import android.os.Debug
-import android.os.PowerManager
-import android.os.Process
-import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,55 +27,77 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.provider.Settings
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withContext
-import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { StudioApp() }
+        setContent { StudioApp((application as StudioApplication).studio) }
     }
 }
 
-private val StudioLine = Color(0xFF2A303C)
-private val StudioDeep = Color(0xFF0D0F12)
-private val StudioCyan = Color(0xFF38BDF8)
-private val Palette = darkColorScheme(
-    primary = Color(0xFFA8C7FA), onPrimary = Color(0xFF062E6F), primaryContainer = Color(0xFF0842A0),
-    background = Color(0xFF0D0F12), surface = Color(0xFF171A21), surfaceVariant = Color(0xFF262C3A),
-    onBackground = Color(0xFFE5E9F2), onSurface = Color(0xFFE5E9F2), error = Color(0xFFFDA3A3)
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StudioApp(vm: StudioViewModel = viewModel()) {
+fun StudioApp(vm: StudioViewModel) {
     val s by vm.state.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var nextMode by rememberSaveable { mutableStateOf(StudioMode.VIDEO.name) }
     var overlay by rememberSaveable { mutableStateOf(false) }
+    var appearance by remember { mutableStateOf(StudioAppearance.read(context)) }
+    var themePicker by rememberSaveable { mutableStateOf(false) }
+    var jobMonitor by rememberSaveable { mutableStateOf(true) }
+    val tracking by StudioBackgroundService.tracking.collectAsState()
+    var notificationAllowed by remember { mutableStateOf(studioNotificationsAllowed(context)) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) notificationAllowed = studioNotificationsAllowed(context)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationAllowed = studioNotificationsAllowed(context)
+        if (it) vm.trackRunningJob()
+    }
+    fun maybeAskForJobNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            val choices = context.getSharedPreferences("studio_notice_choice", Context.MODE_PRIVATE)
+            if (!choices.getBoolean("asked", false)) {
+                choices.edit().putBoolean("asked", true).apply()
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+    fun runMediaJob() { vm.start(); maybeAskForJobNotifications() }
+    fun startModelDownloads() { vm.modelSetup(); maybeAskForJobNotifications() }
     var clear by rememberSaveable { mutableStateOf(false) }
     var rerun by rememberSaveable { mutableStateOf(false) }
     var presets by rememberSaveable { mutableStateOf(false) }
     var projectTools by rememberSaveable { mutableStateOf(false) }
+    var lastRun by rememberSaveable { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.select(uri, StudioMode.valueOf(nextMode))
     }
     val saveAudio = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
         if (uri != null) vm.export(uri, true)
+    }
+    val saveRaw = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
+        if (uri != null) vm.exportRawJapanese(uri)
     }
     val saveSrt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
         if (uri != null) vm.export(uri, false)
@@ -87,7 +106,8 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
         vm.saveEditorExport(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
     }
     val project = s.active
-    val editorVisible = project != null && project.mode != StudioMode.EXTRACT && s.savedCues && !s.running
+    val liveJob = s.backgroundWork || s.downloading
+    val editorVisible = project != null && project.mode != StudioMode.EXTRACT && s.savedCues && !liveJob
     val available = !s.running && !s.downloading
     val editorSnackbar = remember { SnackbarHostState() }
     LaunchedEffect(project?.id, editorVisible, s.error, s.info) {
@@ -96,17 +116,33 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
     val shortName = project?.title?.let { it.substringBeforeLast('.', it) }
         ?.ifBlank { "studio-subtitle" } ?: "studio-subtitle"
     BackHandler(project != null && available) { vm.home() }
-    MaterialTheme(colorScheme = Palette) {
+    StudioAppearanceTheme(appearance) {
         Scaffold(
-            containerColor = StudioDeep,
+            containerColor = StudioBase,
             topBar = {
                 if (!editorVisible) {
-                    StudioWorkspaceBar(project, available, overlay, vm::home) { overlay = !overlay }
+                    StudioWorkspaceBar(project, available, if (liveJob) jobMonitor else overlay, vm::home,
+                        jobTitle = if (liveJob) "Live job" else null, onTheme = if (liveJob) null else ({ themePicker = true })) { if (liveJob) jobMonitor = !jobMonitor else overlay = !overlay }
                 }
             }
         ) { pad ->
             Box(Modifier.fillMaxSize().padding(pad)) {
-                if (editorVisible) {
+                if (liveJob) {
+                    StudioProgressScreen(stage = s.stage, progress = s.progress,
+                        onCancel = if (s.backgroundWork) vm::cancel else null,
+                        modifier = Modifier.fillMaxSize(),
+                        notificationAvailable = notificationAllowed && tracking,
+                        startedMs = s.jobStartedMs, download = s.downloading,
+                        extractOnly = project?.mode == StudioMode.EXTRACT && !s.downloading) {
+                        if (jobMonitor) StudioPerformanceMonitor()
+                        if (!notificationAllowed) TextButton(onClick = {
+                            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                        }) { Text("Enable progress notifications") }
+                        else if (!tracking) TextButton(onClick = vm::trackRunningJob) { Text("Track in notifications") }
+                        StudioJobConsole(s.jobTrace)
+                    }
+                } else if (editorVisible) {
                     key(project.id) {
                         StudioEditor(source = Uri.parse(project.uri), isVideo = project.mode.video,
                             wav = if (s.hasAudio) vm.audioPath(project) else null, cues = s.cues,
@@ -122,6 +158,9 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                             projectTitle = project.title,
                             onBack = if (available) vm::home else null,
                             onProjectTools = { projectTools = true },
+                            onSaveRawJapanese = if (s.hasRawJapanese && available) {
+                                { saveRaw.launch(shortName + ".raw.ja.srt") }
+                            } else null,
                             onShareFormat = { output ->
                                 scope.launch {
                                     try {
@@ -135,10 +174,9 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                                 }
                             })
                     }
-                    if (overlay || s.downloading) {
-                        Column(Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 92.dp, end = 12.dp)) {
-                            if (overlay) PerformanceOverlay(Modifier.widthIn(max = 304.dp)) { overlay = false }
-                            if (s.downloading) StudioTaskFeedback(s.copy(error = null, info = null), vm::cancel)
+                    if (overlay) ModalBottomSheet(onDismissRequest = { overlay = false }) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
+                            StudioPerformanceMonitor()
                         }
                     }
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
@@ -147,30 +185,31 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        if (overlay) PerformanceOverlay()
+                        if (overlay) StudioPerformanceMonitor()
                         StudioTaskFeedback(s, vm::cancel)
+                        if (s.jobTrace.isNotEmpty()) TextButton(onClick = { lastRun = true }) { Text("Last job details") }
                         if (project == null) {
                             StudioWorkspaceHome(s, available,
                                 onImport = { mode ->
                                     nextMode = mode.name
                                     picker.launch(if (mode.video) arrayOf("video/*") else arrayOf("audio/*"))
                                 },
-                                onPreset = { presets = true }, onDownload = vm::modelSetup,
+                                onPreset = { presets = true }, onDownload = ::startModelDownloads,
                                 onProject = vm::open, onClear = { clear = true })
                         } else if (!s.running) {
                             val needsModel = project.mode != StudioMode.EXTRACT && !s.modelsReady
                             Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(project.mode.title, color = StudioCyan, style = MaterialTheme.typography.labelMedium)
+                                Text(project.mode.title, color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
                                 Text(project.title, style = MaterialTheme.typography.headlineSmall,
                                     fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(if (s.hasAudio) "Recovery audio available" else "Audio track " + (project.track + 1),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
                             if (project.mode != StudioMode.EXTRACT) {
-                                ModelCard(s, vm::modelSetup, onPresets = { presets = true })
+                                ModelCard(s, ::startModelDownloads, onPresets = { presets = true })
                             }
                             if (!needsModel) {
-                                Button(onClick = { if (s.savedCues) rerun = true else vm.start() },
+                                Button(onClick = { if (s.savedCues) rerun = true else runMediaJob() },
                                     enabled = available, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                                     Text(when {
                                         project.mode == StudioMode.EXTRACT -> if (s.hasAudio) "Check audio" else "Extract audio"
@@ -194,15 +233,33 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Project tools", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 TextButton(onClick = { projectTools = false; presets = true }, enabled = available) { Text("Transcription presets") }
-                if (!s.modelsReady) TextButton(onClick = { projectTools = false; vm.modelSetup() },
+                if (!s.modelsReady) TextButton(onClick = { projectTools = false; startModelDownloads() },
                     enabled = available) { Text("Download selected models") }
                 if (s.hasAudio) TextButton(onClick = { projectTools = false; saveAudio.launch(shortName + ".wav") },
                     enabled = available) { Text("Save audio as WAV") }
+                if (s.hasRawJapanese) TextButton(onClick = { projectTools = false; saveRaw.launch(shortName + ".raw.ja.srt") },
+                    enabled = available) { Text("Save Raw Japanese SRT") }
+                else if (s.savedCues) Text("Transcribe again to capture a raw Japanese version.",
+                    style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = { projectTools = false; rerun = true },
                     enabled = available && s.modelsReady) { Text("Transcribe again") }
+                TextButton(onClick = { projectTools = false; themePicker = true }) { Text("App theme") }
+                if (s.jobTrace.isNotEmpty()) TextButton(onClick = { projectTools = false; lastRun = true }) {
+                    Text("Pipeline console")
+                }
                 TextButton(onClick = { overlay = !overlay; projectTools = false }) {
                     Text(if (overlay) "Hide performance overlay" else "Show performance overlay")
                 }
+            }
+        }
+        if (themePicker) ModalBottomSheet(onDismissRequest = { themePicker = false }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 20.dp)) {
+                StudioThemePicker(appearance) { next -> appearance = next; next.save(context) }
+            }
+        }
+        if (lastRun) ModalBottomSheet(onDismissRequest = { lastRun = false }) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(14.dp)) {
+                StudioJobConsole(s.jobTrace, all = true)
             }
         }
         s.pick?.let { pick ->
@@ -224,16 +281,17 @@ fun StudioApp(vm: StudioViewModel = viewModel()) {
             dismissButton = { TextButton(onClick = { clear = false }) { Text("Keep") } })
         if (rerun) AlertDialog(onDismissRequest = { rerun = false }, title = { Text("Transcribe again?") },
             text = { Text("A successful run replaces current subtitles, including manual edits. Export the current SRT first if you want a copy.") },
-            confirmButton = { TextButton(onClick = { rerun = false; vm.start() }) { Text("Run again") } },
+            confirmButton = { TextButton(onClick = { rerun = false; runMediaJob() }) { Text("Run again") } },
             dismissButton = { TextButton(onClick = { rerun = false }) { Text("Cancel") } })
     }
 }
 
 @Composable
 private fun StudioWorkspaceBar(
-    project: StudioProject?, available: Boolean, overlay: Boolean, back: () -> Unit, stats: () -> Unit
+    project: StudioProject?, available: Boolean, overlay: Boolean, back: () -> Unit,
+    jobTitle: String? = null, onTheme: (() -> Unit)? = null, stats: () -> Unit
 ) {
-    Surface(color = StudioDeep, tonalElevation = 0.dp) {
+    Surface(color = StudioBase, tonalElevation = 0.dp) {
         Column(Modifier.fillMaxWidth().statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -243,12 +301,13 @@ private fun StudioWorkspaceBar(
                         color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.ExtraBold,
                         fontFamily = FontFamily.Monospace, fontSize = 15.sp)
                 }
-                Text(if (project == null) "Studio Subtitle" else "Project setup", Modifier.weight(1f),
+                Text(jobTitle ?: if (project == null) "Studio Subtitle" else "Project setup", Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (onTheme != null) TextButton(onClick = onTheme) { Text("Theme") }
                 TextButton(onClick = stats) { Text(if (overlay) "Hide stats" else "Stats") }
             }
-            HorizontalDivider(color = StudioLine)
+            HorizontalDivider(color = StudioStroke)
         }
     }
 }
@@ -259,10 +318,10 @@ private fun StudioWorkspaceHome(
     onDownload: () -> Unit, onProject: (StudioProject) -> Unit, onClear: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)) {
-        Surface(shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, StudioLine), color = Color.Transparent) {
-            Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFF142B4A), Color(0xFF171A21), StudioDeep)))
+        Surface(shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, StudioStroke), color = Color.Transparent) {
+            Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(StudioRaised, StudioPanel, StudioBase)))
                 .padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("OFFLINE WORKSPACE", color = StudioCyan, style = MaterialTheme.typography.labelSmall,
+                Text("OFFLINE WORKSPACE", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelSmall,
                     letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
                 Text("New project", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
                 Text("Turn Japanese video or audio into editable subtitles.",
@@ -284,17 +343,17 @@ private fun StudioWorkspaceHome(
         ModelCard(s, onDownload, onPreset)
         Text("Recent projects", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         if (s.projects.isEmpty()) {
-            Surface(shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, StudioLine)) {
+            Surface(shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, StudioStroke)) {
                 Text("Your imported projects will appear here.", Modifier.fillMaxWidth().padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         s.projects.forEach { entry ->
             OutlinedCard(onClick = { onProject(entry) }, enabled = available, modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, StudioLine)) {
+                shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, StudioStroke)) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (entry.mode == StudioMode.VIDEO) "CC" else "WAV", color = StudioCyan,
+                    Text(if (entry.mode == StudioMode.VIDEO) "CC" else "WAV", color = MaterialTheme.colorScheme.secondary,
                         fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                     Column(Modifier.weight(1f)) {
                         Text(entry.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -315,7 +374,7 @@ private fun StudioWorkspaceHome(
 private fun StudioTaskFeedback(s: StudioState, cancel: () -> Unit) {
     if (!(s.running || s.downloading || s.error != null || s.info != null)) return
     Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, StudioLine)) {
+        border = BorderStroke(1.dp, StudioStroke)) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             if (s.running) ProgressStrip(s.stage, s.progress, cancel)
             if (s.downloading) {
@@ -332,7 +391,7 @@ private fun StudioTaskFeedback(s: StudioState, cancel: () -> Unit) {
 
 @Composable
 private fun ModelCard(s: StudioState, download: () -> Unit, onPresets: () -> Unit) {
-    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, StudioLine)) {
+    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, StudioStroke)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("Transcription preset", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(s.preset.label + " · " + s.preset.format + " · " + s.sensitivity.name)
@@ -362,58 +421,9 @@ private fun ProgressStrip(stage: String, progress: Float?, cancel: () -> Unit) {
     }
 }
 
-@Composable
-private fun PerformanceOverlay(modifier: Modifier = Modifier, onHide: (() -> Unit)? = null) {
-    val context = LocalContext.current.applicationContext
-    var values by remember { mutableStateOf("Sampling app performance…") }
-    LaunchedEffect(context) {
-        val activity = context.getSystemService(ActivityManager::class.java)
-        val power = context.getSystemService(PowerManager::class.java)
-        var oldCpu = Process.getElapsedCpuTime()
-        var oldTime = SystemClock.elapsedRealtime()
-        var lastRam = 0
-        var ticks = 0
-        while (true) {
-            delay(1_000)
-            values = withContext(Dispatchers.Default) {
-                val time = SystemClock.elapsedRealtime()
-                val cpuTime = Process.getElapsedCpuTime()
-                val cpu = (100.0 * (cpuTime - oldCpu) / (time - oldTime).coerceAtLeast(1))
-                oldCpu = cpuTime
-                oldTime = time
-                if (ticks++ % 4 == 0) {
-                    val mem = Debug.MemoryInfo()
-                    Debug.getMemoryInfo(mem)
-                    lastRam = mem.totalPss / 1024
-                }
-                val free = ActivityManager.MemoryInfo().also { activity.getMemoryInfo(it) }.availMem / (1024 * 1024)
-                val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-                val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-                val pct = if (level >= 0 && scale > 0) (level * 100 / scale).toString() + "%" else "unavailable"
-                val plugged = (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
-                val heat = if (Build.VERSION.SDK_INT >= 29) when (power.currentThermalStatus) {
-                    PowerManager.THERMAL_STATUS_NONE -> "Normal"
-                    PowerManager.THERMAL_STATUS_LIGHT -> "Light load"
-                    PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"
-                    PowerManager.THERMAL_STATUS_SEVERE -> "Throttling"
-                    PowerManager.THERMAL_STATUS_CRITICAL, PowerManager.THERMAL_STATUS_EMERGENCY,
-                    PowerManager.THERMAL_STATUS_SHUTDOWN -> "Critical"
-                    else -> "Unavailable"
-                } else "Unavailable"
-                String.format(Locale.ROOT, "App CPU %.0f%% (one core = 100%%)  •  App RAM %d MB\nPhone RAM free %d MB  •  Battery %s%s  •  Thermal %s",
-                    cpu, lastRam, free, pct, if (plugged) " plugged in" else "", heat)
-            }
-        }
-    }
-    OutlinedCard(modifier.fillMaxWidth().padding(bottom = 8.dp), shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, StudioLine)) {
-        Row(Modifier.padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(values, Modifier.weight(1f), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
-            if (onHide != null) TextButton(onClick = onHide, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                Text("Hide", style = MaterialTheme.typography.labelSmall)
-            }
-        }
-    }
+private fun studioNotificationsAllowed(context: Context): Boolean {
+    val settings = context.getSystemService(NotificationManager::class.java)
+    return settings.areNotificationsEnabled() &&
+        settings.getNotificationChannel(StudioBackgroundService.CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE &&
+        (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.app.Application
@@ -38,6 +39,12 @@ data class StudioSavedPreset(
     val second: StudioPreset?, val secondSensitivity: NativeSensitivity, val merge: EnsembleMerge.Strategy,
 )
 
+data class StudioJobEvent(val elapsedMs: Long, val label: String)
+
+private fun StudioState.recordJob(now: Long, label: String): List<StudioJobEvent> =
+    if (jobTrace.lastOrNull()?.label == label) jobTrace
+    else (jobTrace + StudioJobEvent((now - jobStartedMs).coerceAtLeast(0), label)).takeLast(32)
+
 data class StudioState(
     val projects: List<StudioProject> = emptyList(), val pick: StudioPick? = null,
     val active: StudioProject? = null, val cues: List<Cue> = emptyList(), val savedCues: Boolean = false,
@@ -47,7 +54,9 @@ data class StudioState(
     val savedPresets: List<StudioSavedPreset> = emptyList(),
     val hasAudio: Boolean = false, val modelsReady: Boolean = false, val running: Boolean = false,
     val downloading: Boolean = false, val stage: String = "", val progress: Float? = null, val error: String? = null,
-    val info: String? = null, val storageAudioCount: Int = 0
+    val info: String? = null, val storageAudioCount: Int = 0, val backgroundWork: Boolean = false,
+    val jobStartedMs: Long = 0, val hasRawJapanese: Boolean = false,
+    val jobTrace: List<StudioJobEvent> = emptyList()
 )
 
 private fun sha256(input: String): String = MessageDigest.getInstance("SHA-256")
@@ -98,6 +107,11 @@ class StudioStore(private val ctx: Context) {
         cues.forEach { a.put(JSONObject().put("start", it.startMs).put("end", it.endMs).put("text", it.text)) }
         atomicWrite(cueFile(id), a.toString())
     }
+
+    private fun rawSrtFile(id: String) = File(projects, id + ".raw-ja.srt")
+    fun rawJapaneseSrt(id: String): File? = rawSrtFile(id).takeIf { it.isFile && it.length() > 0 }
+    fun saveRawJapanese(id: String, cues: List<Cue>) =
+        atomicWrite(rawSrtFile(id), if (cues.isEmpty()) "" else Subtitle.srt(cues, preserveRecognizerSpacing = true))
 
     fun sourceTitle(uri: Uri): String = info(uri, OpenableColumns.DISPLAY_NAME) ?: "Untitled media"
     private fun info(uri: Uri, column: String): String? = runCatching {
@@ -203,17 +217,30 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             s.copy(projects = projects, modelsReady = missingModelFiles(s).isEmpty(), storageAudioCount = count)
         }
     }
-    private fun runWork(initial: String, action: suspend (check: () -> Unit) -> Unit) {
-        if (work?.isActive == true || watcher?.isActive == true) return
-        _state.update { it.copy(running = true, stage = initial, progress = null, error = null, info = null) }
+    private fun runWork(initial: String, background: Boolean = false, action: suspend (check: () -> Unit) -> Unit) {
+        if (_state.value.running || _state.value.downloading || work?.isActive == true || watcher?.isActive == true) return
+        _state.update { current ->
+            current.copy(running = true, backgroundWork = background,
+                jobStartedMs = if (background) SystemClock.elapsedRealtime() else current.jobStartedMs,
+                jobTrace = if (background) listOf(StudioJobEvent(0, initial)) else current.jobTrace,
+                stage = initial, progress = null, error = null, info = null)
+        }
         work = viewModelScope.launch(Dispatchers.IO) {
             val scope = coroutineContext
             try { action { scope.ensureActive() } }
-            catch (_: CancellationException) { _state.update { it.copy(info = "Cancelled. Completed audio is kept.") } }
+            catch (_: CancellationException) { _state.update { it.copy(info = it.info ?: "Cancelled. Completed audio is kept.") } }
             catch (e: Exception) { _state.update { it.copy(error = e.message ?: "This operation failed.") } }
             catch (e: LinkageError) { _state.update { it.copy(error = "The native engine could not load on this device. Use the ARM64 APK.") } }
-            finally { _state.update { it.copy(running = false, stage = "", progress = null) }; refresh() }
+            finally {
+                _state.update { current ->
+                    val finish = current.error?.let { "Stopped: " + it } ?: current.info ?: "Processing finished"
+                    current.copy(running = false, backgroundWork = false, stage = "", progress = null,
+                        jobTrace = if (background) current.recordJob(SystemClock.elapsedRealtime(), finish) else current.jobTrace)
+                }
+                refresh()
+            }
         }
+        if (background) StudioBackgroundService.show(ctx, StudioBackgroundKind.MEDIA)
     }
     fun select(uri: Uri, mode: StudioMode) {
         runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -238,11 +265,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private fun showProject(p: StudioProject) {
         val cues = store.loadCues(p.id)
         _state.update { it.copy(active = p, pick = null, cues = cues, savedCues = store.hasCues(p.id),
-            hasAudio = validAudio(p), error = null, info = null) }
+            hasAudio = validAudio(p), hasRawJapanese = store.rawJapaneseSrt(p.id) != null, error = null, info = null) }
     }
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
     fun open(p: StudioProject) = runWork("Opening project") { showProject(p) }
-    fun home() { if (!_state.value.running) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false) } }
+    fun home() { if (!_state.value.running) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false, hasRawJapanese = false) } }
     fun setPreset(preset: StudioPreset) {
         if (_state.value.running || _state.value.downloading) return
         engineSettings.edit().putString("preset", preset.name).apply()
@@ -312,13 +339,32 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             .filterNot { StudioModels.available(store.modelLocations(it.required), it.required) }
             .flatMap { it.required }.distinctBy { it.name }
 
-    fun modelSetup() = watchModels(restore = false)
+    fun modelSetup() {
+        watchModels(restore = false)
+        if (_state.value.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
+    }
+    fun trackRunningJob() {
+        val current = _state.value
+        if (current.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
+        else if (current.backgroundWork) StudioBackgroundService.show(ctx, StudioBackgroundKind.MEDIA)
+    }
+    internal fun backgroundTimeLimit(download: Boolean) {
+        if (download) {
+            watcher?.cancel()
+            _state.update { it.copy(info = "Android paused app tracking. Model transfers remain with Downloads.") }
+        } else {
+            _state.update { it.copy(info = "Android reached its background processing limit. Completed audio is kept.") }
+            cancel()
+        }
+    }
 
     private fun watchModels(restore: Boolean) {
-        if (watcher?.isActive == true) return
+        if (_state.value.running || watcher?.isActive == true || _state.value.downloading) return
         val files = missingModelFiles(_state.value)
         if (!restore && files.isEmpty()) return
-        _state.update { it.copy(downloading = true, stage = "Checking model downloads", error = null, info = null) }
+        _state.update { it.copy(downloading = true, jobStartedMs = SystemClock.elapsedRealtime(),
+            jobTrace = listOf(StudioJobEvent(0, "Checking model downloads")),
+            stage = "Checking model downloads", progress = null, error = null, info = null) }
         watcher = viewModelScope.launch(Dispatchers.IO) {
             try {
                 transfers.fetch(if (restore) StudioPreset.allFiles else files, continueOnly = restore, report = ::progress)
@@ -329,16 +375,26 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             catch (e: Exception) {
                 _state.update { it.copy(error = e.message ?: "Model download failed.") }
             } finally {
-                _state.update { it.copy(downloading = false, stage = "", progress = null) }
+                _state.update { current ->
+                    val end = current.error?.let { "Stopped: " + it } ?: current.info ?: "Download tracking ended"
+                    current.copy(downloading = false, stage = "", progress = null,
+                        jobTrace = current.recordJob(SystemClock.elapsedRealtime(), end))
+                }
                 refresh()
             }
         }
     }
-    private fun progress(label: String, value: Float?) { _state.update { it.copy(stage = label, progress = value?.coerceIn(0f, 1f)) } }
+    private fun progress(label: String, value: Float?) {
+        _state.update { current ->
+            current.copy(stage = label, progress = value?.takeIf(Float::isFinite)?.coerceIn(0f, 1f),
+                jobTrace = if (current.backgroundWork || current.downloading)
+                    current.recordJob(SystemClock.elapsedRealtime(), label) else current.jobTrace)
+        }
+    }
     fun start() {
         val selection = _state.value
         val p = selection.active ?: return
-        runWork("Preparing audio") { check ->
+        runWork("Preparing audio", background = true) { check ->
             val out = store.audioFile(p)
             val reusable = validAudio(p)
             if (!reusable) {
@@ -355,15 +411,23 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             check(missingModelFiles(selection).isEmpty()) { "Download the speech models first." }
             val passes = listOf(selection.preset to selection.sensitivity) +
                 listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
+            var rawFirst = emptyList<Cue>()
             fun runPass(index: Int): List<Cue> {
                 val (preset, sensitivity) = passes[index]
                 val readyDir = store.modelLocations(preset.required)
-                val label = if (passes.size == 2) "Pass " + (index + 1) + " of 2 · " + preset.label
-                    else if (reusable) "Transcribing cached audio" else "Transcribing Japanese speech"
-                progress(label, null)
-                return NativeAsr.transcribe(out, File(readyDir, preset.model.name),
-                    { fraction -> progress(label, fraction?.let { (index + it) / passes.size }) }, check,
-                    recipe = preset.recipe, sensitivity = sensitivity)
+                val pass = if (passes.size == 2) " · Pass " + (index + 1) + " of 2" else ""
+                progress("Preparing speech engine" + pass, null)
+                return NativeAsr.transcribe(out, File(readyDir, preset.model.name), {}, check,
+                    recipe = preset.recipe, sensitivity = sensitivity,
+                    onRawCues = if (index == 0) ({ rawFirst = it }) else null,
+                    onPhase = { phase, fraction ->
+                        val label = when (phase) {
+                            NativeSpeechPhase.DETECT -> "Detecting speech"
+                            NativeSpeechPhase.LOAD_MODEL -> "Loading " + preset.label
+                            NativeSpeechPhase.RECOGNIZE -> "Transcribing Japanese speech"
+                        }
+                        progress(label + pass, fraction)
+                    })
             }
             val first = runPass(0)
             val cues = if (passes.size == 1) first else {
@@ -374,8 +438,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 EnsembleMerge.merge(first, second, selection.mergeStrategy).cues
             }
             check()
+            progress("Saving subtitles", null)
             store.saveCues(p.id, cues)
-            _state.update { it.copy(cues = cues, savedCues = true,
+            store.saveRawJapanese(p.id, rawFirst)
+            _state.update { it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),
                 info = if (cues.isEmpty()) "No subtitles were found." else cues.size.toString() + " subtitles ready.") }
         }
     }
@@ -423,6 +489,19 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 it.write(output.body.toByteArray(Charsets.UTF_8))
             } ?: error("Could not open the export destination.")
             _state.update { it.copy(info = output.extension.uppercase(java.util.Locale.ROOT) + " exported.") }
+        }
+    }
+    fun exportRawJapanese(uri: Uri) {
+        val project = _state.value.active ?: return
+        runWork("Saving raw Japanese SRT") { check ->
+            val source = store.rawJapaneseSrt(project.id) ?: error("No raw Japanese output for this project. Transcribe again first.")
+            ctx.contentResolver.openOutputStream(uri, "wt")?.buffered()?.use { out ->
+                source.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) { check(); val n = input.read(buffer); if (n < 0) break; out.write(buffer, 0, n) }
+                }
+            } ?: error("Could not open the export destination.")
+            _state.update { it.copy(info = "Raw Japanese SRT saved.") }
         }
     }
     fun audioPath(p: StudioProject): File = store.audioFile(p)

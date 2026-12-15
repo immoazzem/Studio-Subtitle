@@ -10,12 +10,12 @@ object Subtitle {
         ms / 1_000 % 60, ms % 1_000
     )
 
-    fun srt(cues: List<Cue>): String = cues
+    fun srt(cues: List<Cue>, preserveRecognizerSpacing: Boolean = false): String = cues
         .filter { it.startMs >= 0 && it.endMs > it.startMs && it.text.isNotBlank() }
         .sortedBy { it.startMs }
         .mapIndexed { i, cue ->
             val clean = cue.text.replace("\r\n", "\n").replace('\r', '\n')
-                .lineSequence().map(String::trim).filter(String::isNotBlank).joinToString("\n")
+                .lineSequence().map { if (preserveRecognizerSpacing) it else it.trim() }.filter(String::isNotBlank).joinToString("\n")
             (i + 1).toString() + "\n" + clock(cue.startMs) + " --> " + clock(cue.endMs) + "\n" + clean
         }.joinToString("\n\n", postfix = "\n")
 }

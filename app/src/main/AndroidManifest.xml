@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:allowBackup="false" android:label="Studio Subtitle" android:icon="@mipmap/studio_launcher" android:theme="@style/StudioTheme" android:supportsRtl="true" android:usesCleartextTraffic="false">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <application android:name=".StudioApplication" android:allowBackup="false" android:label="Studio Subtitle" android:icon="@mipmap/studio_launcher" android:theme="@style/StudioTheme" android:supportsRtl="true" android:usesCleartextTraffic="false">
         <provider
             android:name=".StudioSubtitleFileProvider"
             android:authorities="${applicationId}.subtitle-share"
@@ -10,6 +14,8 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/studio_subtitle_share_paths" />
         </provider>
+        <service android:name=".StudioBackgroundService" android:exported="false"
+            android:foregroundServiceType="dataSync|mediaProcessing" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

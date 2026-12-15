@@ -41,6 +41,8 @@ enum class NativeSensitivity(internal val threshold: Float, internal val minSpee
  * preview uses this as a fallback for ChronosJAV's default WhisperSeg/TEN.
  * Fixed analysis windows replace Python semantic scenes, so this is not parity.
  */
+enum class NativeSpeechPhase { DETECT, LOAD_MODEL, RECOGNIZE }
+
 object NativeAsr {
     private const val RATE = 16_000
     private const val CORE_WINDOW = 24 * RATE
@@ -55,17 +57,23 @@ object NativeAsr {
         checkCancelled: () -> Unit,
         recipe: NativeRecipe = NativeRecipe.WhisperTurbo,
         sensitivity: NativeSensitivity = NativeSensitivity.Balanced,
+        onRawCues: ((List<Cue>) -> Unit)? = null,
+        onPhase: ((NativeSpeechPhase, Float?) -> Unit)? = null,
     ): List<Cue> {
         require(model.name in recipe.modelFiles) { "The selected model does not belong to ${recipe.modelLabel}." }
         require(model.isFile && model.length() > 0) { "Download the ${recipe.modelLabel} model first." }
         val vadModel = File(model.parentFile, VAD_FILENAME)
         require(vadModel.isFile && vadModel.length() > 0) { "Download the FireRed speech detector first." }
         val count = StudioMedia.wavSampleCount(wav)
-        if (count < RATE / 5) return emptyList()
+        if (count < RATE / 5) {
+            onRawCues?.invoke(emptyList())
+            return emptyList()
+        }
         checkCancelled()
         loadNative
 
         progress(null)
+        onPhase?.invoke(NativeSpeechPhase.DETECT, null)
         val vad = openVad(vadModel.absolutePath)
         val raw = mutableListOf<SampleSpan>()
         try {
@@ -88,6 +96,7 @@ object NativeAsr {
                 }
                 from = until
                 progress((0.2 * from / count).toFloat())
+                onPhase?.invoke(NativeSpeechPhase.DETECT, from.toFloat() / count)
             }
         } finally {
             closeVad(vad)
@@ -96,14 +105,18 @@ object NativeAsr {
         val isAnime = recipe == NativeRecipe.AnimeWhisper
         val groups = makeSpeechGroups(raw, count, if (isAnime) animeFireRedGrouping(sensitivity) else TURBO_GROUPING)
         if (groups.isEmpty()) {
+            onRawCues?.invoke(emptyList())
             progress(1f)
             return emptyList()
         }
         checkCancelled()
+        onPhase?.invoke(NativeSpeechPhase.LOAD_MODEL, null)
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
         val session = if (isAnime) openAnime(model.absolutePath) else openWhisper(model.absolutePath, threads)
         val cues = mutableListOf<Cue>()
+        val rawCues = onRawCues?.let { mutableListOf<Cue>() }
         try {
+            onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, 0f)
             for ((i, group) in groups.withIndex()) {
                 checkCancelled()
                 val audio = StudioMedia.readWavWindow(wav, group.start, (group.end - group.start).toInt())
@@ -114,17 +127,22 @@ object NativeAsr {
                     audio.copyInto(input, RATE / 5)
                     val text = decodeAnime(session, input, threads).toString(Charsets.UTF_8)
                     checkCancelled()
+                    if (text.isNotBlank() && group.end / 16 > group.start / 16) {
+                        rawCues?.add(Cue(group.start / 16, group.end / 16, text))
+                    }
                     animeCue(text, group.start / 16, group.end / 16)?.let(cues::add)
                 } else {
                     val bytes = decode(session, audio)
                     checkCancelled()
-                    cues += nativeCues(bytes, group.start / 16, group.end / 16)
+                    cues += nativeCues(bytes, group.start / 16, group.end / 16, rawCues)
                 }
                 progress(.2f + .8f * (i + 1) / groups.size)
+                onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, (i + 1f) / groups.size)
             }
         } finally {
             if (isAnime) closeAnime(session) else closeWhisper(session)
         }
+        if (rawCues != null) onRawCues?.invoke(rawCues)
         return cleanupCues(cues)
     }
 
@@ -227,7 +245,7 @@ private fun unpackTokens(records: List<Record>): List<TimedText> {
     return result
 }
 
-internal fun nativeCues(blob: ByteArray, groupStartMs: Long, groupEndMs: Long): List<Cue> {
+internal fun nativeCues(blob: ByteArray, groupStartMs: Long, groupEndMs: Long, rawCues: MutableList<Cue>? = null): List<Cue> {
     val b = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
     val duration = groupEndMs - groupStartMs
     if (duration <= 0) return emptyList()
@@ -240,7 +258,15 @@ internal fun nativeCues(blob: ByteArray, groupStartMs: Long, groupEndMs: Long): 
         val tokenCount = b.int
         require(tokenCount in 0..(b.remaining() / 20)) { "Invalid token count." }
         val tokens = List(tokenCount) { b.record() }
-        val segmentText = segment.text.toString(Charsets.UTF_8).trim()
+        val original = segment.text.toString(Charsets.UTF_8)
+        if (rawCues != null && original.isNotBlank()) {
+            val start = (segment.start.coerceIn(0L, duration / 10) * 10).coerceAtMost(duration - 1)
+            val end = if (segment.end > segment.start) {
+                (segment.end.coerceIn(0L, duration / 10) * 10).coerceIn(start + 1, duration)
+            } else duration
+            rawCues += Cue(groupStartMs + start, groupStartMs + end, original)
+        }
+        val segmentText = original.trim()
         if (segmentText.isBlank()) return@repeat
         if (tokens.isNotEmpty() && tokens.all { it.start >= 0 && it.end >= 0 }) {
             // Token-leading ASCII spaces in Japanese are markers, not text. Use

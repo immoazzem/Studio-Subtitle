@@ -1,5 +1,6 @@
 package com.studiosubtitle
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -10,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -36,10 +38,11 @@ internal fun StudioPresetPicker(
     val selectedSensitivity = if (editingSecond) state.secondSensitivity else state.sensitivity
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Transcription presets") },
+        title = { Column { PresetStage("STUDIO SUBTITLE / ENGINE SETUP"); Text("Transcription presets") } },
         text = {
             Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PresetStage("SAVED CONFIGURATIONS")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { name = ""; saveError = null; saving = true }) { Text("Save current") }
                     if (state.savedPresets.isNotEmpty()) Box {
@@ -67,6 +70,7 @@ internal fun StudioPresetPicker(
                         TextButton(onClick = { saving = false }) { Text("Cancel") }
                     }
                 }
+                PresetStage("TRANSCRIPTION PASSES")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = !editingSecond, onClick = { second = false }, label = { Text("Pass 1") })
                     FilterChip(selected = editingSecond, onClick = {
@@ -76,10 +80,10 @@ internal fun StudioPresetPicker(
                 }
                 if (state.secondPreset != null) {
                     Box {
-                        TextButton(onClick = { mergeMenu = true }) { Text("Merge: " + state.mergeStrategy.id) }
+                        TextButton(onClick = { mergeMenu = true }) { Text("Merge: " + state.mergeStrategy.displayName()) }
                         DropdownMenu(expanded = mergeMenu, onDismissRequest = { mergeMenu = false }) {
                             EnsembleMerge.Strategy.entries.forEach { strategy ->
-                                DropdownMenuItem(text = { Text(strategy.id) }, onClick = {
+                                DropdownMenuItem(text = { Text(strategy.displayName()) }, onClick = {
                                     onMergeStrategy(strategy)
                                     mergeMenu = false
                                 })
@@ -90,39 +94,41 @@ internal fun StudioPresetPicker(
                     Text("Passes run one after the other using Android models only. This is not the default desktop pairing.",
                         style = MaterialTheme.typography.bodySmall)
                 }
-                Text("Speech sensitivity", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    NativeSensitivity.entries.forEach { profile ->
-                        FilterChip(selected = selectedSensitivity == profile,
-                            onClick = { if (editingSecond) onSecondSensitivity(profile) else onSensitivity(profile) },
-                            label = { Text(profile.name, style = MaterialTheme.typography.labelSmall) })
+                PresetStage(if (editingSecond) "PASS 2 / SPEECH DETECTION" else "PASS 1 / SPEECH DETECTION")
+                NativeSensitivity.entries.forEach { profile ->
+                    val detail = when (profile) {
+                        NativeSensitivity.Conservative -> "Stricter detection for clear recording. May miss quiet lines."
+                        NativeSensitivity.Balanced -> "Starting point for regular dialogue and mixed sound."
+                        NativeSensitivity.Aggressive -> "Includes more quiet speech, but may pick up background sounds."
+                    }
+                    PresetOption(selectedSensitivity == profile,
+                        { if (editingSecond) onSecondSensitivity(profile) else onSensitivity(profile) }) {
+                        Text(profile.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(detail, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                Text("Sensitivity changes how readily FireRed detects quiet speech.",
-                    style = MaterialTheme.typography.bodySmall)
-                HorizontalDivider(Modifier.padding(vertical = 5.dp))
-                Text("Android model choices", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                StudioPreset.entries.groupBy { it.recipe }.forEach { (_, presets) ->
-                    Text(presets.first().label.substringBefore(" v2").substringBefore(" v3"),
-                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 4.dp))
-                    presets.forEach { preset ->
-                        val selected = selectedPreset == preset
-                        OutlinedCard(onClick = { if (editingSecond) onSecondPreset(preset) else onPreset(preset) }, modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.fillMaxWidth().padding(9.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(preset.label + " · " + preset.format, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                                    Text(preset.sizeMb.toString() + " MB · FireRedVAD",
-                                        style = MaterialTheme.typography.labelSmall)
-                                    if (preset == StudioPreset.AnimeQ5) Text(
-                                        "Converted anime weights; speech-group timing. Not desktop parity.",
-                                        style = MaterialTheme.typography.labelSmall)
-                                }
-                                if (selected) Text("Selected", color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                PresetStage(if (editingSecond) "PASS 2 / ANDROID MODEL" else "PASS 1 / ANDROID MODEL")
+                StudioPreset.entries.forEach { preset ->
+                    val source = preset.model.url.substringAfter("huggingface.co/", "").substringBefore("/resolve/")
+                    PresetOption(selectedPreset == preset,
+                        { if (editingSecond) onSecondPreset(preset) else onPreset(preset) }) {
+                        PresetStage("${preset.format.substringBefore(" · ")}  /  ${preset.sizeMb} MB")
+                        Text(preset.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        if (source.isNotEmpty()) Text(source, style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace)
+                        Text(preset.summary(), style = MaterialTheme.typography.bodySmall)
                     }
+                }
+                var tips by remember { mutableStateOf(false) }
+                TextButton(onClick = { tips = !tips }) { Text(if (tips) "Hide pipeline details" else "Show pipeline details") }
+                if (tips) {
+                    Text("FireRed detects speech before transcription. Conservative / Balanced / Aggressive thresholds: 0.50 / 0.40 / 0.30.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("Whisper-family models use native timestamps to form subtitle lines. Anime-Whisper uses one cue per detected speech group.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("Model sizes describe downloads, not peak RAM. Both passes run locally and sequentially.",
+                        style = MaterialTheme.typography.bodySmall)
                 }
                 HorizontalDivider(Modifier.padding(vertical = 5.dp))
                 Text("Not ported to Android", style = MaterialTheme.typography.titleSmall)
@@ -135,4 +141,49 @@ internal fun StudioPresetPicker(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
     )
+}
+
+
+@Composable
+private fun PresetStage(text: String) {
+    Text(text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+private fun PresetOption(selected: Boolean, onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    OutlinedCard(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = if (selected) colors.primaryContainer else colors.surface),
+        border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp), content = content)
+            RadioButton(selected = selected, onClick = null)
+        }
+    }
+}
+
+private fun StudioPreset.summary(): String = when (this) {
+    StudioPreset.TurboQ8 -> "Compact Turbo option for everyday Japanese subtitles."
+    StudioPreset.TurboF16 -> "Unquantized Turbo weights; larger download."
+    StudioPreset.LargeV2Q8 -> "Quantized Large v2 for comparing results without the full download size."
+    StudioPreset.LargeV2F16 -> "Full-size Large v2; this is the desktop Whisper Large model default."
+    StudioPreset.LargeV3Q5 -> "Smaller Large v3 weights for trying an alternative to Turbo or v2."
+    StudioPreset.LargeV3F16 -> "Full-size Large v3; one of the largest downloads."
+    StudioPreset.KotobaQ5 -> "Compact Japanese-focused option for dialogue."
+    StudioPreset.KotobaF16 -> "Unquantized Japanese-focused weights; this is the desktop Kotoba model default."
+    StudioPreset.AnimeQ5 -> "Experimental Japanese anime-oriented model. Uses FireRed group timing rather than the full desktop pipeline."
+}
+
+private fun EnsembleMerge.Strategy.displayName(): String = when (this) {
+    EnsembleMerge.Strategy.FULL -> "Full merge"
+    EnsembleMerge.Strategy.PASS1_PRIMARY -> "Pass 1 primary"
+    EnsembleMerge.Strategy.PASS2_PRIMARY -> "Pass 2 primary"
+    EnsembleMerge.Strategy.PASS1_OVERLAP -> "Pass 1 on overlap"
+    EnsembleMerge.Strategy.PASS2_OVERLAP -> "Pass 2 on overlap"
+    EnsembleMerge.Strategy.SMART -> "Smart merge"
+    EnsembleMerge.Strategy.LONGEST -> "Prefer longer text"
 }

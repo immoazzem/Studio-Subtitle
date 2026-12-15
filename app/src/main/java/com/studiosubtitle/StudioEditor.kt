@@ -100,6 +100,7 @@ fun StudioEditor(
     onBack: (() -> Unit)? = null,
     onProjectTools: (() -> Unit)? = null,
     onShareFormat: ((StudioEditorExport) -> Unit)? = null,
+    onSaveRawJapanese: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val identity = remember(source, projectKey) {
@@ -220,7 +221,7 @@ fun StudioEditor(
         val stageHeight = minOf(if (isVideo) 332.dp else 124.dp, stageLimit)
         Column(Modifier.fillMaxSize()) {
             StudioEditorHeader(projectTitle, onBack, onProjectTools, undo.isNotEmpty(), redo.isNotEmpty(),
-                cues.any { it.text.isNotBlank() },
+                cues.any { it.text.isNotBlank() } || onSaveRawJapanese != null,
                 onUndo = {
                     redo.add(cues.toList()); onCuesChanged(undo.removeAt(undo.lastIndex)); selected = null
                 },
@@ -369,6 +370,7 @@ fun StudioEditor(
             if (onExportFormat == null) onExport() else onExportFormat(output)
         },
         onShare = onShareFormat?.let { share -> { output -> exporting = false; share(output) } },
+        onSaveRaw = onSaveRawJapanese?.let { save -> { exporting = false; save() } },
         allowNonSrtSave = onExportFormat != null,
     )
     draft?.let { cue ->
@@ -449,7 +451,9 @@ private fun StudioExportSheet(
     x: Float, y: Float, aspect: Float,
     onSave: (StudioEditorExport) -> Unit, onShare: ((StudioEditorExport) -> Unit)?,
     allowNonSrtSave: Boolean,
+    onSaveRaw: (() -> Unit)?,
 ) {
+    val hasRegularCues = cues.any { it.text.isNotBlank() }
     var selected by remember { mutableStateOf(StudioSidecar.SRT) }
     var result by remember(selected, cues, style, x, y, aspect) { mutableStateOf<Pair<StudioEditorExport, Int>?>(null) }
     LaunchedEffect(selected, cues, style, x, y, aspect) {
@@ -487,10 +491,16 @@ private fun StudioExportSheet(
             }, color = StudioMuted, style = MaterialTheme.typography.bodySmall)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 EditorButton("Save file", EditorIcon.EXPORT, Modifier.weight(1f).height(46.dp), primary = true,
-                    enabled = result != null && (allowNonSrtSave || selected == StudioSidecar.SRT),
+                    enabled = hasRegularCues && result != null && (allowNonSrtSave || selected == StudioSidecar.SRT),
                     onClick = { result?.first?.let(onSave) })
                 if (onShare != null) EditorButton("Share", modifier = Modifier.weight(1f).height(46.dp),
-                    enabled = result != null, onClick = { result?.first?.let(onShare) })
+                    enabled = hasRegularCues && result != null, onClick = { result?.first?.let(onShare) })
+            }
+            if (onSaveRaw != null) Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                EditorButton("Save Raw Japanese SRT", modifier = Modifier.fillMaxWidth().height(43.dp),
+                    onClick = onSaveRaw)
+                Text("First-pass recognizer output before cleanup or edits.", color = StudioMuted,
+                    style = MaterialTheme.typography.bodySmall)
             }
             Text("Burned-in video is not supported.", color = StudioDim, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(bottom = 10.dp))
@@ -512,6 +522,8 @@ private fun StudioTimeline(
     onSeek: (Long) -> Unit, onPreview: (Long) -> Unit, onFinishScrub: () -> Unit,
     onCancelScrub: () -> Unit, onJumpBack: () -> Unit, onJumpForward: () -> Unit,
 ) {
+    val timelineStroke = StudioStroke
+    val timelineAccent = StudioBlue
     val span = if (zoom) (duration / 2).coerceAtLeast(1) else duration.coerceAtLeast(1)
     val windowStart = if (zoom) (zoomCenter - span / 2).coerceIn(0, (duration - span).coerceAtLeast(0)) else 0L
     val seekNow by rememberUpdatedState(onSeek)
@@ -577,10 +589,10 @@ private fun StudioTimeline(
                     val top = size.height * .10f
                     val split = size.height * .56f
                     val bottom = size.height * .92f
-                    drawLine(StudioStroke, Offset(0f, split), Offset(size.width, split), .75.dp.toPx())
+                    drawLine(timelineStroke, Offset(0f, split), Offset(size.width, split), .75.dp.toPx())
                     for (k in 1..3) {
                         val x = size.width * k / 4f
-                        drawLine(StudioStroke.copy(alpha = .55f), Offset(x, 0f), Offset(x, size.height), .6.dp.toPx())
+                        drawLine(timelineStroke.copy(alpha = .55f), Offset(x, 0f), Offset(x, size.height), .6.dp.toPx())
                     }
                     if (duration <= 0) return@Canvas
                     val waveCenter = (top + split) / 2
@@ -592,7 +604,7 @@ private fun StudioTimeline(
                             val index = (time * values.size / duration).toInt().coerceIn(0, values.lastIndex)
                             val amplitude = ((split - top) * .46f * values[index]).coerceAtLeast(1f)
                             val px = (i + .5f) * step
-                            drawLine(StudioBlue.copy(alpha = .66f), Offset(px, waveCenter - amplitude),
+                            drawLine(timelineAccent.copy(alpha = .66f), Offset(px, waveCenter - amplitude),
                                 Offset(px, waveCenter + amplitude), strokeWidth = (step * .62f).coerceAtLeast(1f),
                                 cap = androidx.compose.ui.graphics.StrokeCap.Round)
                         }
@@ -606,16 +618,16 @@ private fun StudioTimeline(
                         val active = selection == index
                         val location = Offset(start, split + 3.dp.toPx())
                         val dimensions = Size(width, (bottom - location.y).coerceAtLeast(1f))
-                        drawRoundRect(StudioBlue.copy(alpha = if (active) .30f else .14f),
+                        drawRoundRect(timelineAccent.copy(alpha = if (active) .30f else .14f),
                             topLeft = location, size = dimensions, cornerRadius = CornerRadius(3.dp.toPx()))
-                        if (active) drawRoundRect(StudioBlue.copy(alpha = .85f),
+                        if (active) drawRoundRect(timelineAccent.copy(alpha = .85f),
                             topLeft = location, size = dimensions, cornerRadius = CornerRadius(3.dp.toPx()),
                             style = androidx.compose.ui.graphics.drawscope.Stroke(.85.dp.toPx()))
                     }
                     if (at in windowStart..(windowStart + span)) {
                         val playhead = size.width * (at - windowStart).toFloat() / span
-                        drawLine(StudioBlue, Offset(playhead, 0f), Offset(playhead, size.height), strokeWidth = 1.dp.toPx())
-                        drawCircle(StudioBlue, 3.dp.toPx(), Offset(playhead, 3.dp.toPx()))
+                        drawLine(timelineAccent, Offset(playhead, 0f), Offset(playhead, size.height), strokeWidth = 1.dp.toPx())
+                        drawCircle(timelineAccent, 3.dp.toPx(), Offset(playhead, 3.dp.toPx()))
                     }
                 }
                 if (samples == null) Text("No waveform", Modifier.align(Alignment.TopStart).padding(4.dp),
