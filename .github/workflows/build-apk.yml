@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, build/stable-dependencies]
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
           fi
           test -x "$manager"
           export ANDROID_HOME="$sdk"
-          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          "$manager" --sdk_root="$sdk" "platforms;android-37.1" "build-tools;37.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
       - name: Fetch pinned CrispASR sources
         run: bash scripts/prepare-crispasr.sh

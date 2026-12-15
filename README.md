@@ -23,7 +23,7 @@ The app downloads models separately: choose a transcription preset, then tap **D
 
 ## Local build
 
-The checked-in wrapper uses Gradle 8.11.1, JDK 17 and Android SDK 35. Install Android build-tools 35.0.0, NDK 27.2.12479018 and CMake 3.22.1; put the SDK path in ANDROID_HOME or local.properties.
+The checked-in wrapper uses Gradle 9.9.4, JDK 17 and Android SDK 37.1 (the app still targets API 35). Install Android build-tools 37.0.0, NDK 27.2.12479018 and CMake 3.22.1; put the SDK path in ANDROID_HOME or local.properties.
 
     bash scripts/prepare-crispasr.sh
     ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
