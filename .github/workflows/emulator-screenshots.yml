@@ -40,27 +40,68 @@ jobs:
           bash ./gradlew -PskipNative :app:assembleDebug
           unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -F 'lib/x86_64/'
       - name: Start Android 15 emulator
+        timeout-minutes: 9
         shell: bash
         run: |
-          set -eu
-          test -c /dev/kvm
-          sudo chmod 666 /dev/kvm
+          set -euo pipefail
+          ls -l /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          emulator="$ANDROID_HOME/emulator/emulator"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$emulator" -version
+          "$emulator" -accel-check
           avdmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/avdmanager' -print -quit)"
-          echo no | "$avdmanager" create avd --force -n studio_api35 -k 'system-images;android-35;google_apis;x86_64' -d pixel_6
-          nohup emulator -avd studio_api35 -no-window -no-boot-anim -no-snapshot -noaudio -camera-back none -camera-front none -selinux enforcing -gpu swiftshader -cores 4 -memory 3072 > studio-screens/emulator.log 2>&1 &
-          timeout 210 adb wait-for-device
-          timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
-          adb shell input keyevent KEYCODE_WAKEUP
-          adb shell wm dismiss-keyguard
-          adb shell wm size 900x1950
-          adb shell wm density 360
-          for k in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$k" 0; done
-          adb shell cmd statusbar disable-for-setup false || true
+          # Set the same AVD home for avdmanager and emulator.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/studio-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$avdmanager" create avd --force -n studio_api35 \
+            -k 'system-images;android-35;google_apis;x86_64'
+          "$emulator" -list-avds | tee studio-screens/avds.log
+          grep -Fxq studio_api35 studio-screens/avds.log
+          "$adb" start-server
+          nohup "$emulator" -avd studio_api35 -port 5554 -accel on \
+            -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader \
+            -feature -Vulkan -cores 2 -memory 3072 \
+            > studio-screens/emulator.log 2>&1 </dev/null &
+          pid=$!
+          serial=emulator-5554
+          deadline=$((SECONDS + 360))
+          booted=false
+          until (( SECONDS >= deadline )); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::Android Emulator exited during boot."
+              tail -n 120 studio-screens/emulator.log || true
+              exit 1
+            fi
+            boot="$(timeout 5 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            pm="$(timeout 5 "$adb" -s "$serial" shell cmd package path android 2>/dev/null || true)"
+            if [[ "$boot" == 1 && "$pm" == package:* ]]; then booted=true; break; fi
+            sleep 2
+          done
+          if [[ "$booted" != true ]]; then
+            echo "::error::Android Emulator boot timed out."
+            timeout 5 "$adb" devices -l || true
+            tail -n 120 studio-screens/emulator.log || true
+            exit 1
+          fi
+          echo "ANDROID_SERIAL=$serial" >> "$GITHUB_ENV"
+          function device() { timeout 15 "$adb" -s "$serial" shell "$@"; }
+          device input keyevent KEYCODE_WAKEUP
+          device wm dismiss-keyguard
+          device wm size 900x1950
+          device wm density 360
+          for k in window_animation_scale transition_animation_scale animator_duration_scale; do device settings put global "$k" 0; done
       - name: Capture real Studio screens and test Home notification
+        timeout-minutes: 6
         run: python3 scripts/emulator-studio-screens.py
       - name: Collect test log on failure
         if: failure()
-        run: adb logcat -d -t 1000 'AndroidRuntime:E' '*:S' > studio-screens/android.log || true
+        timeout-minutes: 1
+        run: |
+          mkdir -p studio-screens
+          timeout 10 adb devices -l > studio-screens/adb-devices.log 2>&1 || true
+          timeout 20 adb -s emulator-5554 logcat -d -t 1200 > studio-screens/android.log 2>&1 || true
+          tail -n 120 studio-screens/emulator.log 2>/dev/null || true
       - name: Upload emulator screenshots and results
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
