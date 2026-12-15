@@ -22,10 +22,12 @@ enum class StudioPreset(
         "ggml-kotoba-whisper-v2.0-q5_0.bin", 537819875, "4a3b92192b5d3578ff854a5876213e2e27af0c2d357492c2d14271e82c303658")),
     KotobaF16("Kotoba Whisper v2.0", "F16 · desktop default", NativeRecipe.Kotoba, kotoba(
         "ggml-kotoba-whisper-v2.0.bin", 1519521155, "eff70a8a236e731abba774ba71e1f6d0fce53302137208c32207e694e0bf4546")),
-    AnimeQ5("Anime-Whisper", "Q5 · experimental", NativeRecipe.AnimeWhisper, StudioModels.Model(
-        "ggml-anime-whisper-q5_0.bin",
-        "https://huggingface.co/Aratako/anime-whisper-ggml/resolve/35b467f144c62a3ab2d84bfbb517d6af5135444a/ggml-anime-whisper-q5_0.bin",
-        537819875, "d5b6111bc84107bc641413516a9af083820014ea175ae3a42be05499b86d155c"));
+    AnimeQ5("Anime-Whisper", "Q5 · lightweight path", NativeRecipe.AnimeWhisper, animeModel()),
+    ChronosAnimeQ5("ChronosJAV · Anime-Whisper", "Q5 · VAD-only", NativeRecipe.ChronosAnime, animeModel()),
+    ChronosQwenQ4("ChronosJAV · Qwen3-ASR 1.7B", "Q4_K · VAD-only", NativeRecipe.ChronosQwen, StudioModels.Model(
+        "qwen3-asr-1.7b-q4_k.gguf",
+        "https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/resolve/e03b1343bb603f92efe9318381465c080634f4f6/qwen3-asr-1.7b-q4_k.gguf",
+        1607208832, "c63ddb13133829495c8317f5135b2b3a81dd5e4c5f9e3691f5e18c1b87ed8626"));
 
     val required: List<StudioModels.Model> get() = listOf(model, StudioModels.vad)
     val sizeMb: Long get() = (model.bytes + 500000L) / 1000000L
@@ -40,4 +42,10 @@ private fun whisper(name: String, bytes: Long, sha: String) = StudioModels.Model
 
 private fun kotoba(name: String, bytes: Long, sha: String) = StudioModels.Model(
     name, "https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/e3a0cf6a62b95911703cfb97d819292e058f12c3/" + name, bytes, sha
+)
+
+private fun animeModel() = StudioModels.Model(
+    "ggml-anime-whisper-q5_0.bin",
+    "https://huggingface.co/Aratako/anime-whisper-ggml/resolve/35b467f144c62a3ab2d84bfbb517d6af5135444a/ggml-anime-whisper-q5_0.bin",
+    537819875, "d5b6111bc84107bc641413516a9af083820014ea175ae3a42be05499b86d155c"
 )

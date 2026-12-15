@@ -13,7 +13,9 @@ class NativeAsrMathTest {
         assertTrue("ggml-large-v2-q8_0.bin" in NativeRecipe.WhisperLarge.modelFiles)
         assertTrue("ggml-large-v3-q5_0.bin" in NativeRecipe.WhisperLarge.modelFiles)
         assertTrue("ggml-kotoba-whisper-v2.0-q5_0.bin" in NativeRecipe.Kotoba.modelFiles)
-        assertTrue(NativeRecipe.entries.flatMap { it.modelFiles }.groupingBy { it }.eachCount().values.all { it == 1 })
+        val shared = NativeRecipe.entries.flatMap { it.modelFiles }.groupingBy { it }.eachCount().filterValues { it > 1 }
+        assertEquals(mapOf("ggml-anime-whisper-q5_0.bin" to 2), shared)
+        assertEquals(NativeRecipe.AnimeWhisper.modelFiles, NativeRecipe.ChronosAnime.modelFiles)
     }
 
     @Test fun fireRedSensitivityMatchesReference() {

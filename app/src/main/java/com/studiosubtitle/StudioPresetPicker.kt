@@ -26,6 +26,7 @@ internal fun StudioPipelineWorkspace(
     onMergeStrategy: (EnsembleMerge.Strategy) -> Unit,
     onSaveNamed: (String) -> String?,
     onLoadNamed: (StudioSavedPreset) -> Unit,
+    onChronosDropNonverbal: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var second by remember { mutableStateOf(false) }
@@ -37,6 +38,10 @@ internal fun StudioPipelineWorkspace(
     val editingSecond = second && state.secondPreset != null
     val selectedPreset = if (editingSecond) state.secondPreset else state.preset
     val selectedSensitivity = if (editingSecond) state.secondSensitivity else state.sensitivity
+    val canConfigure = !state.running && !state.downloading
+    fun choosePreset(preset: StudioPreset) {
+        if (editingSecond) onSecondPreset(preset) else onPreset(preset)
+    }
     BackHandler(onBack = onDismiss)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -118,6 +123,32 @@ internal fun StudioPipelineWorkspace(
                     Text("Passes run one after the other using Android models only. This is not the default desktop pairing.",
                         style = MaterialTheme.typography.bodySmall)
                 }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                PresetStage(if (editingSecond) "PASS 2 / CHRONOSJAV" else "PASS 1 / CHRONOSJAV")
+                Text("Native Android preview · FireRedVAD · VAD-only", style = MaterialTheme.typography.titleSmall)
+                Text("Choose a real recognition engine. Both options time one subtitle to each detected speech group. No separate aligner is loaded.",
+                    style = MaterialTheme.typography.bodySmall)
+                StudioPreset.entries.filter { it.recipe.isChronos }.forEach { preset ->
+                    PresetOption(selectedPreset == preset, { choosePreset(preset) }, enabled = canConfigure) {
+                        PresetStage("${preset.format}  /  ${preset.sizeMb} MB")
+                        Text(preset.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(preset.summary(), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (selectedPreset?.recipe?.isChronos == true) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Filter standalone noise tokens", style = MaterialTheme.typography.titleSmall)
+                            Text("Turn off to keep responses like はい and うん. Raw Japanese export is unchanged.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked = state.chronosDropNonverbal, enabled = canConfigure, onCheckedChange = onChronosDropNonverbal)
+                    }
+                    Text("Uses the selectable desktop FireRed / VAD-only route with a mobile windowed scan. Not the desktop WhisperSeg/TEN, semantic-scene, or aligner routes.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 PresetStage(if (editingSecond) "PASS 2 / SPEECH DETECTION" else "PASS 1 / SPEECH DETECTION")
                 NativeSensitivity.entries.forEach { profile ->
                     val detail = when (profile) {
@@ -133,7 +164,7 @@ internal fun StudioPipelineWorkspace(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 PresetStage(if (editingSecond) "PASS 2 / ANDROID MODEL" else "PASS 1 / ANDROID MODEL")
-                StudioPreset.entries.forEach { preset ->
+                StudioPreset.entries.filterNot { it.recipe.isChronos }.forEach { preset ->
                     val source = preset.model.url.substringAfter("huggingface.co/", "").substringBefore("/resolve/")
                     PresetOption(selectedPreset == preset,
                         { if (editingSecond) onSecondPreset(preset) else onPreset(preset) }) {
@@ -153,7 +184,8 @@ internal fun StudioPipelineWorkspace(
                     PresetStage("DETECTION / FIREREDVAD")
                     Text("FireRed detects speech before transcription. Conservative / Balanced / Aggressive thresholds: 0.50 / 0.40 / 0.30.",
                         style = MaterialTheme.typography.bodySmall)
-                    PresetStage("TIMING / " + if (selectedPreset == StudioPreset.AnimeQ5) "SPEECH GROUPS" else "MODEL TIMESTAMPS")
+                    PresetStage("TIMING / " + if (selectedPreset == StudioPreset.AnimeQ5 || selectedPreset?.recipe?.isChronos == true)
+                        "SPEECH GROUPS" else "MODEL TIMESTAMPS")
                     Text("Whisper-family models use native timestamps to form subtitle lines. Anime-Whisper uses one cue per detected speech group.",
                         style = MaterialTheme.typography.bodySmall)
                     Text("Model sizes describe downloads, not peak RAM. Both passes run locally and sequentially.",
@@ -161,8 +193,7 @@ internal fun StudioPipelineWorkspace(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 5.dp))
                 PresetStage("DESKTOP FEATURES / NOT AVAILABLE ON ANDROID")
-                Text("Qwen3 ChronosJAV, classic Balanced/Fidelity/Fast/Faster, Transformers, " +
-                    "and other GGUF engines. These are not selectable.",
+                Text("ChronosJAV WhisperSeg/TEN, semantic scene detection, forced alignment and timing models; classic Balanced/Fidelity/Fast/Faster, Transformers, and other GGUF engines.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("These Android recipes use fixed analysis windows instead of the original desktop semantic scenes.",
                     style = MaterialTheme.typography.bodySmall)
@@ -179,10 +210,11 @@ private fun PresetStage(text: String) {
 }
 
 @Composable
-private fun PresetOption(selected: Boolean, onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun PresetOption(selected: Boolean, onClick: () -> Unit, enabled: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
     OutlinedCard(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(containerColor = if (selected) colors.primaryContainer else colors.surface),
         border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant),
@@ -203,7 +235,9 @@ private fun StudioPreset.summary(): String = when (this) {
     StudioPreset.LargeV3F16 -> "Full-size Large v3; one of the largest downloads."
     StudioPreset.KotobaQ5 -> "Compact Japanese-focused option for dialogue."
     StudioPreset.KotobaF16 -> "Unquantized Japanese-focused weights; this is the desktop Kotoba model default."
-    StudioPreset.AnimeQ5 -> "Experimental Japanese anime-oriented model. Uses FireRed group timing rather than the full desktop pipeline."
+    StudioPreset.AnimeQ5 -> "Original lightweight Android Anime-Whisper path; distinct from ChronosJAV."
+    StudioPreset.ChronosAnimeQ5 -> "Text-only Anime-Whisper with ChronosJAV grouping and Anime-specific cleanup. Reuses an installed Anime Q5 weight."
+    StudioPreset.ChronosQwenQ4 -> "Qwen3-ASR text recognition with ChronosJAV speech grouping. Larger download and more CPU/RAM than Anime Q5."
 }
 
 private fun EnsembleMerge.Strategy.displayName(): String = when (this) {

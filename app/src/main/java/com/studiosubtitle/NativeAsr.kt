@@ -27,6 +27,10 @@ enum class NativeRecipe(val upstreamId: String, val modelLabel: String, internal
     AnimeWhisper("anime-whisper", "Anime-Whisper", setOf(
         "ggml-anime-whisper-q5_0.bin",
     )),
+    ChronosAnime("chronos-anime-whisper", "ChronosJAV · Anime-Whisper", setOf("ggml-anime-whisper-q5_0.bin")),
+    ChronosQwen("chronos-qwen3", "ChronosJAV · Qwen3-ASR", setOf("qwen3-asr-1.7b-q4_k.gguf"));
+
+    val isChronos: Boolean get() = this == ChronosAnime || this == ChronosQwen
 }
 
 /** FireRed probability and duration presets from WhisperJAV v1.10.4. */
@@ -65,6 +69,7 @@ object NativeAsr {
         onRawCues: ((List<Cue>) -> Unit)? = null,
         onPhase: ((NativeSpeechPhase, Float?) -> Unit)? = null,
         onUnit: ((NativeSpeechPhase, Int, Int) -> Unit)? = null,
+        chronosDropNonverbal: Boolean = true,
     ): List<Cue> {
         require(model.name in recipe.modelFiles) { "The selected model does not belong to ${recipe.modelLabel}." }
         require(model.isFile && model.length() > 0) { "Download the ${recipe.modelLabel} model first." }
@@ -82,6 +87,7 @@ object NativeAsr {
         onPhase?.invoke(NativeSpeechPhase.DETECT, null)
         val vad = openVad(vadModel.absolutePath)
         val raw = mutableListOf<SampleSpan>()
+        val chronosProb = if (recipe.isChronos) FloatArray(((count - 400).coerceAtLeast(0) / 160 + 1).toInt()) else null
         try {
             var from = 0L
             val windows = ((count - 1) / CORE_WINDOW + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -92,15 +98,24 @@ object NativeAsr {
                 val contextFrom = maxOf(0L, from - CONTEXT)
                 val contextUntil = minOf(count, until + CONTEXT)
                 val audio = StudioMedia.readWavWindow(wav, contextFrom, (contextUntil - contextFrom).toInt())
-                val found = detectWithSettings(vad, audio, sensitivity.threshold, sensitivity.minSpeechSec, sensitivity.minSilenceSec)
-                var i = 0
-                while (i + 1 < found.size) {
-                    val a = found[i++]
-                    val b = found[i++]
-                    if (!a.isFinite() || !b.isFinite()) continue
-                    val start = maxOf(from, contextFrom + (a * RATE).roundToLong())
-                    val end = minOf(until, contextFrom + (b * RATE).roundToLong())
-                    if (end > start) raw += SampleSpan(start, end)
+                if (chronosProb != null) {
+                    // Core ranges do not overlap; only the model's input does.
+                    val windowProb = chronosVadProbabilities(vad, audio)
+                    val offset = ((from - contextFrom) / 160).toInt()
+                    val first = (from / 160).toInt()
+                    val n = minOf(((until - from + 159) / 160).toInt(), chronosProb.size - first, windowProb.size - offset)
+                    if (n > 0) windowProb.copyInto(chronosProb, first, offset, offset + n)
+                } else {
+                    val found = detectWithSettings(vad, audio, sensitivity.threshold, sensitivity.minSpeechSec, sensitivity.minSilenceSec)
+                    var i = 0
+                    while (i + 1 < found.size) {
+                        val a = found[i++]
+                        val b = found[i++]
+                        if (!a.isFinite() || !b.isFinite()) continue
+                        val start = maxOf(from, contextFrom + (a * RATE).roundToLong())
+                        val end = minOf(until, contextFrom + (b * RATE).roundToLong())
+                        if (end > start) raw += SampleSpan(start, end)
+                    }
                 }
                 from = until
                 progress((0.2 * from / count).toFloat())
@@ -110,8 +125,15 @@ object NativeAsr {
             closeVad(vad)
         }
 
-        val isAnime = recipe == NativeRecipe.AnimeWhisper
-        val groups = makeSpeechGroups(raw, count, if (isAnime) animeFireRedGrouping(sensitivity) else TURBO_GROUPING)
+        val isAnime = recipe == NativeRecipe.AnimeWhisper || recipe == NativeRecipe.ChronosAnime
+        val isQwen = recipe == NativeRecipe.ChronosQwen
+        val groups = if (chronosProb != null) ChronosVad.groups(chronosProb, count,
+            if (isQwen) ChronosVad.Generator.QWEN else ChronosVad.Generator.ANIME,
+            when (sensitivity) {
+                NativeSensitivity.Conservative -> ChronosVad.Sensitivity.CONSERVATIVE
+                NativeSensitivity.Balanced -> ChronosVad.Sensitivity.BALANCED
+                NativeSensitivity.Aggressive -> ChronosVad.Sensitivity.AGGRESSIVE
+            }) else makeSpeechGroups(raw, count, if (isAnime) animeFireRedGrouping(sensitivity) else TURBO_GROUPING)
         if (groups.isEmpty()) {
             onRawCues?.invoke(emptyList())
             progress(1f)
@@ -120,7 +142,11 @@ object NativeAsr {
         checkCancelled()
         onPhase?.invoke(NativeSpeechPhase.LOAD_MODEL, null)
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-        val session = if (isAnime) openAnime(model.absolutePath) else openWhisper(model.absolutePath, threads)
+        val session = when {
+            isAnime -> openAnime(model.absolutePath)
+            isQwen -> openChronosQwen(model.absolutePath, threads)
+            else -> openWhisper(model.absolutePath, threads)
+        }
         val cues = mutableListOf<Cue>()
         val rawCues = onRawCues?.let { mutableListOf<Cue>() }
         try {
@@ -144,7 +170,15 @@ object NativeAsr {
                     if (text.isNotBlank() && group.end / 16 > group.start / 16) {
                         rawCues?.add(Cue(group.start / 16, group.end / 16, text))
                     }
-                    animeCue(text, group.start / 16, group.end / 16)?.let(cues::add)
+                    val cleaned = if (recipe.isChronos) cleanChronosAnime(text, chronosDropNonverbal) else text
+                    animeCue(cleaned, group.start / 16, group.end / 16)?.let(cues::add)
+                } else if (isQwen) {
+                    val text = decodeChronosQwen(session, audio).toString(Charsets.UTF_8)
+                    checkCancelled()
+                    if (text.isNotBlank() && group.end / 16 > group.start / 16)
+                        rawCues?.add(Cue(group.start / 16, group.end / 16, text))
+                    if (!chronosDropNonverbal || !shouldDropChronosNonverbal(text))
+                        animeCue(text, group.start / 16, group.end / 16)?.let(cues::add)
                 } else {
                     val bytes = decode(session, audio)
                     checkCancelled()
@@ -154,10 +188,16 @@ object NativeAsr {
                 onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, (i + 1f) / groups.size)
             }
         } finally {
-            if (isAnime) closeAnime(session) else closeWhisper(session)
+            when {
+                isAnime -> closeAnime(session)
+                isQwen -> closeChronosQwen(session)
+                else -> closeWhisper(session)
+            }
         }
         if (rawCues != null) onRawCues?.invoke(rawCues)
-        return cleanupCues(cues)
+        // The explicit upstream VAD-only + regroup-off route keeps the
+        // detected group edges, without the classic Whisper cue postprocessor.
+        return if (recipe.isChronos) cues else cleanupCues(cues)
     }
 
     private external fun openWhisper(path: String, threads: Int): Long
@@ -166,6 +206,10 @@ object NativeAsr {
     private external fun openAnime(path: String): Long
     private external fun closeAnime(handle: Long)
     private external fun decodeAnime(handle: Long, audio: FloatArray, threads: Int, control: NativeDecodeControl?): ByteArray
+    private external fun openChronosQwen(path: String, threads: Int): Long
+    private external fun decodeChronosQwen(handle: Long, audio: FloatArray): ByteArray
+    private external fun closeChronosQwen(handle: Long)
+    private external fun chronosVadProbabilities(handle: Long, audio: FloatArray): FloatArray
     private external fun openVad(path: String): Long
     private external fun closeVad(handle: Long)
     private external fun detectWithSettings(

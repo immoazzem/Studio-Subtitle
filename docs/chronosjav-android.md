@@ -1,0 +1,16 @@
+# ChronosJAV Android preview: scope and verification
+
+Reference: [WhisperJAV v1.10.4, commit 18d29a5](https://github.com/meizhong986/WhisperJAV/tree/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c). This is **not desktop parity**. The selectable Android preview implements the real **FireRedVAD + VAD-only + regroup-off** configuration on the CPU, using a bounded, overlapping VAD scan. The standalone desktop default instead uses WhisperSeg and Semantic scenes; the Anime Ensemble second pass can use TEN.
+
+| Component | Android preview | Still missing or different |
+|---|---|---|
+| Generator | Anime-Whisper Q5 and Qwen3-ASR 1.7B Q4_K, native through pinned CrispASR | Desktop uses PyTorch checkpoints, a wider model menu, and some Qwen assembly/context controls. |
+| Frame model | Pinned FireRedVAD frame probabilities; asymmetric pads, sensitivity and grouping rules separately for Anime/Qwen; 200 ms leading silence for Anime only | GGUF FireRed front end uses bounded overlapping windows; matching thresholds do not promise identical probabilities or boundaries. WhisperSeg/TEN and selectable desktop scene/DSP are not ported here. |
+| Timing | VAD-only, one cue per group with original source offsets and no forced aligner | No semantic scene detection, full-scene/SRT-source/manual framing, word-level forced alignment, timing model or alternate aligner timing modes. |
+| Output | Separate raw Japanese pass-1 SRT; Anime cleanup for repeated phrases, punctuation and ellipsis; optional whole-cue token filter on both routes | Qwen uses a passthrough generator cleaner on Android (equivalent to turning the Qwen assembly cleaner off). No English translation or video burn-in in this mode. |
+
+A desktop comparison can explicitly select --mode qwen, --qwen-generator anime-whisper, --qwen-segmenter firered-vad, --qwen-scene none, --qwen-framer vad-grouped, --qwen-timestamp-mode vad_only, --qwen-timing-model none, and --qwen-regroup off. For Qwen use --qwen-generator qwen3 and --no-qwen-assembly-cleaner with the same timing choices. Android windowing and its weights still differ, so identical output is not expected.
+
+Sources: [desktop Chronos VAD defaults](https://github.com/meizhong986/WhisperJAV/blob/18d29a5/whisperjav/config/chronosjav_vad.py), [timing choice](https://github.com/meizhong986/WhisperJAV/blob/18d29a5/whisperjav/config/chronosjav_timing.py), [orchestration](https://github.com/meizhong986/WhisperJAV/blob/18d29a5/whisperjav/modules/subtitle_pipeline/orchestrator.py), [Qwen pipeline](https://github.com/meizhong986/WhisperJAV/blob/18d29a5/whisperjav/pipelines/qwen_pipeline.py), [Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-1.7B), [pinned Q4_K conversion](https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/tree/e03b1343bb603f92efe9318381465c080634f4f6).
+
+Verification: Kotlin VAD and cleaner tests use pinned upstream behavior. The exact Qwen quantized model passed a Linux x64 JNI test on a Japanese speech sample. This was not an Android, alignment, or complete pipeline test. On Galaxy S24 Ultra, compare both passes on a permitted clip, check cue boundaries and raw Japanese export, and record wall time, RAM, and thermal behavior. The Qwen weights are about 1.61 GB and can take longer than compact Anime Q5.

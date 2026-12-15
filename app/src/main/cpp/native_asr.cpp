@@ -321,3 +321,88 @@ Java_com_studiosubtitle_NativeAsr_detectWithSettings(
         return nullptr;
     }
 }
+
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_studiosubtitle_NativeAsr_chronosVadProbabilities(
+        JNIEnv* env, jobject, jlong handle, jfloatArray input) {
+    try {
+        auto audio = samples(env, input);
+        if (env->ExceptionCheck()) return nullptr;
+        float* frames = nullptr;
+        int n = 0;
+        const int result = firered_vad_probabilities(from_handle<firered_vad_context>(handle),
+            audio.data(), static_cast<int>(audio.size()), &frames, &n);
+        std::unique_ptr<float, decltype(&std::free)> owner(frames, std::free);
+        if (result < 0 || n < 0 || (n > 0 && !frames)) {
+            fail(env, "FireRedVAD could not produce ChronosJAV frame probabilities.");
+            return nullptr;
+        }
+        auto raw = env->NewFloatArray(static_cast<jsize>(n));
+        if (raw && n > 0) env->SetFloatArrayRegion(raw, 0, static_cast<jsize>(n), frames);
+        return raw;
+    } catch (const std::exception&) {
+        fail(env, "Native error processing ChronosJAV speech probabilities.");
+        return nullptr;
+    }
+}
+
+// ChronosJAV's Qwen generator returns text. Its VAD-only timeline belongs
+// to the caller; do not use timestamps reported by the generic ASR session.
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_studiosubtitle_NativeAsr_openChronosQwen(JNIEnv* env, jobject, jstring path, jint threads) {
+    if (!path) { fail(env, "Missing ChronosJAV Qwen3-ASR model path."); return 0; }
+    UTF name(env, path);
+    if (!name.ptr) return 0;
+    try {
+        const crispasr_open_params_v1 params{2, std::clamp<int>(threads, 1, 8), 0, 0, 0, 0, {}};
+        auto* session = crispasr_session_open_with_params(name.ptr, "qwen3", &params);
+        if (!session) fail(env, "CrispASR could not open the ChronosJAV Qwen3-ASR model.");
+        return to_handle(session);
+    } catch (const std::exception&) {
+        fail(env, "Native error while opening ChronosJAV Qwen3-ASR.");
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_studiosubtitle_NativeAsr_decodeChronosQwen(JNIEnv* env, jobject, jlong handle, jfloatArray input) {
+    if (!handle || !input) { fail(env, "Missing ChronosJAV Qwen3-ASR session or audio."); return nullptr; }
+    const int count = env->GetArrayLength(input);
+    if (count <= 0 || count > 16000 * 30) {
+        fail(env, "A ChronosJAV Qwen3-ASR speech group must be at most 30 seconds.");
+        return nullptr;
+    }
+    try {
+        const auto audio = samples(env, input);
+        if (env->ExceptionCheck()) return nullptr;
+        using Res = std::unique_ptr<crispasr_session_result, decltype(&crispasr_session_result_free)>;
+        const Res result(crispasr_session_transcribe_lang(from_handle<crispasr_session>(handle),
+            audio.data(), count, "ja"), crispasr_session_result_free);
+        if (!result) { fail(env, "Qwen3-ASR could not transcribe the ChronosJAV speech group."); return nullptr; }
+
+        std::string transcript;
+        const int segments = crispasr_session_result_n_segments(result.get());
+        for (int i = 0; i < segments; ++i) {
+            const char* text = crispasr_session_result_segment_text(result.get(), i);
+            if (!text || !*text) continue;
+            if (!transcript.empty()) transcript += '\n';
+            transcript += text;
+        }
+        // Keep standard UTF-8, not JNI modified UTF-8.
+        auto bytes = env->NewByteArray(static_cast<jsize>(transcript.size()));
+        if (bytes && !transcript.empty()) {
+            env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(transcript.size()),
+                                    reinterpret_cast<const jbyte*>(transcript.data()));
+        }
+        return bytes;
+    } catch (const std::exception&) {
+        fail(env, "Native error while decoding ChronosJAV Qwen3-ASR.");
+        return nullptr;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_studiosubtitle_NativeAsr_closeChronosQwen(JNIEnv*, jobject, jlong handle) {
+    if (handle) crispasr_session_close(from_handle<crispasr_session>(handle));
+}

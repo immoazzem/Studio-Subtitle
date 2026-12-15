@@ -40,6 +40,7 @@ data class StudioPick(val uri: Uri, val title: String, val mode: StudioMode, val
 data class StudioSavedPreset(
     val label: String, val first: StudioPreset, val firstSensitivity: NativeSensitivity,
     val second: StudioPreset?, val secondSensitivity: NativeSensitivity, val merge: EnsembleMerge.Strategy,
+    val chronosDropNonverbal: Boolean = true,
 )
 
 data class StudioJobEvent(val elapsedMs: Long, val label: String)
@@ -60,7 +61,8 @@ data class StudioState(
     val info: String? = null, val storageAudioCount: Int = 0, val backgroundWork: Boolean = false,
     val jobStartedMs: Long = 0, val hasRawJapanese: Boolean = false,
     val jobTrace: List<StudioJobEvent> = emptyList(),
-    val queueActive: Boolean = false, val queuePauseRequested: Boolean = false
+    val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
+    val chronosDropNonverbal: Boolean = true,
 )
 
 private fun sha256(input: String): String = MessageDigest.getInstance("SHA-256")
@@ -195,7 +197,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 NativeSensitivity.valueOf(row.getString("firstSensitivity")),
                 row.optString("second").takeIf(String::isNotEmpty)?.let { StudioPreset.valueOf(it) },
                 NativeSensitivity.valueOf(row.getString("secondSensitivity")),
-                EnsembleMerge.Strategy.fromId(row.getString("merge")))
+                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true))
         }
     }.getOrDefault(emptyList())
 
@@ -208,6 +210,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         mergeStrategy = EnsembleMerge.Strategy.entries.find { it.id == engineSettings.getString("mergeStrategy", null) }
             ?: EnsembleMerge.Strategy.PASS1_PRIMARY,
         savedPresets = savedPresets(),
+        chronosDropNonverbal = engineSettings.getBoolean("chronosDropNonverbal", true),
     ))
     val state = _state.asStateFlow()
     private var work: Job? = null
@@ -326,6 +329,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(mergeStrategy = strategy) }
     }
 
+    fun setChronosDropNonverbal(value: Boolean) {
+        if (_state.value.running || _state.value.downloading) return
+        engineSettings.edit().putBoolean("chronosDropNonverbal", value).apply()
+        _state.update { it.copy(chronosDropNonverbal = value) }
+    }
+
     fun saveNamedPreset(input: String): String? {
         val name = input.trim()
         val state = _state.value
@@ -334,12 +343,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (state.savedPresets.any { it.label.equals(name, ignoreCase = true) }) return "That name already exists."
         if (state.savedPresets.size >= 50) return "The 50-preset limit has been reached."
         val next = state.savedPresets + StudioSavedPreset(name, state.preset, state.sensitivity,
-            state.secondPreset, state.secondSensitivity, state.mergeStrategy)
+            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal)
         val encoded = JSONArray()
         next.forEach {
             encoded.put(JSONObject().put("label", it.label).put("first", it.first.name)
                 .put("firstSensitivity", it.firstSensitivity.name).put("second", it.second?.name ?: "")
-                .put("secondSensitivity", it.secondSensitivity.name).put("merge", it.merge.id))
+                .put("secondSensitivity", it.secondSensitivity.name).put("merge", it.merge.id).put("chronosDropNonverbal", it.chronosDropNonverbal))
         }
         engineSettings.edit().putString("namedPresets", encoded.toString()).apply()
         _state.update { it.copy(savedPresets = next) }
@@ -351,10 +360,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (state.running || state.downloading) return
         engineSettings.edit().putString("preset", saved.first.name)
             .putString("sensitivity", saved.firstSensitivity.name).putString("secondPreset", saved.second?.name)
-            .putString("secondSensitivity", saved.secondSensitivity.name).putString("mergeStrategy", saved.merge.id).apply()
+            .putString("secondSensitivity", saved.secondSensitivity.name).putString("mergeStrategy", saved.merge.id).putBoolean("chronosDropNonverbal", saved.chronosDropNonverbal).apply()
         _state.update { it.copy(preset = saved.first, sensitivity = saved.firstSensitivity,
             secondPreset = saved.second, secondSensitivity = saved.secondSensitivity,
-            mergeStrategy = saved.merge, modelsReady = false, error = null, info = null) }
+            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, modelsReady = false, error = null, info = null) }
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
@@ -467,7 +476,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 progress(label + part + pass, lastFraction)
             }
             return NativeAsr.transcribe(out, File(readyDir, preset.model.name), {}, check,
-                recipe = preset.recipe, sensitivity = sensitivity,
+                recipe = preset.recipe, sensitivity = sensitivity, chronosDropNonverbal = selection.chronosDropNonverbal,
                 onRawCues = if (index == 0) ({ rawFirst = it }) else null,
                 onPhase = { phase, fraction ->
                     if (previousPhase != phase) { part = ""; previousPhase = phase }

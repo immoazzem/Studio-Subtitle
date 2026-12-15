@@ -201,7 +201,8 @@ fun StudioApp(vm: StudioViewModel) {
                     Column(Modifier.fillMaxSize()) {
                         Box(Modifier.weight(1f)) {
                             StudioPipelineWorkspace(s, vm::setPreset, vm::setSensitivity, vm::setSecondPreset,
-                                vm::setSecondSensitivity, vm::setMergeStrategy, vm::saveNamedPreset, vm::loadNamedPreset) {
+                                vm::setSecondSensitivity, vm::setMergeStrategy, vm::saveNamedPreset, vm::loadNamedPreset,
+                                vm::setChronosDropNonverbal) {
                                 section = StudioSection.STUDIO
                             }
                         }

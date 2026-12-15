@@ -1,0 +1,66 @@
+--- a/src/firered_vad.cpp
++++ b/src/firered_vad.cpp
+@@ -422,9 +422,10 @@
+ // Detect
+ // ===========================================================================
+
+-extern "C" int firered_vad_detect(struct firered_vad_context* ctx, const float* samples, int n_samples,
+-                                  struct firered_vad_segment** segments, int* n_segments, float threshold,
+-                                  float min_speech_sec, float min_silence_sec) {
++static int firered_vad_detect_impl(struct firered_vad_context* ctx, const float* samples, int n_samples,
++                                   struct firered_vad_segment** segments, int* n_segments, float threshold,
++                                   float min_speech_sec, float min_silence_sec,
++                                   float** frame_probabilities, int* n_probabilities) {
+     if (!ctx || !samples || n_samples <= 0)
+         return -1;
+     auto& m = ctx->model;
+@@ -517,6 +518,16 @@
+                 features[1], features[2], probs[0], probs[1], probs[2], probs[3], probs[4]);
+     }
+
++    // Android ChronosJAV needs the unsmoothed 10 ms probabilities. Its
++    // segmentation settings differ from the original detect() callers.
++    if (frame_probabilities && n_probabilities) {
++        *frame_probabilities = static_cast<float*>(malloc(T * sizeof(float)));
++        if (!*frame_probabilities) return -1;
++        memcpy(*frame_probabilities, probs.data(), T * sizeof(float));
++        *n_probabilities = T;
++        return 0;
++    }
++
+     // Convert frame probabilities to segments
+     float frame_sec = 0.01f; // 10ms per frame
+     std::vector<firered_vad_segment> segs;
+@@ -565,3 +576,19 @@
+     memcpy(*segments, segs.data(), segs.size() * sizeof(firered_vad_segment));
+     return 0;
+ }
++
++extern "C" int firered_vad_detect(struct firered_vad_context* ctx, const float* samples, int n_samples,
++                                  struct firered_vad_segment** segments, int* n_segments, float threshold,
++                                  float min_speech_sec, float min_silence_sec) {
++    return firered_vad_detect_impl(ctx, samples, n_samples, segments, n_segments, threshold,
++                                  min_speech_sec, min_silence_sec, nullptr, nullptr);
++}
++
++extern "C" int firered_vad_probabilities(struct firered_vad_context* ctx, const float* samples, int n_samples,
++                                         float** probabilities, int* n_probabilities) {
++    if (!probabilities || !n_probabilities) return -1;
++    *probabilities = nullptr;
++    *n_probabilities = 0;
++    return firered_vad_detect_impl(ctx, samples, n_samples, nullptr, nullptr, 0.0f,
++                                  0.0f, 0.0f, probabilities, n_probabilities);
++}
+--- a/src/firered_vad.h
++++ b/src/firered_vad.h
+@@ -32,6 +32,10 @@
+                        struct firered_vad_segment** segments, int* n_segments, float threshold, float min_speech_sec,
+                        float min_silence_sec);
+
++// Raw frame probabilities at 10 ms hop. Caller frees with free().
++int firered_vad_probabilities(struct firered_vad_context* ctx, const float* samples, int n_samples,
++                              float** probabilities, int* n_probabilities);
++
+ #ifdef __cplusplus
+ }
+ #endif

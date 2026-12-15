@@ -15,6 +15,13 @@ if [[ "$(git -C "$checkout" rev-parse HEAD)" != "$pin" ]]; then
     exit 1
 fi
 git -C "$checkout" submodule update --init --depth 1 ggml third_party/c2pa-audio
+fire_patch="$repo_root/scripts/patches/crispasr-firered-probabilities.patch"
+if git -C "$checkout" apply --check "$fire_patch"; then
+    git -C "$checkout" apply "$fire_patch"
+elif ! git -C "$checkout" apply --reverse --check "$fire_patch"; then
+    printf '%s\n' "FireRed frame probability patch is incompatible with the pinned source." >&2
+    exit 1
+fi
 # When embedded via add_subdirectory, CMAKE_SOURCE_DIR refers to our app.
 # Scope the source references in the pinned dependency to its own project.
 python3 - "$checkout/src/CMakeLists.txt" <<'PY'
