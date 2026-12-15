@@ -1,0 +1,7 @@
+{
+    global:
+        Java_com_studiosubtitle_StudioTextTranslator_nativeOpen;
+        Java_com_studiosubtitle_StudioTextTranslator_nativeTranslate;
+        Java_com_studiosubtitle_StudioTextTranslator_nativeClose;
+    local: *;
+};

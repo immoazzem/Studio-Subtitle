@@ -37,6 +37,7 @@ internal fun StudioExportWorkspace(
     onShare: (StudioEditorExport) -> Unit,
     onRaw: () -> Unit,
     onWav: () -> Unit,
+    translationActions: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var selected by rememberSaveable(project?.id) { mutableStateOf(StudioSidecar.SRT.name) }
@@ -111,6 +112,9 @@ internal fun StudioExportWorkspace(
                 if (cues.isEmpty()) Text("Transcribe or add cues in Studio to export edited subtitles.",
                     color = StudioMuted, style = MaterialTheme.typography.bodySmall)
             }
+            if (translationActions != null) ExportPanel("TRANSLATION", "Keep Japanese and optional English together in this project.") {
+                translationActions()
+            }
             ExportPanel("02 // SOURCE OUTPUTS", "Keep the first-pass transcript or a reusable local audio copy.") {
                 EditorButton("Save Raw Japanese SRT", EditorIcon.EXPORT, Modifier.fillMaxWidth().heightIn(min = 43.dp),
                     enabled = enabled && hasRaw, onClick = onRaw)
@@ -122,7 +126,7 @@ internal fun StudioExportWorkspace(
                 if (!hasAudio) Text("Extract audio first to enable WAV export.", color = StudioMuted,
                     style = MaterialTheme.typography.bodySmall)
             }
-            ExportPanel("OUTPUT SUPPORT", "This Android build exports subtitle sidecars and recovered WAV. Video burn-in and English translation are not available.") {}
+            ExportPanel("OUTPUT SUPPORT", "This Android build exports subtitle sidecars and recovered WAV. Video burn-in is not available.") {}
         }
     }
 }

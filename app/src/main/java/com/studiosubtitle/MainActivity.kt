@@ -16,6 +16,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -110,6 +112,10 @@ fun StudioApp(vm: StudioViewModel) {
     var clear by rememberSaveable { mutableStateOf(false) }
     var rerun by rememberSaveable { mutableStateOf(false) }
     var projectTools by rememberSaveable { mutableStateOf(false) }
+    var confirmTranslatorDownload by rememberSaveable { mutableStateOf(false) }
+    var translationOptions by rememberSaveable { mutableStateOf(false) }
+    var englishPreview by rememberSaveable { mutableStateOf(false) }
+    var translationContext by rememberSaveable { mutableIntStateOf(2) }
     var jobDetails by rememberSaveable { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.select(uri, StudioMode.valueOf(nextMode))
@@ -122,6 +128,9 @@ fun StudioApp(vm: StudioViewModel) {
     }
     val saveRaw = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
         if (uri != null) vm.exportRawJapanese(uri)
+    }
+    val saveEnglish = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
+        if (uri != null) vm.exportEnglish(uri)
     }
     val saveSrt = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
         if (uri != null) vm.export(uri, false)
@@ -143,6 +152,22 @@ fun StudioApp(vm: StudioViewModel) {
     }
     val shortName = project?.title?.let { it.substringBeforeLast('.', it) }
         ?.ifBlank { "studio-subtitle" } ?: "studio-subtitle"
+    fun startTranslation() {
+        if (!available) return
+        if (s.translationModelReady) {
+            vm.translateEnglish(translationContext)
+            maybeAskForJobNotifications()
+        } else confirmTranslatorDownload = true
+    }
+
+    val translationActions: @Composable () -> Unit = {
+        StudioTranslationActions(s.cues.any { it.text.isNotBlank() && it.endMs > it.startMs },
+            s.englishTrack, s.englishStale, available,
+            onSaveJapanese = { saveSrt.launch(shortName + ".ja.srt") },
+            onTranslate = ::startTranslation,
+            onSaveEnglish = { saveEnglish.launch(shortName + if (s.englishStale) ".previous.en.srt" else ".en.srt") },
+            onPreviewEnglish = { englishPreview = true }, onOptions = { translationOptions = true })
+    }
     fun saveFormattedFile(output: StudioEditorExport) {
         vm.prepareEditorExport(output)
         saveFormatted.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -229,7 +254,7 @@ fun StudioApp(vm: StudioViewModel) {
                         onChoose = vm::open, onGoStudio = { section = StudioSection.STUDIO },
                         onSave = ::saveFormattedFile, onShare = ::shareFormattedFile,
                         onRaw = { saveRaw.launch(shortName + ".raw.ja.srt") },
-                        onWav = { saveAudio.launch(shortName + ".wav") })
+                        onWav = { saveAudio.launch(shortName + ".wav") }, translationActions = translationActions)
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (editorVisible) {
                     key(project.id) {
@@ -244,7 +269,7 @@ fun StudioApp(vm: StudioViewModel) {
                             onSaveRawJapanese = if (s.hasRawJapanese && available) {
                                 { saveRaw.launch(shortName + ".raw.ja.srt") }
                             } else null,
-                            onShareFormat = ::shareFormattedFile)
+                            onShareFormat = ::shareFormattedFile, subtitleActions = translationActions)
                     }
                     if (overlay) ModalBottomSheet(onDismissRequest = { overlay = false }) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
@@ -324,6 +349,10 @@ fun StudioApp(vm: StudioViewModel) {
                     enabled = available) { Text("Save Raw Japanese SRT") }
                 else if (s.savedCues) Text("Transcribe again to capture a raw Japanese version.",
                     style = MaterialTheme.typography.bodySmall)
+                if (s.cues.any { it.text.isNotBlank() }) TextButton(onClick = {
+                    projectTools = false
+                    startTranslation()
+                }, enabled = available) { Text("Translate to English") }
                 TextButton(onClick = { projectTools = false; rerun = true },
                     enabled = available && s.modelsReady) { Text("Transcribe again") }
                 TextButton(onClick = { projectTools = false; themePicker = true }) { Text("App theme") }
@@ -333,6 +362,50 @@ fun StudioApp(vm: StudioViewModel) {
                 }
                 TextButton(onClick = { overlay = !overlay; projectTools = false }) {
                     Text(if (overlay) "Hide performance overlay" else "Show performance overlay")
+                }
+            }
+        }
+        if (confirmTranslatorDownload) AlertDialog(
+            onDismissRequest = { confirmTranslatorDownload = false },
+            title = { Text("Download the offline translator?") },
+            text = { Text("${StudioTranslationModel.label} · ${(StudioTranslationModel.file.bytes + 500000) / 1000000} MB. After this one-time download, translation runs on your phone without uploading subtitles.") },
+            confirmButton = { TextButton(onClick = {
+                confirmTranslatorDownload = false
+                vm.downloadTranslationModel()
+                maybeAskForJobNotifications()
+            }, enabled = available) { Text("Download model") } },
+            dismissButton = { TextButton(onClick = { confirmTranslatorDownload = false }) { Text("Not now") } },
+        )
+        if (translationOptions) ModalBottomSheet(onDismissRequest = { translationOptions = false }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Translation settings", style = MaterialTheme.typography.titleLarge)
+                Text("Previous Japanese lines help with context. They do not get included in the current English cue.",
+                    style = MaterialTheme.typography.bodyMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0, 2, 4).forEach { n ->
+                        FilterChip(selected = translationContext == n, onClick = { translationContext = n },
+                            label = { Text(if (n == 0) "Off" else "$n lines") })
+                    }
+                }
+                TextButton(onClick = { translationOptions = false }) { Text("Done") }
+            }
+        }
+        val savedEnglish = s.englishTrack
+        if (englishPreview && savedEnglish != null) ModalBottomSheet(onDismissRequest = { englishPreview = false }) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 570.dp), contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item {
+                    Text(if (s.englishStale) "Earlier English track" else "English track", style = MaterialTheme.typography.titleLarge)
+                    if (s.englishStale) Text("This track predates the latest Japanese edits.", style = MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = available, onClick = {
+                        englishPreview = false
+                        saveEnglish.launch(shortName + if (s.englishStale) ".previous.en.srt" else ".en.srt")
+                    }) { Text(if (s.englishStale) "Save previous English SRT" else "Save English SRT") }
+                }
+                itemsIndexed(savedEnglish.cues) { _, cue ->
+                    Text(editorTime(cue.startMs), color = StudioBlue, style = MaterialTheme.typography.labelSmall)
+                    Text(cue.text, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -351,7 +424,7 @@ fun StudioApp(vm: StudioViewModel) {
                         onCancel = if (s.backgroundWork) vm::cancel else null,
                         modifier = Modifier.heightIn(max = 550.dp),
                         notificationAvailable = notificationAllowed && tracking,
-                        startedMs = s.jobStartedMs, download = s.downloading,
+                        startedMs = s.jobStartedMs, download = s.downloading, translateOnly = s.translating,
                         extractOnly = project?.mode == StudioMode.EXTRACT && !s.downloading) {
                         Row {
                             TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }

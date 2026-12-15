@@ -101,6 +101,7 @@ fun StudioEditor(
     onProjectTools: (() -> Unit)? = null,
     onShareFormat: ((StudioEditorExport) -> Unit)? = null,
     onSaveRawJapanese: (() -> Unit)? = null,
+    subtitleActions: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val identity = remember(source, projectKey) {
@@ -273,6 +274,7 @@ fun StudioEditor(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (subtitleActions != null) item { subtitleActions() }
                         if (cues.isEmpty()) item {
                             Column {
                                 Text(if (onSaveRawJapanese != null) "No lines remained after cleanup. Raw Japanese is available."

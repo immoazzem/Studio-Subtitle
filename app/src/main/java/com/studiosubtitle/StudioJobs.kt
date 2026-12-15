@@ -70,6 +70,9 @@ data class StudioState(
     val jobStartedMs: Long = 0, val hasRawJapanese: Boolean = false,
     val jobTrace: List<StudioJobEvent> = emptyList(),
     val liveTranscript: StudioLiveTranscript? = null,
+    val englishTrack: StudioEnglishTrack? = null, val englishStale: Boolean = false,
+    val translationModelReady: Boolean = false,
+    val translating: Boolean = false,
     val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
@@ -89,6 +92,7 @@ class StudioStore(private val ctx: Context) {
 
     private fun entry(id: String) = File(projects, id + ".json")
     private fun cueFile(id: String) = File(projects, id + ".cues")
+    private fun englishFile(id: String) = File(projects, id + ".en.cues")
     fun audioFile(p: StudioProject) = File(audio, sha256(p.fingerprint + ":" + p.track) + ".wav")
     fun cachedCount() = audio.listFiles()?.count { it.extension == "wav" } ?: 0
     fun clearAudio() { audio.listFiles()?.forEach { check(it.delete() || !it.exists()) { "Could not remove cached audio." } } }
@@ -122,6 +126,25 @@ class StudioStore(private val ctx: Context) {
         val a = JSONArray()
         cues.forEach { a.put(JSONObject().put("start", it.startMs).put("end", it.endMs).put("text", it.text)) }
         atomicWrite(cueFile(id), a.toString())
+    }
+
+    fun loadEnglish(id: String): StudioEnglishTrack? = try {
+        val data = JSONObject(AtomicFile(englishFile(id)).readFully().toString(Charsets.UTF_8))
+        check(data.getInt("version") == 1)
+        val a = data.getJSONArray("cues")
+        StudioEnglishTrack(data.getString("japaneseRevision"), data.getString("model"),
+            data.getInt("contextLines"), List(a.length()) { i ->
+                val cue = a.getJSONObject(i)
+                Cue(cue.getLong("start"), cue.getLong("end"), cue.getString("text"))
+            })
+    } catch (_: java.io.FileNotFoundException) { null }
+
+    fun saveEnglish(id: String, track: StudioEnglishTrack) {
+        val a = JSONArray()
+        track.cues.forEach { a.put(JSONObject().put("start", it.startMs).put("end", it.endMs).put("text", it.text)) }
+        atomicWrite(englishFile(id), JSONObject().put("version", 1)
+            .put("japaneseRevision", track.sourceFingerprint).put("model", track.model)
+            .put("contextLines", track.contextLines).put("cues", a).toString())
     }
 
     private fun rawSrtFile(id: String) = File(projects, id + ".raw-ja.srt")
@@ -232,21 +255,23 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) { refresh() }
-        if (transfers.hasPending(StudioPreset.allFiles)) watchModels(restore = true)
+        if (transfers.hasPending(downloadCatalog())) watchModels(restore = true)
     }
 
     private fun refresh() {
         val projects = store.projects()
         val count = store.cachedCount()
         _state.update { s ->
-            s.copy(projects = projects, modelsReady = missingModelFiles(s).isEmpty(), storageAudioCount = count)
+            s.copy(projects = projects, modelsReady = missingModelFiles(s).isEmpty(), storageAudioCount = count,
+                translationModelReady = translationModelReady())
         }
     }
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun runWork(initial: String, background: Boolean = false, action: suspend (check: () -> Unit) -> Unit) {
+    private fun runWork(initial: String, background: Boolean = false, translating: Boolean = false,
+        action: suspend (check: () -> Unit) -> Unit) {
         if (_state.value.running || _state.value.downloading || work?.isActive == true || watcher?.isActive == true) return
         _state.update { current ->
-            current.copy(running = true, backgroundWork = background,
+            current.copy(running = true, backgroundWork = background, translating = translating,
                 jobStartedMs = if (background) SystemClock.elapsedRealtime() else current.jobStartedMs,
                 jobTrace = if (background) listOf(StudioJobEvent(0, initial)) else current.jobTrace,
                 stage = initial, progress = null, error = null, info = null, liveTranscript = null)
@@ -261,7 +286,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             }
             catch (_: CancellationException) {
                 outcome = "Cancelled"
-                _state.update { it.copy(info = it.info ?: "Cancelled. Completed audio is kept.") }
+                _state.update { it.copy(info = it.info ?: if (translating) "Translation cancelled. Both saved tracks were kept."
+                    else "Cancelled. Completed audio is kept.") }
             }
             catch (e: Exception) {
                 outcome = "Failed: " + e.javaClass.simpleName
@@ -275,7 +301,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 if (background) diagnostics.finish(outcome)
                 _state.update { current ->
                     val finish = current.error?.let { "Stopped: " + it } ?: current.info ?: "Processing finished"
-                    current.copy(running = false, backgroundWork = false, stage = "", progress = null, liveTranscript = null,
+                    current.copy(running = false, backgroundWork = false, translating = false, stage = "", progress = null, liveTranscript = null,
                         jobTrace = if (background) current.recordJob(SystemClock.elapsedRealtime(), finish) else current.jobTrace)
                 }
                 refresh()
@@ -305,12 +331,17 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun showProject(p: StudioProject) {
         val cues = store.loadCues(p.id)
+        val english = runCatching { store.loadEnglish(p.id) }
+        val track = english.getOrNull()
         _state.update { it.copy(active = p, pick = null, cues = cues, savedCues = store.hasCues(p.id),
-            hasAudio = validAudio(p), hasRawJapanese = store.rawJapaneseSrt(p.id) != null, error = null, info = null) }
+            hasAudio = validAudio(p), hasRawJapanese = store.rawJapaneseSrt(p.id) != null,
+            englishTrack = track, englishStale = track?.matches(cues) == false,
+            error = if (english.isFailure) "The saved English track could not be opened." else null, info = null) }
     }
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
     fun open(p: StudioProject) = runWork("Opening project") { showProject(p) }
-    fun home() { if (!_state.value.running) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false, hasRawJapanese = false) } }
+    fun home() { if (!_state.value.running) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false, hasRawJapanese = false,
+        englishTrack = null, englishStale = false) } }
     fun setPreset(preset: StudioPreset) {
         if (_state.value.running || _state.value.downloading) return
         engineSettings.edit().putString("preset", preset.name).apply()
@@ -414,14 +445,28 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             watcher?.cancel()
             _state.update { it.copy(info = "Android paused app tracking. Model transfers remain with Downloads.") }
         } else {
-            _state.update { it.copy(info = "Android reached its background processing limit. Completed audio is kept.") }
+            _state.update { it.copy(info = if (it.translating) "Android paused translation. Both saved subtitle tracks were kept."
+                else "Android reached its background processing limit. Completed audio is kept.") }
             cancel()
         }
     }
 
-    private fun watchModels(restore: Boolean) {
+    private fun downloadCatalog() = StudioPreset.allFiles + StudioTranslationModel.file
+    private fun translationModelDir() = store.modelLocations(listOf(StudioTranslationModel.file))
+    private fun translationModelReady() = StudioModels.isReady(translationModelDir(), StudioTranslationModel.file)
+
+    fun downloadTranslationModel() {
+        if (translationModelReady()) {
+            _state.update { it.copy(translationModelReady = true) }
+            return
+        }
+        watchModels(restore = false, translationOnly = true)
+        if (_state.value.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
+    }
+
+    private fun watchModels(restore: Boolean, translationOnly: Boolean = false) {
         if (_state.value.running || watcher?.isActive == true || _state.value.downloading) return
-        val files = missingModelFiles(_state.value)
+        val files = if (translationOnly) listOf(StudioTranslationModel.file) else missingModelFiles(_state.value)
         if (!restore && files.isEmpty()) return
         _state.update { it.copy(downloading = true, jobStartedMs = SystemClock.elapsedRealtime(),
             jobTrace = listOf(StudioJobEvent(0, "Checking model downloads")),
@@ -430,8 +475,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             diagnostics.begin("Model downloads", _state.value)
             var outcome = "Download tracking finished"
             try {
-                transfers.fetch(if (restore) StudioPreset.allFiles else files, continueOnly = restore, report = ::progress)
-                if (missingModelFiles(_state.value).isEmpty()) {
+                val pendingTranslation = transfers.hasPending(listOf(StudioTranslationModel.file))
+                transfers.fetch(if (restore) downloadCatalog() else files, continueOnly = restore, report = ::progress)
+                if ((translationOnly || pendingTranslation) && translationModelReady()) {
+                    _state.update { it.copy(info = "Translation model ready. Tap Translate to English.", translationModelReady = true) }
+                } else if (!translationOnly && missingModelFiles(_state.value).isEmpty()) {
                     _state.update { it.copy(info = "Models verified. Ready for offline transcription.") }
                 }
             } catch (c: CancellationException) { outcome = "Download tracking stopped"; throw c }
@@ -547,7 +595,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         progress("Saving subtitles", null)
         store.saveCues(p.id, cues)
         store.saveRawJapanese(p.id, rawFirst)
-        _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty()) else it }
+        _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),
+            englishStale = it.englishTrack?.matches(cues) == false) else it }
         return if (cues.isEmpty()) {
             if (rawFirst.isEmpty()) "No Japanese subtitles were recognized. Check the selected audio track and sensitivity."
             else "No lines remained after cleanup. Raw Japanese SRT is available."
@@ -646,7 +695,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val id = _state.value.active?.id ?: return
         val rev = (revisions[id] ?: 0L) + 1L
         revisions[id] = rev
-        _state.update { it.copy(cues = cues) }
+        _state.update { it.copy(cues = cues, englishStale = it.englishTrack?.matches(cues) == false) }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 synchronized(store) {
@@ -657,6 +706,50 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    fun translateEnglish(contextLines: Int) {
+        val selected = _state.value
+        val project = selected.active ?: return
+        val source = studioTranslatableCues(selected.cues)
+        if (source.isEmpty()) return
+        require(contextLines in setOf(0, 2, 4))
+        val originalRevision = studioCueFingerprint(source)
+        runWork("Loading the English translation model", background = true, translating = true) { check ->
+            check(translationModelReady()) { "Download the offline English translation model first." }
+            val model = StudioTranslationModel.file
+            diagnostics.note("Offline text translation · " + StudioTranslationModel.label + " · " + source.size + " cues")
+            val output = StudioTextTranslator.translate(File(translationModelDir(), model.name), source, contextLines, check) { done, total ->
+                progress("Translating to English · Line $done/$total", if (total > 0) done.toFloat() / total else null)
+            }
+            check()
+            check(output.size == source.size && output.indices.all { index ->
+                output[index].startMs == source[index].startMs && output[index].endMs == source[index].endMs
+            }) { "English cue timing did not match the Japanese track. No files were changed." }
+            val track = StudioEnglishTrack(originalRevision, model.name, contextLines, output)
+            progress("Saving English track", null)
+            synchronized(store) {
+                val current = _state.value
+                check(current.active?.id == project.id && track.matches(current.cues)) {
+                    "The Japanese track changed. Translate it again to update English."
+                }
+                check()
+                store.saveEnglish(project.id, track)
+                _state.update { it.copy(englishTrack = track, englishStale = false,
+                    info = "English track saved in the project.") }
+            }
+        }
+    }
+
+    fun exportEnglish(uri: Uri) {
+        val track = _state.value.englishTrack ?: return
+        runWork("Saving English SRT") { check ->
+            check()
+            ctx.contentResolver.openOutputStream(uri, "wt")?.use {
+                it.write(Subtitle.srt(track.cues).toByteArray(Charsets.UTF_8))
+            } ?: error("Could not open the export destination.")
+            _state.update { it.copy(info = "English SRT saved.") }
+        }
+    }
+
     fun export(uri: Uri, audio: Boolean) {
         val s = _state.value
         val p = s.active ?: return
