@@ -1,5 +1,6 @@
 package com.studiosubtitle
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -43,6 +44,7 @@ data class StudioSavedPreset(
     val second: StudioPreset?, val secondSensitivity: NativeSensitivity, val merge: EnsembleMerge.Strategy,
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
+    val semanticScenes: Boolean = false,
 )
 
 data class StudioJobEvent(val elapsedMs: Long, val label: String)
@@ -77,6 +79,7 @@ data class StudioState(
     val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
+    val semanticScenes: Boolean = false,
     val savedExtractedWav: String? = null,
 )
 
@@ -244,7 +247,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 NativeSensitivity.valueOf(row.getString("firstSensitivity")),
                 row.optString("second").takeIf(String::isNotEmpty)?.let { StudioPreset.valueOf(it) },
                 NativeSensitivity.valueOf(row.getString("secondSensitivity")),
-                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true), row.optBoolean("chronosAlign", false))
+                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true), row.optBoolean("chronosAlign", false), row.optBoolean("semanticScenes", false))
         }
     }.getOrDefault(emptyList())
 
@@ -259,6 +262,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         savedPresets = savedPresets(),
         chronosDropNonverbal = engineSettings.getBoolean("chronosDropNonverbal", true),
         chronosAlign = engineSettings.getBoolean("chronosAlign", false),
+        semanticScenes = engineSettings.getBoolean("semanticScenes", false),
     ))
     val state = _state.asStateFlow()
     private var work: Job? = null
@@ -403,6 +407,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
+    fun setSemanticScenes(value: Boolean) {
+        val state = _state.value
+        if (state.running || state.downloading) return
+        engineSettings.edit().putBoolean("semanticScenes", value).apply()
+        _state.update { it.copy(semanticScenes = value, error = null, info = null) }
+    }
+
     fun saveNamedPreset(input: String): String? {
         val name = input.trim()
         val state = _state.value
@@ -411,13 +422,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (state.savedPresets.any { it.label.equals(name, ignoreCase = true) }) return "That name already exists."
         if (state.savedPresets.size >= 50) return "The 50-preset limit has been reached."
         val next = state.savedPresets + StudioSavedPreset(name, state.preset, state.sensitivity,
-            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal, state.chronosAlign)
+            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal, state.chronosAlign, state.semanticScenes)
         val encoded = JSONArray()
         next.forEach {
             encoded.put(JSONObject().put("label", it.label).put("first", it.first.name)
                 .put("firstSensitivity", it.firstSensitivity.name).put("second", it.second?.name ?: "")
                 .put("secondSensitivity", it.secondSensitivity.name).put("merge", it.merge.id).put("chronosDropNonverbal", it.chronosDropNonverbal)
-                .put("chronosAlign", it.chronosAlign))
+                .put("chronosAlign", it.chronosAlign).put("semanticScenes", it.semanticScenes))
         }
         engineSettings.edit().putString("namedPresets", encoded.toString()).apply()
         _state.update { it.copy(savedPresets = next) }
@@ -430,10 +441,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         engineSettings.edit().putString("preset", saved.first.name)
             .putString("sensitivity", saved.firstSensitivity.name).putString("secondPreset", saved.second?.name)
             .putString("secondSensitivity", saved.secondSensitivity.name).putString("mergeStrategy", saved.merge.id).putBoolean("chronosDropNonverbal", saved.chronosDropNonverbal)
-            .putBoolean("chronosAlign", saved.chronosAlign).apply()
+            .putBoolean("chronosAlign", saved.chronosAlign).putBoolean("semanticScenes", saved.semanticScenes).apply()
         _state.update { it.copy(preset = saved.first, sensitivity = saved.firstSensitivity,
             secondPreset = saved.second, secondSensitivity = saved.secondSensitivity,
-            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, chronosAlign = saved.chronosAlign, modelsReady = false, error = null, info = null) }
+            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, chronosAlign = saved.chronosAlign, semanticScenes = saved.semanticScenes, modelsReady = false, error = null, info = null) }
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
@@ -652,6 +663,44 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         check(missingModelFiles(selection).isEmpty()) { "Download the speech models first." }
         val passes = listOf(selection.preset to selection.sensitivity) +
             listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
+        val semanticRanges = if (selection.semanticScenes && passes.any { it.first.usesWhisperSeg }) {
+            progress("Finding Semantic scenes", null)
+            val points = StudioSemanticScenes.pointsFor(samples)
+            check(points <= WardTileCache.MAX_POINTS) {
+                "This audio exceeds the exact Semantic limit. Split it or choose fixed windows."
+            }
+            val cache = if (points > StudioSemanticWard.MAX_POINTS) {
+                val androidMemory = ActivityManager.MemoryInfo()
+                val manager = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                manager.getMemoryInfo(androidMemory)
+                val runtime = Runtime.getRuntime()
+                val heapHeadroom = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+                check(!androidMemory.lowMemory && heapHeadroom >= 160L * 1024 * 1024) {
+                    "Not enough memory for this long Semantic analysis. Try fixed windows."
+                }
+                File(ctx.cacheDir, "studio-semantic-ward").also { directory ->
+                    check(directory.isDirectory || directory.mkdirs()) { "Could not prepare Semantic storage." }
+                    // Only old private scratch files from stopped runs; never touch shared storage.
+                    val oldest = System.currentTimeMillis() - 6L * 3600 * 1000
+                    directory.listFiles()?.filter { it.isFile && it.name.startsWith("studio-ward-") &&
+                        it.name.endsWith(".scratch") && it.lastModified() < oldest }?.forEach { it.delete() }
+                }
+            } else null
+            val deadline = SystemClock.elapsedRealtime() + 5L * 60 * 1000
+            val gated = {
+                check()
+                check(SystemClock.elapsedRealtime() <= deadline) {
+                    "Semantic scene analysis took too long. Choose fixed windows or split the source."
+                }
+            }
+            val scenes = StudioSemanticScenes.detect(samples,
+                { start, count -> StudioMedia.readWavWindow(out, start, count) },
+                minimum = 12.0, maximum = 48.0, checkCancelled = gated, cacheDir = cache)
+            StudioSemanticWavRanges.padded(scenes, samples).also { ranges ->
+                check(ranges.isNotEmpty()) { "Semantic returned no usable scenes. Choose fixed windows to retry." }
+                diagnostics.note("Semantic scenes: " + ranges.size)
+            }
+        } else null
         var rawFirst = emptyList<Cue>()
         var fallbackTotal = 0
         fun runPass(index: Int): List<Cue> {
@@ -676,6 +725,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 whisperSegModel = StudioModels.whisperSeg.takeIf { preset.usesWhisperSeg }?.let {
                     File(store.modelLocations(listOf(it)), it.name)
                 },
+                whisperSegRanges = semanticRanges?.takeIf { preset.usesWhisperSeg },
                 onRawCues = if (index == 0) ({ rawFirst = it }) else null,
                 onRecognized = if (index == 0) ({ newCues ->
                     _state.update { current -> current.copy(liveTranscript = current.liveTranscript?.append(newCues)) }

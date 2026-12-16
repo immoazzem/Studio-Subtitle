@@ -28,6 +28,7 @@ internal fun StudioPipelineWorkspace(
     onLoadNamed: (StudioSavedPreset) -> Unit,
     onChronosDropNonverbal: (Boolean) -> Unit,
     onChronosAlignment: (Boolean) -> Unit,
+    onSemanticScenes: (Boolean) -> Unit,
     onModelBackups: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -154,6 +155,18 @@ internal fun StudioPipelineWorkspace(
                                 style = MaterialTheme.typography.bodySmall)
                         }
                         Switch(checked = state.chronosDropNonverbal, enabled = canConfigure, onCheckedChange = onChronosDropNonverbal)
+                    }
+                    if (selectedPreset?.usesWhisperSeg == true) {
+                        PresetStage("SCENE DETECTION / WHISPERSEG PASSES")
+                        PresetOption(!state.semanticScenes, { onSemanticScenes(false) }, enabled = canConfigure) {
+                            Text("Fixed analysis windows", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Current default. No scene clustering.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        PresetOption(state.semanticScenes, { onSemanticScenes(true) }, enabled = canConfigure) {
+                            Text("Semantic scenes · Preview", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("WhisperJAV scene clustering with padded audio and source timing. Applies to WhisperSeg passes only. Very long recordings may need fixed windows.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                     PresetStage("SUBTITLE TIMING / BOTH CHRONOSJAV PASSES")
                     PresetOption(!state.chronosAlign, { onChronosAlignment(false) }, enabled = canConfigure) {

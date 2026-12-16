@@ -239,7 +239,7 @@ fun StudioApp(vm: StudioViewModel) {
                         Box(Modifier.weight(1f)) {
                             StudioPipelineWorkspace(s, vm::setPreset, vm::setSensitivity, vm::setSecondPreset,
                                 vm::setSecondSensitivity, vm::setMergeStrategy, vm::saveNamedPreset, vm::loadNamedPreset,
-                                vm::setChronosDropNonverbal, vm::setChronosAlignment, onModelBackups = { modelBackups = true }) {
+                                vm::setChronosDropNonverbal, vm::setChronosAlignment, onSemanticScenes = vm::setSemanticScenes, onModelBackups = { modelBackups = true }) {
                                 section = StudioSection.STUDIO
                             }
                         }

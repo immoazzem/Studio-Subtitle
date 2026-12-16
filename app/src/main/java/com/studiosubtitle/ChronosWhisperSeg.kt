@@ -53,26 +53,55 @@ internal object ChronosWhisperSeg {
     }
 
     fun detect(wav: File, model: File, count: Long, recipe: NativeRecipe, sensitivity: NativeSensitivity,
-        checkCancelled: () -> Unit, onWindow: (Int, Int, Float?) -> Unit): List<Group> {
+        checkCancelled: () -> Unit, onWindow: (Int, Int, Float?) -> Unit): List<Group> =
+        detectRanges(wav, model, count, listOf(SampleSpan(0L, count)), recipe, sensitivity, checkCancelled, onWindow)
+
+    /**
+     * Match desktop per-scene feature and VAD resets without reopening ONNX for every scene.
+     * Padded ranges intentionally overlap; raw groups keep absolute times for later stitching.
+     */
+    fun detectRanges(wav: File, model: File, sourceSamples: Long, ranges: List<SampleSpan>,
+        recipe: NativeRecipe, sensitivity: NativeSensitivity, checkCancelled: () -> Unit,
+        onWindow: (Int, Int, Float?) -> Unit): List<Group> {
+        if (ranges.isEmpty()) return emptyList()
         val window = WhisperSegFeatures.samples
-        val spanCount = (count + window - 1) / window
-        require(spanCount in 1..(Int.MAX_VALUE / WhisperSegRuntime.outputFrames).toLong())
-        val total = spanCount.toInt()
-        val probabilities = FloatArray(total * WhisperSegRuntime.outputFrames)
+        fun windows(range: SampleSpan): Long = 1 + (range.end - range.start - 1) / window
+        require(ranges.all { it.start >= 0 && it.end > it.start && it.end <= sourceSamples })
+        require(ranges.zipWithNext().all { (a, b) -> b.start >= a.start })
+        val total = ranges.sumOf(::windows)
+        require(total in 1..Int.MAX_VALUE.toLong())
+        val allAudio = ranges.sumOf { it.end - it.start }
+        var doneSamples = 0L
+        var step = 0
+        val selection = preset(recipe, sensitivity)
+        val groups = mutableListOf<Group>()
         WhisperSegRuntime.open(model, Runtime.getRuntime().availableProcessors().coerceIn(2, 4)).use { backend ->
-            for (step in 0 until total) {
+            for (range in ranges) {
                 checkCancelled()
-                onWindow(step + 1, total, null)
-                val from = step.toLong() * window
-                val size = minOf(window.toLong(), count - from).toInt()
-                val audio = StudioMedia.readWavWindow(wav, from, size)
-                check(audio.size == size)
-                val p = backend.probabilities(audio, checkCancelled)
-                p.copyInto(probabilities, step * WhisperSegRuntime.outputFrames)
-                onWindow(step + 1, total, (from + size).toFloat() / count)
+                val count = range.end - range.start
+                val spanCount = windows(range)
+                require(spanCount <= Int.MAX_VALUE.toLong() / WhisperSegRuntime.outputFrames)
+                val probabilities = FloatArray(spanCount.toInt() * WhisperSegRuntime.outputFrames)
+                for (localStep in 0 until spanCount.toInt()) {
+                    checkCancelled()
+                    step += 1
+                    onWindow(step, total.toInt(), null)
+                    val localFrom = localStep.toLong() * window
+                    val size = minOf(window.toLong(), count - localFrom).toInt()
+                    val audio = StudioMedia.readWavWindow(wav, range.start + localFrom, size)
+                    check(audio.size == size)
+                    val p = backend.probabilities(audio, checkCancelled)
+                    p.copyInto(probabilities, localStep * WhisperSegRuntime.outputFrames)
+                    doneSamples += size
+                    onWindow(step, total.toInt(), doneSamples.toFloat() / allAudio)
+                }
+                val sceneGroups = group(WhisperSegDecoder.segments(probabilities, count, selection.decoder), selection)
+                sceneGroups.mapTo(groups) { g ->
+                    Group(SampleSpan(range.start + g.audio.start, range.start + g.audio.end),
+                        range.start + g.displayStart)
+                }
             }
         }
-        val selection = preset(recipe, sensitivity)
-        return group(WhisperSegDecoder.segments(probabilities, count, selection.decoder), selection)
+        return groups
     }
 }
