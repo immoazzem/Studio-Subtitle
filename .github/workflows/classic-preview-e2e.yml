@@ -1,0 +1,118 @@
+name: Disposable Classic CT2 Tiny app E2E on Android 15
+on:
+  push:
+    branches: [test/studio-classic-ct2-preview-e2e]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    if: ${{ github.event.repository.private && github.ref == 'refs/heads/test/studio-classic-ct2-preview-e2e' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+      - name: Install tools and build UI-test APK
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p classic-preview-qa-results
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(command -v sdkmanager || true)"
+          if [[ -z "$manager" ]]; then manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          export ANDROID_HOME="$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          "$manager" --sdk_root="$sdk" "ndk;27.2.12479018" "cmake;3.22.1" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          test "$(git rev-parse HEAD^)" = 2920273160c51996236b188f35a9194d6b889791
+          bash scripts/classic-preview-android-qa/build-debug.sh
+          bash ./gradlew --stop
+          rm -rf build/classic-qa-native build/classic-qa-jni third_party/ctranslate2
+          rm -rf "$sdk/ndk/27.2.12479018"
+          df -h "$RUNNER_TEMP"
+      - name: Start Android 15 emulator
+        timeout-minutes: 9
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y libpulse0
+          ldd "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64" | grep 'not found' || true
+          ls -l /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          emulator="$ANDROID_HOME/emulator/emulator"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$emulator" -version
+          "$emulator" -accel-check
+          avdmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/avdmanager' -print -quit)"
+          # Set the same AVD home for avdmanager and emulator.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/studio-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          available=$(df -Pk "$ANDROID_AVD_HOME" | awk 'NR==2 {print $4}')
+          (( available >= 8178893 )) || { echo "::error::Only ${available} KiB free on emulator mount; API35 needs at least 7.8 GiB reserved."; exit 1; }
+          printf 'no\n' | "$avdmanager" create avd --force -n studio_api35 \
+            -k 'system-images;android-35;google_apis;x86_64'
+          "$emulator" -list-avds | tee classic-preview-qa-results/avds.log
+          grep -Fxq studio_api35 classic-preview-qa-results/avds.log
+          "$adb" start-server
+          nohup "$emulator" -avd studio_api35 -port 5554 -accel on \
+            -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader \
+            -feature -Vulkan -cores 4 -memory 3072 \
+            > classic-preview-qa-results/emulator.log 2>&1 </dev/null &
+          pid=$!
+          serial=emulator-5554
+          deadline=$((SECONDS + 360))
+          booted=false
+          until (( SECONDS >= deadline )); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::Android Emulator exited during boot."
+              tail -n 120 classic-preview-qa-results/emulator.log || true
+              exit 1
+            fi
+            boot="$(timeout 5 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            pm="$(timeout 5 "$adb" -s "$serial" shell cmd package path android 2>/dev/null || true)"
+            if [[ "$boot" == 1 && "$pm" == package:* ]]; then booted=true; break; fi
+            sleep 2
+          done
+          if [[ "$booted" != true ]]; then
+            echo "::error::Android Emulator boot timed out."
+            timeout 5 "$adb" devices -l || true
+            tail -n 120 classic-preview-qa-results/emulator.log || true
+            exit 1
+          fi
+          echo "ANDROID_SERIAL=$serial" >> "$GITHUB_ENV"
+          function device() { timeout 15 "$adb" -s "$serial" shell "$@"; }
+          device input keyevent KEYCODE_WAKEUP
+          device wm dismiss-keyguard
+          device wm size 900x1950
+          device wm density 360
+          for k in window_animation_scale transition_animation_scale animator_duration_scale; do device settings put global "$k" 0; done
+      - name: Verify production Classic CT2 complete and incomplete results via the actual Studio Activity
+        timeout-minutes: 15
+        run: bash scripts/classic-preview-android-qa/verify-emulator.sh
+      - name: Collect test log on failure
+        if: failure()
+        timeout-minutes: 1
+        run: |
+          mkdir -p classic-preview-qa-results
+          timeout 10 adb devices -l > classic-preview-qa-results/adb-devices.log 2>&1 || true
+          timeout 20 adb -s emulator-5554 logcat -d -t 1200 > classic-preview-qa-results/android.log 2>&1 || true
+          tail -n 120 classic-preview-qa-results/emulator.log 2>/dev/null || true
+      - name: Upload emulator screenshots and results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Studio-Subtitle-private-classic-preview-E2E
+          path: classic-preview-qa-results/
+          retention-days: 2
+          if-no-files-found: error

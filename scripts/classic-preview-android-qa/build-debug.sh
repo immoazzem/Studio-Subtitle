@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sdk="${ANDROID_HOME:?}"
+ndk=27.2.12479018
+qa_jni="$PWD/build/classic-qa-jni"
+bash scripts/prepare-classic-ct2.sh
+# Reuse the exact production C++ target and CT2 dependencies; override ABI only in the disposable checkout.
+sed 's/arm64-v8a/x86_64/g' scripts/build-android-classic-ct2.sh > scripts/.qa-build-classic-x86.sh
+bash scripts/.qa-build-classic-x86.sh "$sdk" "$ndk" "$PWD/build/classic-qa-native" "$qa_jni"
+rm scripts/.qa-build-classic-x86.sh
+x86=app/src/main/jniLibs/x86_64
+mkdir -p "$x86"
+cp "$qa_jni/x86_64/libstudiosubtitle_classic_ct2.so" "$x86/"
+cp "$sdk/ndk/$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" "$x86/"
+grep -Fq 'abiFilters += "arm64-v8a"' app/build.gradle.kts
+sed -i 's/abiFilters += "arm64-v8a"/abiFilters += "x86_64"/' app/build.gradle.kts
+bash ./gradlew -PskipNative :app:assembleDebug
+apk=app/build/outputs/apk/debug/app-debug.apk
+unzip -Z1 "$apk" | grep -Fx 'lib/x86_64/libstudiosubtitle_classic_ct2.so'
+unzip -Z1 "$apk" | grep -Fx 'lib/x86_64/libc++_shared.so'
+if unzip -Z1 "$apk" | grep -q '^lib/arm64-v8a/'; then echo 'ARM ABI in x86 QA APK' >&2; exit 1; fi
+cmp "$x86/libstudiosubtitle_classic_ct2.so" <(unzip -p "$apk" lib/x86_64/libstudiosubtitle_classic_ct2.so)
+"$sdk/ndk/$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -hW "$x86/libstudiosubtitle_classic_ct2.so" | grep 'X86-64'
+"$sdk/build-tools/35.0.0/zipalign" -c -P 16 -v 4 "$apk" >/dev/null
