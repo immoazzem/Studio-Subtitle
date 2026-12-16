@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Validate the real native Debug compile database used by the APK workflow."""
+"""Validate the real native compile database used by the APK workflow."""
 import json
 import pathlib
 import re
 import shlex
+import sys
+
+variant = sys.argv[1] if len(sys.argv) > 1 else "Debug"
+if variant not in {"Debug", "Release"}:
+    raise SystemExit("Expected Debug or Release")
+build_types = {"Debug"} if variant == "Debug" else {"Release", "RelWithDebInfo"}
 
 matrices = list(pathlib.Path("app/.cxx").rglob("compile_commands.json"))
 if not matrices:
@@ -17,7 +23,7 @@ targets = {
 seen = {}
 
 for db in matrices:
-    if "Debug" not in db.parts or "arm64-v8a" not in db.parts:
+    if not build_types.intersection(db.parts) or "arm64-v8a" not in db.parts:
         continue
     for command in json.loads(db.read_text()):
         file = pathlib.Path(command["file"]).name
@@ -30,6 +36,6 @@ for db in matrices:
         seen[file] = flags[-1]
 for file in targets:
     if file not in seen:
-        raise SystemExit(f"Missing Android Debug compile command for {file}")
+        raise SystemExit(f"Missing Android {variant} compile command for {file}")
 for file, flag in seen.items():
-    print(f"Verified ARM64 Debug {targets[file]}: {file} uses {flag}")
+    print(f"Verified ARM64 {variant} {targets[file]}: {file} uses {flag}")

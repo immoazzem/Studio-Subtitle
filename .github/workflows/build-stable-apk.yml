@@ -1,0 +1,73 @@
+name: Build stable signed APK
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-stable-apk
+  cancel-in-progress: false
+
+jobs:
+  stable-apk:
+    if: github.ref == 'refs/heads/main'
+    environment: stable-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          cache-disabled: true
+      - name: Prepare Android toolchain and pinned sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(command -v sdkmanager || true)"
+          if [[ -z "$manager" ]]; then manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          test -x "$manager"
+          export ANDROID_HOME="$sdk"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          bash scripts/prepare-crispasr.sh
+          bash scripts/prepare-llama.sh
+      - name: Build and verify unsigned release
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./gradlew --no-daemon --no-build-cache --no-configuration-cache \
+            :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+          python3 scripts/verify-android-native-optimization.py Release
+          python3 scripts/verify-android-translator.py app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Sign with owner key (no Gradle or dependency build steps)
+        shell: bash
+        env:
+          STUDIO_RELEASE_KEYSTORE_B64: ${{ secrets.STUDIO_RELEASE_KEYSTORE_B64 }}
+          STUDIO_RELEASE_STORE_PASSWORD: ${{ secrets.STUDIO_RELEASE_STORE_PASSWORD }}
+          STUDIO_RELEASE_KEY_ALIAS: ${{ secrets.STUDIO_RELEASE_KEY_ALIAS }}
+          STUDIO_RELEASE_KEY_PASSWORD: ${{ secrets.STUDIO_RELEASE_KEY_PASSWORD }}
+        run: |
+          bash scripts/sign-studio-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk \
+            stable-apk/Studio-Subtitle-stable-arm64.apk "$ANDROID_HOME/build-tools/35.0.0"
+      - name: Verify stable signer, package identity, version, and native libraries
+        env:
+          STUDIO_RELEASE_CERT_SHA256: ${{ vars.STUDIO_RELEASE_CERT_SHA256 }}
+          STUDIO_RELEASE_LAST_VERSION_CODE: ${{ vars.STUDIO_RELEASE_LAST_VERSION_CODE }}
+        run: |
+          set -euo pipefail
+          apk=stable-apk/Studio-Subtitle-stable-arm64.apk
+          python3 scripts/verify-studio-stable-apk.py "$apk" "$ANDROID_HOME/build-tools/35.0.0"
+      - name: Upload only the verified APK
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Studio-Subtitle-stable-signed-arm64
+          path: stable-apk/Studio-Subtitle-stable-arm64.apk
+          if-no-files-found: error

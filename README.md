@@ -4,9 +4,11 @@ An Android-first port in progress of the original [WhisperJAV](https://github.co
 
 ## Build an APK using GitHub Actions
 
+For updates that preserve app data, use the [stable signing workflow](docs/stable-apk-signing.md). Debug QA APKs are for testing and may use a different signing key on every run.
+
 1. Place the contents of this directory at the root of a new GitHub repository. The repository can be private.
-2. Go to **Actions → Build APK → Run workflow** and select your branch. Your repository may require enabling Actions first.
-3. Wait until the build is green. The run's **Artifacts** section contains **Studio-Subtitle-Android-arm64**. Unzip it and install the APK on the S24 Ultra. You may need to let the browser or file manager install apps from that source. This is a debug APK, not a Play release; an APK signed with a different key can't update a previous installation.
+2. Go to **Actions → Build debug QA APK → Run workflow** and select your branch. Your repository may require enabling Actions first.
+3. Wait until the build is green. The run's **Artifacts** section contains **Studio-Subtitle-debug-QA-arm64**. Unzip it and install the APK on the S24 Ultra. You may need to let the browser or file manager install apps from that source. This is a debug APK, not a Play release; an APK signed with a different key can't update a previous installation.
 
 The app downloads models separately: choose a transcription preset, then tap **Download models** (the initial Turbo Q8 + FireRed pair is roughly 877 MB). Android’s download service owns the transfer, shows progress, and retries supported interruptions independently of the app screen. When you reopen the app it reconnects to queued transfers and verifies size and SHA-256 before marking them ready. You can switch to airplane mode after installing the models and use locally accessible media.
 

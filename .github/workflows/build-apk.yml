@@ -1,4 +1,4 @@
-name: Build APK
+name: Build debug QA APK
 on:
   workflow_dispatch:
   pull_request:
@@ -46,6 +46,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: Studio-Subtitle-Android-arm64
+          name: Studio-Subtitle-debug-QA-arm64
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
