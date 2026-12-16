@@ -1,0 +1,41 @@
+name: Disposable Classic long product path QA (x86_64)
+on:
+  push:
+    branches: [test/studio-classic-long-release-x86]
+permissions:
+  contents: read
+concurrency:
+  group: studio-classic-long-release-x86-qa
+  cancel-in-progress: true
+jobs:
+  android-x86_64-art:
+    if: ${{ github.event.repository.private && github.ref == 'refs/heads/test/studio-classic-long-release-x86' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Require x86_64 KVM first
+        run: |
+          test "$(uname -m)" = x86_64
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Materialize exact existing private CC BY 4.0 test fixture
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 01dd5115cc319bd027660a73f8174894aa9998aa
+          path: .classic-existing-fixture
+          sparse-checkout: tools/classic-ct2-qa/neutral-ja.f32
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Run private long-form diagnostic
+        run: bash tools/classic-long-product-qa/run-product-qa.sh
