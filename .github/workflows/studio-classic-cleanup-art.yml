@@ -1,0 +1,43 @@
+name: Disposable Classic cleanup x86_64 Android ART (not ARM64)
+on:
+  push:
+    branches: [test/studio-classic-cleanup-art]
+permissions:
+  contents: read
+concurrency:
+  group: studio-classic-cleanup-art-qa
+  cancel-in-progress: true
+jobs:
+  android-x86_64-art:
+    if: ${{ github.event.repository.private && github.ref == 'refs/heads/test/studio-classic-cleanup-art' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Require x86_64 KVM first
+        run: |
+          test "$(uname -m)" = x86_64
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Checkout exact public WhisperJAV v1.10.4 source, without LFS
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: meizhong986/WhisperJAV
+          ref: 18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c
+          path: .classic-cleanup-upstream
+          sparse-checkout: whisperjav
+          fetch-depth: 1
+          lfs: false
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compare pinned desktop oracle, JVM, and Android ART exactly
+        run: bash tools/classic-balanced-cleanup-qa/compose/deploy-cleanup-art.sh
