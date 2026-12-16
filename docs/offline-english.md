@@ -1,6 +1,6 @@
 # Offline Japanese-to-English subtitles
 
-1. Open a project with completed or edited Japanese cues.
+1. Open a project with completed or edited Japanese cues, or choose **Studio → Import SRT** to open a subtitle-only project.
 2. In **Studio → Script** or **Export**, tap **Translate to English**. On first use, confirm the optional model download and tap Translate once it is ready. Translation settings support zero, two, or four preceding Japanese cues as context.
 3. View or save English SRT separately. The project keeps Japanese, raw first-pass Japanese when available, and the new English track.
 
@@ -19,7 +19,13 @@ The ARM64 library is bundled; model weights are not. The text model is
 (Apache-2.0, 1,133,080,448 bytes). Tiny Qwen candidates were not enabled:
 they sometimes echoed Japanese or reversed meaning in simple test lines.
 
-This ports the local post-transcription workflow, not the desktop Ollama
+For standalone import, use a SubRip SRT up to 4 MiB with UTF-8 or BOM-marked UTF-16.
+Studio copies the cues into a local project without retaining access to the source file.
+Imported cue text can be edited without changing its timing. Export writes a standard chronological
+SRT; the input file is never rewritten. Plain Japanese SRT is supported for translation;
+styled text may need to be exported as plain SRT first.
+
+This ports the local post-transcription and standalone-SRT workflows, not the desktop Ollama
 service, cloud providers, or the full model/style matrix. Project tracks
 are local to the installation; SRT exports are independent files.
 

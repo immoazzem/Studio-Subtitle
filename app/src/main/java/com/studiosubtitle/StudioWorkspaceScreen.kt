@@ -35,6 +35,7 @@ fun StudioWorkspaceScreen(
     modifier: Modifier = Modifier,
     canChangeProject: Boolean = true,
     liveTranscript: StudioLiveTranscript? = null,
+    feedback: (@Composable () -> Unit)? = null,
 ) {
     val recent = projects.maxByOrNull { it.opened }
     val border = StudioStroke
@@ -48,6 +49,7 @@ fun StudioWorkspaceScreen(
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
+        if (feedback != null) item("workspace-feedback") { feedback() }
         if (liveTranscript != null) item("live-japanese") { StudioLiveTranscriptCard(liveTranscript) }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -106,11 +108,13 @@ fun StudioWorkspaceScreen(
                 EditorButton("Extract audio", EditorIcon.EXPORT, Modifier.weight(1f).height(44.dp),
                     enabled = canChangeProject, onClick = { onImport(StudioMode.EXTRACT) })
             }
+            EditorButton("Import SRT", EditorIcon.SCRIPT, Modifier.fillMaxWidth().height(44.dp),
+                enabled = canChangeProject, onClick = { onImport(StudioMode.SUBTITLE_ONLY) })
         }
         item {
             Text("Recent projects", fontWeight = FontWeight.SemiBold, color = StudioInk,
                 style = MaterialTheme.typography.titleMedium)
-            if (projects.isEmpty()) Text("Projects appear here after you import a video or audio file.",
+            if (projects.isEmpty()) Text("Projects appear here after you import video, audio or subtitles.",
                 color = StudioMuted, style = MaterialTheme.typography.bodySmall)
         }
         items(projects, key = { it.id }) { project ->

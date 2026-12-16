@@ -26,6 +26,10 @@ To keep the extracted audio independently, choose **Extract Audio**. On Android 
 | Edit and export | Preview media, adjust cue text and timing, split or merge cues, and undo edits. Export or share **SRT**, **WebVTT**, and **ASS**; ASS supports caption styling where applicable. |
 | Queue and diagnostics | Process files sequentially in Queue; see stage progress and a live performance grid: app CPU, active core equivalents and available logical cores, app/system RAM, battery and thermal readings. Device GPU usage is shown only when Android exposes a readable counter. Active jobs can show a foreground notification after pressing Home. Force-stop survival is not guaranteed. |
 
+Already have Japanese subtitles? Choose **Studio → Import SRT**, then **Translate to English**.
+It creates a local subtitle-only project, so no audio or video is needed. Cue text can be edited;
+Japanese and English export separately. Import does not modify the original file.
+
 The [ChronosJAV support notes](docs/chronosjav-android.md) and [offline translation guide](docs/offline-english.md) describe model choices and tested behavior. For slower jobs, try a short clip with one pass and no optional alignment first.
 
 ## Install and update
@@ -36,7 +40,7 @@ Studio targets **ARM64 Android 9 or later**. The Galaxy S24 Ultra is the initial
 - **Stable builds:** Use an owner-signed stable APK when one is published. GitHub QA builds and signing-test artifacts are not substitutes for a stable install. See the [stable APK signing guide](docs/stable-apk-signing.md) for the one-time setup.
 - **Before updating:** Do not uninstall just to upgrade. Android normally updates in place when the APK has the same app ID and signing certificate and a higher version code. If the current installation uses a different certificate, Android may reject the update; export anything you need before considering a one-time uninstall. That can delete local projects and cached files.
 
-#During transcription or translation, the job strip and Job Details show **Pause**, **Resume**, and **Stop**. Pause and Stop take effect at a safe checkpoint, so a native operation can take time to yield. The queue can also **Pause after this file**. Paused work does not survive a force-stop, and these controls do not manage model downloads.
+During transcription or translation, the job strip and Job Details show **Pause**, **Resume**, and **Stop**. Pause and Stop take effect at a safe checkpoint, so a native operation can take time to yield. The queue can also **Pause after this file**. Paused work does not survive a force-stop, and these controls do not manage model downloads.
 
 ## Storage and privacy
 

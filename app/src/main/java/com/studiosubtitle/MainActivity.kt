@@ -166,12 +166,13 @@ fun StudioApp(vm: StudioViewModel) {
     val liveJob = s.backgroundWork || s.downloading
     // A model download doesn't touch saved cues. A media job can replace
     // them, so leave Studio on the project screen until the job finishes.
-    val editorVisible = project != null && project.mode != StudioMode.EXTRACT && s.savedCues && !s.running
+    val editorVisible = project != null && project.mode != StudioMode.EXTRACT && !project.mode.subtitleOnly && s.savedCues && !s.running
+    val subtitleOnlyVisible = project?.mode?.subtitleOnly == true
     val studioEditorVisible = editorVisible && section == StudioSection.STUDIO
-    val available = !s.running && !s.downloading
+    val available = !s.running && !s.downloading && !s.savingSubtitleCue
     val editorSnackbar = remember { SnackbarHostState() }
     LaunchedEffect(project?.id, studioEditorVisible, section, s.error, s.info) {
-        if (studioEditorVisible || section == StudioSection.EXPORT || section == StudioSection.PIPELINE)
+        if (studioEditorVisible || subtitleOnlyVisible || section == StudioSection.EXPORT || section == StudioSection.PIPELINE)
             (s.error ?: s.info)?.let { editorSnackbar.showSnackbar(it) }
     }
     val shortName = project?.title?.let { it.substringBeforeLast('.', it) }
@@ -283,6 +284,15 @@ fun StudioApp(vm: StudioViewModel) {
                         onRaw = { saveRaw.launch(shortName + ".raw.ja.srt") },
                         onWav = { saveAudio.launch(audioExportName) }, translationActions = translationActions)
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
+                } else if (project != null && project.mode.subtitleOnly) {
+                    key(project.id) {
+                        StudioSubtitleOnlyScreen(project, s.cues, available, onBack = vm::home,
+                            saving = s.savingSubtitleCue,
+                            onSaveCue = { index, expected, text, complete ->
+                                vm.saveSubtitleCue(project.id, index, expected, text, complete)
+                            }, translationActions = translationActions)
+                    }
+                    SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (editorVisible) {
                     key(project.id) {
                         StudioEditor(source = Uri.parse(project.uri), isVideo = project.mode.video,
@@ -311,11 +321,16 @@ fun StudioApp(vm: StudioViewModel) {
                         StudioWorkspaceScreen(s.projects, onImport = { mode ->
                             if (available) {
                                 nextMode = mode.name
-                                picker.launch(if (mode.video) arrayOf("video/*") else arrayOf("audio/*"))
+                                picker.launch(when {
+                                    mode.subtitleOnly -> arrayOf("application/x-subrip", "application/srt", "text/plain", "application/octet-stream")
+                                    mode.video -> arrayOf("video/*")
+                                    else -> arrayOf("audio/*")
+                                })
                             }
                         }, onOpen = { p -> if (available) vm.open(p) },
                             onSettings = { section = StudioSection.PIPELINE }, canChangeProject = available,
-                            liveTranscript = s.liveTranscript)
+                            liveTranscript = s.liveTranscript,
+                            feedback = { StudioTaskFeedback(s, vm::cancel, showRunning = !liveJob) })
                     } else Column(
                         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
