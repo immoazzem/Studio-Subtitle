@@ -22,10 +22,12 @@ import java.util.Date
 internal fun StudioQueueScreen(
     entries: List<StudioQueueEntry>,
     processing: Boolean,
-    pauseRequested: Boolean,
+    jobControl: StudioJobControl,
+    pauseAfterFile: Boolean,
     onAdd: (StudioQueueMode) -> Unit,
     onStart: () -> Unit,
     onPause: () -> Unit,
+    onPauseAfterFile: () -> Unit,
     onRetry: (String) -> Unit,
     onRemove: (String) -> Unit,
     onOpenCompleted: (String) -> Unit,
@@ -52,14 +54,21 @@ internal fun StudioQueueScreen(
                 val ready = entries.count { it.status == StudioQueueStatus.QUEUED }
                 val done = entries.count { it.status == StudioQueueStatus.COMPLETE }
                 Text("$ready ready   ·   $done complete", color = Color(0xFFD4DDF3), style = MaterialTheme.typography.bodyMedium)
-                Text(if (pauseRequested) "Pausing after this file…" else if (processing) "Processing one file at a time"
+                Text(if (jobControl == StudioJobControl.PAUSING) "Pausing at a checkpoint…"
+                    else if (jobControl == StudioJobControl.PAUSED) "Batch paused"
+                    else if (jobControl == StudioJobControl.STOPPING) "Stopping batch…"
+                    else if (pauseAfterFile) "Pausing after the current file…"
+                    else if (processing) "Processing one file at a time"
                     else "Add files to process in order, one at a time.", color = Color(0xFFB7C5E0),
                     style = MaterialTheme.typography.bodySmall)
                 if (processing) {
-                    OutlinedButton(onClick = onPause) {
-                        Text(if (pauseRequested) "Keep running" else "Pause after this file")
+                    OutlinedButton(onClick = onPause, enabled = jobControl in setOf(StudioJobControl.RUNNING, StudioJobControl.PAUSING, StudioJobControl.PAUSED)) {
+                        Text(if (jobControl == StudioJobControl.RUNNING) "Pause" else "Resume")
                     }
-                    if (onCancelCurrent != null) TextButton(onClick = onCancelCurrent) { Text("Stop batch now") }
+                    if (jobControl == StudioJobControl.RUNNING) TextButton(onClick = onPauseAfterFile) {
+                        Text(if (pauseAfterFile) "Keep queue running" else "Pause after this file")
+                    }
+                    if (onCancelCurrent != null) TextButton(onClick = onCancelCurrent) { Text("Stop batch") }
                 } else Button(onClick = onStart, enabled = ready > 0 && !busyElsewhere) { Text("Run queue") }
             }
         }

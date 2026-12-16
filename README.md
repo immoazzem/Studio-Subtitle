@@ -36,7 +36,9 @@ Studio targets **ARM64 Android 9 or later**. The Galaxy S24 Ultra is the initial
 - **Stable builds:** Use an owner-signed stable APK when one is published. GitHub QA builds and signing-test artifacts are not substitutes for a stable install. See the [stable APK signing guide](docs/stable-apk-signing.md) for the one-time setup.
 - **Before updating:** Do not uninstall just to upgrade. Android normally updates in place when the APK has the same app ID and signing certificate and a higher version code. If the current installation uses a different certificate, Android may reject the update; export anything you need before considering a one-time uninstall. That can delete local projects and cached files.
 
-### Storage and privacy
+#During transcription or translation, the job strip and Job Details show **Pause**, **Resume**, and **Stop**. Pause and Stop take effect at a safe checkpoint, so a native operation can take time to yield. The queue can also **Pause after this file**. Paused work does not survive a force-stop, and these controls do not manage model downloads.
+
+## Storage and privacy
 
 Source media stays where you picked it. Studio keeps working WAVs and projects in app-managed storage. Subtitle and manual audio exports use Android's file picker. The automatic WAV export for **Extract Audio** uses Android's shared media library and does not require broad storage access. Ordinary video-to-subtitle jobs only keep working audio in recovery storage. **Clear cached audio** removes the working WAV copies, not your exported files or subtitle edits.
 
@@ -58,7 +60,7 @@ GitHub Actions builds the ARM64 APK without Android Studio or model downloads. D
 
 - **CI:** GitHub Actions built and checked the ARM64 development APK. The [stable signing rehearsal](https://github.com/immoazzem/Studio-Subtitle/actions/runs/49682269280) verified an ARM64 release build using a disposable signing key; it did not publish an owner-signed stable release.
 - **Native tests:** Linux tests used the pinned Qwen3-ASR and Japanese alignment weights on real Japanese speech. A separate test translated Japanese cues with the exact Hy-MT2 model and preserved cue timing. These tests are not Galaxy S24 Ultra speed, RAM, or battery benchmarks. Use the [device acceptance checklist](docs/device-acceptance.md) for those checks.
-- **Not yet desktop parity:** The Android port uses bounded analysis windows rather than desktop Semantic scenes, and TEN VAD is not yet ported. Desktop default Cohere/Parakeet pairing, classic modes, the full detector/editor and translation model matrix, GPU inference, burn-in, and word-level karaoke are not available on this version. See the [upstream parity inventory](docs/whisperjav-parity.md) and [Android preset differences](docs/native-preset-parity.md).
+- **Not yet desktop parity:** The Android port uses bounded analysis windows rather than desktop Semantic scenes, by default. The optional **Semantic scenes** preview works with the two **+ WhisperSeg** ChronosJAV presets; TEN VAD is not yet ported. Desktop default Cohere/Parakeet pairing, classic modes, the full detector/editor and translation model matrix, GPU inference, burn-in, and word-level karaoke are not available on this version. See the [upstream parity inventory](docs/whisperjav-parity.md) and [Android preset differences](docs/native-preset-parity.md).
 
 ## Credits and licenses
 

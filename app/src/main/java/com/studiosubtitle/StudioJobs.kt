@@ -1,5 +1,6 @@
 package com.studiosubtitle
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -43,6 +44,7 @@ data class StudioSavedPreset(
     val second: StudioPreset?, val secondSensitivity: NativeSensitivity, val merge: EnsembleMerge.Strategy,
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
+    val semanticScenes: Boolean = false,
 )
 
 data class StudioJobEvent(val elapsedMs: Long, val label: String)
@@ -75,8 +77,10 @@ data class StudioState(
     val translationModelReady: Boolean = false,
     val translating: Boolean = false, val modelCopyActive: Boolean = false,
     val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
+    val jobControl: StudioJobControl = StudioJobControl.UNAVAILABLE,
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
+    val semanticScenes: Boolean = false,
     val savedExtractedWav: String? = null,
 )
 
@@ -244,7 +248,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 NativeSensitivity.valueOf(row.getString("firstSensitivity")),
                 row.optString("second").takeIf(String::isNotEmpty)?.let { StudioPreset.valueOf(it) },
                 NativeSensitivity.valueOf(row.getString("secondSensitivity")),
-                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true), row.optBoolean("chronosAlign", false))
+                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true), row.optBoolean("chronosAlign", false), row.optBoolean("semanticScenes", false))
         }
     }.getOrDefault(emptyList())
 
@@ -259,9 +263,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         savedPresets = savedPresets(),
         chronosDropNonverbal = engineSettings.getBoolean("chronosDropNonverbal", true),
         chronosAlign = engineSettings.getBoolean("chronosAlign", false),
+        semanticScenes = engineSettings.getBoolean("semanticScenes", false),
     ))
     val state = _state.asStateFlow()
     private var work: Job? = null
+    private val pauseGate = StudioPauseGate { phase -> _state.update { it.copy(jobControl = phase) } }
     private val revisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     init {
@@ -280,7 +286,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun runWork(initial: String, background: Boolean = false, translating: Boolean = false,
-        modelCopy: Boolean = false, action: suspend (check: () -> Unit) -> Unit) {
+        modelCopy: Boolean = false, pausable: Boolean = false, action: suspend (check: () -> Unit) -> Unit) {
         if (_state.value.running || _state.value.downloading || work?.isActive == true || watcher?.isActive == true) return
         _state.update { current ->
             current.copy(running = true, backgroundWork = background, translating = translating, modelCopyActive = modelCopy,
@@ -288,13 +294,14 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 jobTrace = if (background) listOf(StudioJobEvent(0, initial)) else current.jobTrace,
                 stage = initial, progress = null, error = null, info = null, liveTranscript = null)
         }
+        pauseGate.begin(pausable)
         work = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             val scope = coroutineContext
             if (background) diagnostics.begin(initial, _state.value)
             var outcome = "Finished"
             try {
                 scope.ensureActive()
-                action { scope.ensureActive() }
+                action { pauseGate.checkpoint { scope.ensureActive() } }
             }
             catch (_: CancellationException) {
                 outcome = "Cancelled"
@@ -313,6 +320,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(error = "The native engine could not load on this device. Use the ARM64 APK.") }
             }
             finally {
+                pauseGate.finish()
                 if (background) diagnostics.finish(outcome)
                 _state.update { current ->
                     val finish = current.error?.let { "Stopped: " + it } ?: current.info ?: "Processing finished"
@@ -403,6 +411,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
+    fun setSemanticScenes(value: Boolean) {
+        val state = _state.value
+        if (state.running || state.downloading) return
+        engineSettings.edit().putBoolean("semanticScenes", value).apply()
+        _state.update { it.copy(semanticScenes = value, error = null, info = null) }
+    }
+
     fun saveNamedPreset(input: String): String? {
         val name = input.trim()
         val state = _state.value
@@ -411,13 +426,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (state.savedPresets.any { it.label.equals(name, ignoreCase = true) }) return "That name already exists."
         if (state.savedPresets.size >= 50) return "The 50-preset limit has been reached."
         val next = state.savedPresets + StudioSavedPreset(name, state.preset, state.sensitivity,
-            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal, state.chronosAlign)
+            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal, state.chronosAlign, state.semanticScenes)
         val encoded = JSONArray()
         next.forEach {
             encoded.put(JSONObject().put("label", it.label).put("first", it.first.name)
                 .put("firstSensitivity", it.firstSensitivity.name).put("second", it.second?.name ?: "")
                 .put("secondSensitivity", it.secondSensitivity.name).put("merge", it.merge.id).put("chronosDropNonverbal", it.chronosDropNonverbal)
-                .put("chronosAlign", it.chronosAlign))
+                .put("chronosAlign", it.chronosAlign).put("semanticScenes", it.semanticScenes))
         }
         engineSettings.edit().putString("namedPresets", encoded.toString()).apply()
         _state.update { it.copy(savedPresets = next) }
@@ -430,10 +445,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         engineSettings.edit().putString("preset", saved.first.name)
             .putString("sensitivity", saved.firstSensitivity.name).putString("secondPreset", saved.second?.name)
             .putString("secondSensitivity", saved.secondSensitivity.name).putString("mergeStrategy", saved.merge.id).putBoolean("chronosDropNonverbal", saved.chronosDropNonverbal)
-            .putBoolean("chronosAlign", saved.chronosAlign).apply()
+            .putBoolean("chronosAlign", saved.chronosAlign).putBoolean("semanticScenes", saved.semanticScenes).apply()
         _state.update { it.copy(preset = saved.first, sensitivity = saved.firstSensitivity,
             secondPreset = saved.second, secondSensitivity = saved.secondSensitivity,
-            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, chronosAlign = saved.chronosAlign, modelsReady = false, error = null, info = null) }
+            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, chronosAlign = saved.chronosAlign, semanticScenes = saved.semanticScenes, modelsReady = false, error = null, info = null) }
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
@@ -612,7 +627,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun start() {
         val selection = _state.value
         val p = selection.active ?: return
-        runWork("Preparing audio", background = true) { check ->
+        runWork("Preparing audio", background = true, pausable = true) { check ->
             val result = processProject(p, selection, check)
             _state.update { it.copy(info = result) }
         }
@@ -652,6 +667,44 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         check(missingModelFiles(selection).isEmpty()) { "Download the speech models first." }
         val passes = listOf(selection.preset to selection.sensitivity) +
             listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
+        val semanticRanges = if (selection.semanticScenes && passes.any { it.first.usesWhisperSeg }) {
+            progress("Finding Semantic scenes", null)
+            val points = StudioSemanticScenes.pointsFor(samples)
+            check(points <= WardTileCache.MAX_POINTS) {
+                "This audio exceeds the exact Semantic limit. Split it or choose fixed windows."
+            }
+            val cache = if (points > StudioSemanticWard.MAX_POINTS) {
+                val androidMemory = ActivityManager.MemoryInfo()
+                val manager = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                manager.getMemoryInfo(androidMemory)
+                val runtime = Runtime.getRuntime()
+                val heapHeadroom = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+                check(!androidMemory.lowMemory && heapHeadroom >= 160L * 1024 * 1024) {
+                    "Not enough memory for this long Semantic analysis. Try fixed windows."
+                }
+                File(ctx.cacheDir, "studio-semantic-ward").also { directory ->
+                    check(directory.isDirectory || directory.mkdirs()) { "Could not prepare Semantic storage." }
+                    // Only old private scratch files from stopped runs; never touch shared storage.
+                    val oldest = System.currentTimeMillis() - 6L * 3600 * 1000
+                    directory.listFiles()?.filter { it.isFile && it.name.startsWith("studio-ward-") &&
+                        it.name.endsWith(".scratch") && it.lastModified() < oldest }?.forEach { it.delete() }
+                }
+            } else null
+            val analysisStartNs = pauseGate.activeTimeNs()
+            val gated = {
+                check()
+                check(pauseGate.activeTimeNs() - analysisStartNs <= 5L * 60 * 1_000_000_000L) {
+                    "Semantic scene analysis took too long. Choose fixed windows or split the source."
+                }
+            }
+            val scenes = StudioSemanticScenes.detect(samples,
+                { start, count -> StudioMedia.readWavWindow(out, start, count) },
+                minimum = 12.0, maximum = 48.0, checkCancelled = gated, cacheDir = cache)
+            StudioSemanticWavRanges.padded(scenes, samples).also { ranges ->
+                check(ranges.isNotEmpty()) { "Semantic returned no usable scenes. Choose fixed windows to retry." }
+                diagnostics.note("Semantic scenes: " + ranges.size)
+            }
+        } else null
         var rawFirst = emptyList<Cue>()
         var fallbackTotal = 0
         fun runPass(index: Int): List<Cue> {
@@ -676,6 +729,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 whisperSegModel = StudioModels.whisperSeg.takeIf { preset.usesWhisperSeg }?.let {
                     File(store.modelLocations(listOf(it)), it.name)
                 },
+                whisperSegRanges = semanticRanges?.takeIf { preset.usesWhisperSeg },
                 onRawCues = if (index == 0) ({ rawFirst = it }) else null,
                 onRecognized = if (index == 0) ({ newCues ->
                     _state.update { current -> current.copy(liveTranscript = current.liveTranscript?.append(newCues)) }
@@ -753,7 +807,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         _state.value.projects.firstOrNull { it.id == id }?.let(::open)
     }
 
-    fun pauseBatch() {
+    fun togglePause() = pauseGate.toggle()
+
+    fun pauseBatchAfterCurrent() {
         _state.update { if (it.queueActive) it.copy(queuePauseRequested = !it.queuePauseRequested) else it }
     }
 
@@ -764,13 +820,14 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(error = "Download the selected speech models in Pipeline first.") }
             return
         }
-        runWork("Starting batch queue", background = true) { check ->
+        runWork("Starting batch queue", background = true, pausable = true) { check ->
             _state.update { it.copy(queueActive = true, queuePauseRequested = false) }
             var completed = 0
             var failed = 0
             try {
                 while (!_state.value.queuePauseRequested) {
                     check()
+                    if (_state.value.queuePauseRequested) break
                     val item = withContext(NonCancellable) { queue.claimNext() } ?: break
                     try {
                         check()
@@ -802,7 +859,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                         throw e
                     }
                 }
-                val label = if (_state.value.queuePauseRequested) "Batch paused" else "Batch finished"
+                val label = if (_state.value.queuePauseRequested) "Queue paused after the file" else "Batch finished"
                 _state.update { it.copy(info = "$label · $completed finished, $failed failed") }
             } finally {
                 _state.update { it.copy(queueActive = false, queuePauseRequested = false) }
@@ -810,7 +867,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun cancel() { work?.cancel() }
+    fun cancel() { pauseGate.stop { work?.cancel() } }
     fun updateCues(cues: List<Cue>) {
         val id = _state.value.active?.id ?: return
         val rev = (revisions[id] ?: 0L) + 1L
@@ -833,7 +890,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (source.isEmpty()) return
         require(contextLines in setOf(0, 2, 4))
         val originalRevision = studioCueFingerprint(source)
-        runWork("Loading the English translation model", background = true, translating = true) { check ->
+        runWork("Loading the English translation model", background = true, translating = true, pausable = true) { check ->
             check(translationModelReady()) { "Download the offline English translation model first." }
             val model = StudioTranslationModel.file
             diagnostics.note("Offline text translation · " + StudioTranslationModel.label + " · " + source.size + " cues")

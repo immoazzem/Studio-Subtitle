@@ -59,7 +59,7 @@ object NativeAsr {
     private val loadNative by lazy { System.loadLibrary("studiosubtitle_jni") }
     const val VAD_FILENAME = "firered-vad.gguf"
 
-    fun transcribe(
+    internal fun transcribe(
         wav: File,
         model: File,
         progress: (Float?) -> Unit,
@@ -74,6 +74,7 @@ object NativeAsr {
         onAlignment: ((aligned: Int, total: Int) -> Unit)? = null,
         onRecognized: ((List<Cue>) -> Unit)? = null,
         whisperSegModel: File? = null,
+        whisperSegRanges: List<SampleSpan>? = null,
     ): List<Cue> {
         require(model.name in recipe.modelFiles) { "The selected model does not belong to ${recipe.modelLabel}." }
         require(model.isFile && model.length() > 0) { "Download the ${recipe.modelLabel} model first." }
@@ -102,8 +103,10 @@ object NativeAsr {
 
         progress(null)
         onPhase?.invoke(NativeSpeechPhase.DETECT, null)
+        require(whisperSegRanges == null || whisperSegModel != null)
         val whisperSegments = whisperSegModel?.let { detector ->
-            ChronosWhisperSeg.detect(wav, detector, count, recipe, sensitivity, checkCancelled) { index, total, fraction ->
+            ChronosWhisperSeg.detectRanges(wav, detector, count, whisperSegRanges ?: listOf(SampleSpan(0, count)),
+                recipe, sensitivity, checkCancelled) { index, total, fraction ->
                 onUnit?.invoke(NativeSpeechPhase.DETECT, index, total)
                 progress(fraction?.times(0.2f))
                 onPhase?.invoke(NativeSpeechPhase.DETECT, fraction)
@@ -255,7 +258,8 @@ object NativeAsr {
         }
         progress(1f)
         // Keep ChronosJAV groups with regrouping off. Default timing stays VAD-only.
-        return if (recipe.isChronos) cues else cleanupCues(cues)
+        return if (whisperSegRanges != null) StudioSemanticCueOverlap.resolve(cues).cues
+            else if (recipe.isChronos) cues else cleanupCues(cues)
     }
 
     private external fun nativeAlignJapanese(path: String, pcm: FloatArray, transcriptUtf8: ByteArray, threads: Int): ByteArray?
