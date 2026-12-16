@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(studio_classic_ct2_spike LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_subdirectory(${CT2_SOURCE_DIR} ct2 EXCLUDE_FROM_ALL)
+if(ANDROID)
+  add_library(studio-classic-ct2-spike SHARED spike.cpp)
+  target_link_options(studio-classic-ct2-spike PRIVATE
+    "-Wl,--exclude-libs,ALL" "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map"
+    "-Wl,-z,max-page-size=16384" "-Wl,--no-undefined")
+else()
+  add_executable(studio-classic-ct2-spike spike.cpp)
+endif()
+target_link_libraries(studio-classic-ct2-spike PRIVATE ctranslate2)
+target_compile_options(studio-classic-ct2-spike PRIVATE -fvisibility=hidden)

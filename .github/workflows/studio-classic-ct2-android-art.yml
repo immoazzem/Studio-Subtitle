@@ -1,0 +1,39 @@
+name: Disposable Classic CT2 x86_64 Android ART smoke (not ARM64)
+on:
+  push:
+    branches: [test/studio-classic-ct2-art]
+permissions:
+  contents: read
+concurrency:
+  group: studio-classic-ct2-android-art-qa
+  cancel-in-progress: true
+jobs:
+  android-x86_64-art:
+    if: ${{ github.event.repository.private && github.ref == 'refs/heads/test/studio-classic-ct2-art' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require x64 KVM before fetching model or dependencies
+        run: |
+          test "$(uname -m)" = x86_64
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Provision Android x86_64 SDK
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --licenses >/dev/null
+          set -o pipefail
+          "$sdkmanager" --install platform-tools emulator 'platforms;android-35' 'build-tools;35.0.0' \
+             'ndk;27.2.12479018' 'system-images;android-35;google_apis;x86_64'
+      - name: Exact Tiny CT2 Bionic and ART smoke, x86_64 guest
+        run: bash tools/classic-ct2-qa/android-art-qa/run-android-art.sh
