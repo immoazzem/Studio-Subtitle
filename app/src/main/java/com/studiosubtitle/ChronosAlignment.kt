@@ -89,6 +89,18 @@ internal object ChronosAlignment {
         return Outcome(raw.copy(startMs = start, endMs = finalVadEndMs), true, Reason.ALIGNED)
     }
 
+    // The head rows are the same align_words ABI used by the upstream Python binding.
+    // Keep the existing stricter Android per-frame validation before allowing a split.
+    fun prepareCombined(cue: Cue, span: SampleSpan, payload: ByteArray): List<ChronosAlignedText.Unit> {
+        val audioStartMs = span.start / 16
+        if (audioStartMs < 0 || span.end <= span.start ||
+            !apply(cue.copy(startMs = audioStartMs), payload, audioStartMs, cue.endMs).aligned) return emptyList()
+        val words = decode(payload) ?: return emptyList()
+        return ChronosAlignedText.attach(cue.text, words.map {
+            ChronosAlignedText.Unit(it.unit.text, it.unit.startCs / 100.0, it.unit.endCs / 100.0)
+        }, (span.end - span.start) / 16000.0)
+    }
+
     private fun inBounds(unit: UnitTime, maxCs: Long): Boolean =
         unit.startCs >= 0 && unit.endCs >= unit.startCs && unit.endCs <= maxCs
 

@@ -13,6 +13,11 @@ https://github.com/ggml-org/whisper.cpp/blob/master/LICENSE
 This implementation uses the existing pinned CrispASR runtime. The optional
 timing model's decoded text is not displayed or saved.
 
+The optional combined preview adapts the same pinned WhisperJAV project's
+`whisperjav/crispasr/aligner.py` and `whisperjav/modules/subtitle_pipeline/timing_rules.py`:
+original-text attachment and timestamp-guided Japanese break selection.
+Studio validates the alignment and keeps the original raw export separately.
+
 ## WhisperJAV license
 
 MIT License
