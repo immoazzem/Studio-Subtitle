@@ -27,7 +27,8 @@ test "$(git -C "$upstream" rev-parse HEAD)" = 18d29a5c5a0bd01391ac41a3aaa1e48c47
 # Isolate Python dependencies of the original, offline-injected oracle.
 if ! timeout 180 python3 -m venv "$root/py" > "$root/python.log" 2>&1 ||
    ! timeout 180 "$root/py/bin/python" -m pip install --no-input --disable-pip-version-check \
-       'pysrt==1.1.2' 'srt==3.5.3' 'requests==2.32.5' 'regex==2025.11.3' > "$root/pip.log" 2>&1; then
+       'pysrt==1.1.2' 'srt==3.5.3' 'requests==2.32.5' 'regex==2025.11.3' \
+       'jsonschema==4.25.1' 'pydantic==2.12.5' 'numpy==2.2.6' > "$root/pip.log" 2>&1; then
     echo 'Classic cleanup isolated Python dependency installation failed.' >&2
     exit 1
 fi
@@ -37,10 +38,11 @@ export PATH="$root/py/bin:$PATH"
 # All protocol artifacts/logs stay in this job's private temporary directory.
 if ! timeout 420 bash "$here/prepare-oracle.sh" "$upstream" "$root/fixtures" > "$root/oracle.log" 2>&1; then
     echo 'Classic cleanup offline oracle or fixture preparation failed (raw diagnostics withheld).' >&2
+    "$root/py/bin/python" -c 'import pathlib,re,sys; t=pathlib.Path(sys.argv[1]).read_text(errors="replace"); print("Oracle exception classes: " + ", ".join(sorted(set(re.findall(r"(?m)^([A-Za-z][A-Za-z0-9_]*(?:Error|Exception))(?::|$)",t))))); print("Missing known dependency: " + ", ".join(m for m in ("numpy","pydantic","jsonschema","pysrt","srt","requests","regex","colorama","yaml","stable_whisper") if f"No module named {chr(39)}{m}{chr(39)}" in t))' "$root/oracle.log" >&2
     exit 1
 fi
 shopt -s nullglob
-sources=("$root/oracle"/src/*.kt)
+sources=("$root/fixtures"/src/*.kt)
 (( ${#sources[@]} == 9 ))
 for candidate in "${sources[@]}" "$root/fixtures/input.txt" "$root/fixtures/expected.txt"; do
     [[ -f "$candidate" && ! -L "$candidate" && -s "$candidate" ]]
