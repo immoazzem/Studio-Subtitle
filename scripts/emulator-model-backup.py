@@ -15,8 +15,8 @@ BYTES = 2357952
 SHA = "72d37db1a5d2a9db386d1452b3f54d13f97bea79710105fc65acd050ea7db600"
 URL = ("https://huggingface.co/cstr/firered-vad-GGUF/resolve/"
        "f965baa5daf11f6dbad5fd10068455666980c717/" + FILE)
-FOLDER = "Studio Models QA"
-LOCAL = "/sdcard/Download/" + FOLDER
+FOLDER = "Documents"
+LOCAL = "/sdcard/" + FOLDER
 SAVED = LOCAL + "/" + FILE
 INSTALLED = f"/sdcard/Android/data/{PKG}/files/studio-models/{FILE}"
 STAGING = "/data/local/tmp/studio-qa-" + FILE
@@ -105,22 +105,23 @@ def tap(*names):
     time.sleep(.5)
 
 
-def choose_download_folder():
-    # DocumentsUI can open directly on the device root without a drawer button.
-    if not present(FOLDER) and present("Download", attempts=1):
-        tap("Download")
-    if not present(FOLDER):
-        tap("Show roots", "Open navigation drawer", "Navigate up")
-        if present("Downloads"):
-            tap("Downloads")
-        else:
-            # ExternalStorageProvider fallback: this route navigates into the same user folder.
-            items = ui()
-            names = [n.get("text", "") for n in items]
-            volume = next((name for name in names if name.casefold().startswith(("sdk", "pixel", "internal storage"))), None)
-            assert volume, f"No local file volume: {names}"
-            tap(volume)
-            tap("Download", "Downloads")
+def choose_documents_folder(*visible_target):
+    def in_folder():
+        rows = ui()
+        return any(any(match(name, n) for name in visible_target) for n in rows) or any(
+            n.get("text") == FOLDER and n.get("resource-id", "").endswith(":id/toolbar_title") for n in rows)
+
+    if in_folder() and visible_target:
+        return
+    # On API 35 the system picker can open at the device volume without a drawer.
+    if present(FOLDER, attempts=2):
+        tap(FOLDER)
+        return
+    tap("Show roots", "Open navigation drawer", "Navigate up", "Show navigation drawer")
+    names = [n.get("text", "") for n in ui()]
+    volume = next((name for name in names if name.casefold().startswith(("sdk", "pixel", "internal storage"))), None)
+    assert volume, f"No local file volume: {names}"
+    tap(volume)
     tap(FOLDER)
 
 
@@ -148,7 +149,7 @@ def verify_digest(path, *, as_app=False, timeout=45):
 
 def select_restore_file(name):
     tap("Restore model files")
-    choose_download_folder()
+    choose_documents_folder(name)
     tap(name)
     # ACTION_OPEN_DOCUMENT may return immediately on a tap or require an explicit button.
     if present("Open", attempts=1):
@@ -178,11 +179,11 @@ try:
     look("FireRed speech detector")
     capture("01-verified-weight")
     tap("Save backup")
-    choose_download_folder()
+    choose_documents_folder()
     tap("Use this folder", "USE THIS FOLDER")
     tap("Allow", "ALLOW")
     verify_digest(SAVED)
-    note("PASS: the real DocumentsUI folder picker backed up the exact pinned weight to user-owned Downloads.")
+    note("PASS: the real DocumentsUI folder picker backed up the exact pinned weight to user-owned Documents.")
     capture("02-backup-complete")
 
     shell("am", "force-stop", PKG)
