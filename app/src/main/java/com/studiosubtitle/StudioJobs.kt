@@ -74,7 +74,8 @@ data class StudioState(
     val englishTrack: StudioEnglishTrack? = null, val englishStale: Boolean = false,
     val translationModelReady: Boolean = false,
     val translating: Boolean = false, val modelCopyActive: Boolean = false,
-    val queueActive: Boolean = false, val jobControl: StudioJobControl = StudioJobControl.UNAVAILABLE,
+    val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
+    val jobControl: StudioJobControl = StudioJobControl.UNAVAILABLE,
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
     val savedExtractedWav: String? = null,
@@ -758,6 +759,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun togglePause() = pauseGate.toggle()
 
+    fun pauseBatchAfterCurrent() {
+        _state.update { if (it.queueActive) it.copy(queuePauseRequested = !it.queuePauseRequested) else it }
+    }
+
     fun runBatch() {
         val selection = _state.value
         if (batchEntries.value.none { it.status == StudioQueueStatus.QUEUED }) return
@@ -766,12 +771,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         runWork("Starting batch queue", background = true, pausable = true) { check ->
-            _state.update { it.copy(queueActive = true) }
+            _state.update { it.copy(queueActive = true, queuePauseRequested = false) }
             var completed = 0
             var failed = 0
             try {
-                while (true) {
+                while (!_state.value.queuePauseRequested) {
                     check()
+                    if (_state.value.queuePauseRequested) break
                     val item = withContext(NonCancellable) { queue.claimNext() } ?: break
                     try {
                         check()
@@ -803,9 +809,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                         throw e
                     }
                 }
-                _state.update { it.copy(info = "Batch finished · $completed finished, $failed failed") }
+                val label = if (_state.value.queuePauseRequested) "Queue paused after the file" else "Batch finished"
+                _state.update { it.copy(info = "$label · $completed finished, $failed failed") }
             } finally {
-                _state.update { it.copy(queueActive = false) }
+                _state.update { it.copy(queueActive = false, queuePauseRequested = false) }
             }
         }
     }

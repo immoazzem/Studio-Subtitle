@@ -251,13 +251,13 @@ fun StudioApp(vm: StudioViewModel) {
                     }
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (section == StudioSection.QUEUE) {
-                    StudioQueueScreen(batch, s.queueActive, s.jobControl,
+                    StudioQueueScreen(batch, s.queueActive, s.jobControl, s.queuePauseRequested,
                         onAdd = { mode ->
                             batchMode = mode
                             multiPicker.launch(if (mode == StudioQueueMode.VIDEO) arrayOf("video/*") else arrayOf("audio/*"))
                         },
                         onStart = { vm.runBatch(); maybeAskForJobNotifications() },
-                        onPause = vm::togglePause, onRetry = vm::retryBatch, onRemove = vm::removeBatch,
+                        onPause = vm::togglePause, onPauseAfterFile = vm::pauseBatchAfterCurrent, onRetry = vm::retryBatch, onRemove = vm::removeBatch,
                         onOpenCompleted = { id ->
                             if (available) {
                                 vm.openProjectById(id)
