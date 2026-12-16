@@ -61,13 +61,24 @@ javac --release 11 -d classes "$here/ClassicCt2Spike.java"
 "$tools/d8" --min-api 26 --lib "$sdk/platforms/android-${api}/android.jar" --output dex \
     classes/com/studiosubtitle/qa/ClassicCt2Spike.class
 (cd dex && zip -q qa.jar classes.dex)
-printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force --name "$avd" --package "$image"
+export ANDROID_AVD_HOME="$root/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force \
+    --name "$avd" --package "$image" --path "$ANDROID_AVD_HOME/$avd.avd"
+test -r "$ANDROID_AVD_HOME/$avd.ini"
+test -r "$ANDROID_AVD_HOME/$avd.avd/config.ini"
+"$emulator" -list-avds | grep -xF "$avd"
 "$emulator" -accel-check
 "$emulator" -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot \
     -gpu swiftshader_indirect -accel on -memory 3072 > "$root/emulator.log" 2>&1 &
 pid=$!
 trap 'timeout 8 "$adb" -s emulator-5554 emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
-if ! timeout 260 bash -c 'until [[ "$("$1" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]]; do sleep 3; done' _ "$adb"; then
+if ! timeout 260 bash -c '
+  until [[ "$(timeout 5 "$1" -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]]; do
+    kill -0 "$2" 2>/dev/null || exit 1
+    sleep 3
+  done
+' _ "$adb" "$pid"; then
     tail -n 80 "$root/emulator.log"
     exit 1
 fi
