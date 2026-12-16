@@ -23,6 +23,7 @@ internal class StudioModelBackup(private val context: Context, private val store
         if (!StudioModels.isReady(store.modelLocations(listOf(model)), model)) return@mapNotNull null
         val label = when (model) {
             StudioModels.vad -> "FireRed speech detector"
+            StudioModels.whisperSeg -> "WhisperSeg speech detector"
             StudioModels.japaneseAligner -> "Japanese timing model"
             StudioTranslationModel.file -> "English translation · " + StudioTranslationModel.label
             else -> StudioPreset.entries.firstOrNull { it.model == model }?.let { it.label + " · " + it.format }

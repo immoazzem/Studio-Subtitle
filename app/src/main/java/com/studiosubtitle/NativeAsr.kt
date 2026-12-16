@@ -73,11 +73,18 @@ object NativeAsr {
         alignerModel: File? = null,
         onAlignment: ((aligned: Int, total: Int) -> Unit)? = null,
         onRecognized: ((List<Cue>) -> Unit)? = null,
+        whisperSegModel: File? = null,
     ): List<Cue> {
         require(model.name in recipe.modelFiles) { "The selected model does not belong to ${recipe.modelLabel}." }
         require(model.isFile && model.length() > 0) { "Download the ${recipe.modelLabel} model first." }
         val vadModel = File(model.parentFile, VAD_FILENAME)
-        require(vadModel.isFile && vadModel.length() > 0) { "Download the FireRed speech detector first." }
+        if (whisperSegModel == null) {
+            require(vadModel.isFile && vadModel.length() > 0) { "Download the FireRed speech detector first." }
+        } else {
+            val expected = StudioModels.whisperSeg
+            require(recipe.isChronos && whisperSegModel.name == expected.name &&
+                whisperSegModel.isFile && whisperSegModel.length() == expected.bytes) { "Download the WhisperSeg speech detector first." }
+        }
         if (alignerModel != null) {
             require(recipe.isChronos) { "Japanese alignment is supported only for ChronosJAV." }
             val expected = StudioModels.japaneseAligner
@@ -95,49 +102,60 @@ object NativeAsr {
 
         progress(null)
         onPhase?.invoke(NativeSpeechPhase.DETECT, null)
-        val vad = openVad(vadModel.absolutePath)
-        val raw = mutableListOf<SampleSpan>()
-        val chronosProb = if (recipe.isChronos) FloatArray(((count - 400).coerceAtLeast(0) / 160 + 1).toInt()) else null
-        try {
-            var from = 0L
-            val windows = ((count - 1) / CORE_WINDOW + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            while (from < count) {
-                onUnit?.invoke(NativeSpeechPhase.DETECT, (from / CORE_WINDOW).toInt() + 1, windows)
-                checkCancelled()
-                val until = minOf(from + CORE_WINDOW, count)
-                val contextFrom = maxOf(0L, from - CONTEXT)
-                val contextUntil = minOf(count, until + CONTEXT)
-                val audio = StudioMedia.readWavWindow(wav, contextFrom, (contextUntil - contextFrom).toInt())
-                if (chronosProb != null) {
-                    // Core ranges do not overlap; only the model's input does.
-                    val windowProb = chronosVadProbabilities(vad, audio)
-                    val offset = ((from - contextFrom) / 160).toInt()
-                    val first = (from / 160).toInt()
-                    val n = minOf(((until - from + 159) / 160).toInt(), chronosProb.size - first, windowProb.size - offset)
-                    if (n > 0) windowProb.copyInto(chronosProb, first, offset, offset + n)
-                } else {
-                    val found = detectWithSettings(vad, audio, sensitivity.threshold, sensitivity.minSpeechSec, sensitivity.minSilenceSec)
-                    var i = 0
-                    while (i + 1 < found.size) {
-                        val a = found[i++]
-                        val b = found[i++]
-                        if (!a.isFinite() || !b.isFinite()) continue
-                        val start = maxOf(from, contextFrom + (a * RATE).roundToLong())
-                        val end = minOf(until, contextFrom + (b * RATE).roundToLong())
-                        if (end > start) raw += SampleSpan(start, end)
-                    }
-                }
-                from = until
-                progress((0.2 * from / count).toFloat())
-                onPhase?.invoke(NativeSpeechPhase.DETECT, from.toFloat() / count)
+        val whisperSegments = whisperSegModel?.let { detector ->
+            ChronosWhisperSeg.detect(wav, detector, count, recipe, sensitivity, checkCancelled) { index, total, fraction ->
+                onUnit?.invoke(NativeSpeechPhase.DETECT, index, total)
+                progress(fraction?.times(0.2f))
+                onPhase?.invoke(NativeSpeechPhase.DETECT, fraction)
             }
-        } finally {
-            closeVad(vad)
+        }
+        val raw = mutableListOf<SampleSpan>()
+        val chronosProb = if (whisperSegments == null && recipe.isChronos)
+            FloatArray(((count - 400).coerceAtLeast(0) / 160 + 1).toInt()) else null
+        if (whisperSegments == null) {
+            val vad = openVad(vadModel.absolutePath)
+            try {
+                var from = 0L
+                val windows = ((count - 1) / CORE_WINDOW + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                while (from < count) {
+                    onUnit?.invoke(NativeSpeechPhase.DETECT, (from / CORE_WINDOW).toInt() + 1, windows)
+                    checkCancelled()
+                    val until = minOf(from + CORE_WINDOW, count)
+                    val contextFrom = maxOf(0L, from - CONTEXT)
+                    val contextUntil = minOf(count, until + CONTEXT)
+                    val audio = StudioMedia.readWavWindow(wav, contextFrom, (contextUntil - contextFrom).toInt())
+                    if (chronosProb != null) {
+                        // Core ranges do not overlap; only the model's input does.
+                        val windowProb = chronosVadProbabilities(vad, audio)
+                        val offset = ((from - contextFrom) / 160).toInt()
+                        val first = (from / 160).toInt()
+                        val n = minOf(((until - from + 159) / 160).toInt(), chronosProb.size - first, windowProb.size - offset)
+                        if (n > 0) windowProb.copyInto(chronosProb, first, offset, offset + n)
+                    } else {
+                        val found = detectWithSettings(vad, audio, sensitivity.threshold, sensitivity.minSpeechSec, sensitivity.minSilenceSec)
+                        var i = 0
+                        while (i + 1 < found.size) {
+                            val a = found[i++]
+                            val b = found[i++]
+                            if (!a.isFinite() || !b.isFinite()) continue
+                            val start = maxOf(from, contextFrom + (a * RATE).roundToLong())
+                            val end = minOf(until, contextFrom + (b * RATE).roundToLong())
+                            if (end > start) raw += SampleSpan(start, end)
+                        }
+                    }
+                    from = until
+                    progress((0.2 * from / count).toFloat())
+                    onPhase?.invoke(NativeSpeechPhase.DETECT, from.toFloat() / count)
+                }
+            } finally {
+                closeVad(vad)
+            }
+
         }
 
         val isAnime = recipe == NativeRecipe.AnimeWhisper || recipe == NativeRecipe.ChronosAnime
         val isQwen = recipe == NativeRecipe.ChronosQwen
-        val groups = if (chronosProb != null) ChronosVad.groups(chronosProb, count,
+        val groups = whisperSegments?.map { it.audio } ?: if (chronosProb != null) ChronosVad.groups(chronosProb, count,
             if (isQwen) ChronosVad.Generator.QWEN else ChronosVad.Generator.ANIME,
             when (sensitivity) {
                 NativeSensitivity.Conservative -> ChronosVad.Sensitivity.CONSERVATIVE
@@ -166,6 +184,7 @@ object NativeAsr {
                 onUnit?.invoke(NativeSpeechPhase.RECOGNIZE, i + 1, groups.size)
                 val audio = StudioMedia.readWavWindow(wav, group.start, (group.end - group.start).toInt())
                 val rawBefore = rawCues?.size ?: 0
+                val displayStartMs = (whisperSegments?.get(i)?.displayStart ?: group.start) / 16
                 if (isAnime) {
                     // ChronosJAV prepends silence for the text model only. Do not
                     // include these 200 ms in the cue's audio timeline.
@@ -182,7 +201,7 @@ object NativeAsr {
                         rawCues?.add(Cue(group.start / 16, group.end / 16, text))
                     }
                     val cleaned = if (recipe.isChronos) cleanChronosAnime(text, chronosDropNonverbal) else text
-                    animeCue(cleaned, group.start / 16, group.end / 16)?.let(cues::add)
+                    animeCue(cleaned, if (displayStartMs < group.end / 16) displayStartMs else group.start / 16, group.end / 16)?.let(cues::add)
                 } else if (isQwen) {
                     val text = decodeChronosQwen(session, audio).toString(Charsets.UTF_8)
                     checkCancelled()

@@ -5,7 +5,8 @@ enum class StudioPreset(
     val label: String,
     val format: String,
     val recipe: NativeRecipe,
-    val model: StudioModels.Model
+    val model: StudioModels.Model,
+    val usesWhisperSeg: Boolean = false,
 ) {
     TurboQ8("Whisper Turbo", "Q8", NativeRecipe.WhisperTurbo, StudioModels.speech),
     TurboF16("Whisper Turbo", "F16 · desktop default", NativeRecipe.WhisperTurbo, whisper(
@@ -24,15 +25,16 @@ enum class StudioPreset(
         "ggml-kotoba-whisper-v2.0.bin", 1519521155, "eff70a8a236e731abba774ba71e1f6d0fce53302137208c32207e694e0bf4546")),
     AnimeQ5("Anime-Whisper", "Q5 · lightweight path", NativeRecipe.AnimeWhisper, animeModel()),
     ChronosAnimeQ5("ChronosJAV · Anime-Whisper", "Q5 · Japanese ASR", NativeRecipe.ChronosAnime, animeModel()),
-    ChronosQwenQ4("ChronosJAV · Qwen3-ASR 1.7B", "Q4_K · Japanese ASR", NativeRecipe.ChronosQwen, StudioModels.Model(
-        "qwen3-asr-1.7b-q4_k.gguf",
-        "https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/resolve/e03b1343bb603f92efe9318381465c080634f4f6/qwen3-asr-1.7b-q4_k.gguf",
-        1607208832, "c63ddb13133829495c8317f5135b2b3a81dd5e4c5f9e3691f5e18c1b87ed8626"));
+    ChronosAnimeWhisperSeg("ChronosJAV · Anime-Whisper + WhisperSeg", "Q5 · Japanese ASR", NativeRecipe.ChronosAnime, animeModel(), true),
+    ChronosQwenQ4("ChronosJAV · Qwen3-ASR 1.7B", "Q4_K · Japanese ASR", NativeRecipe.ChronosQwen, qwenModel()),
+    ChronosQwenWhisperSeg("ChronosJAV · Qwen3-ASR + WhisperSeg", "Q4_K · Japanese ASR", NativeRecipe.ChronosQwen, qwenModel(), true);
 
-    val required: List<StudioModels.Model> get() = listOf(model, StudioModels.vad)
+    val detector: StudioModels.Model get() = if (usesWhisperSeg) StudioModels.whisperSeg else StudioModels.vad
+    val detectorLabel: String get() = if (usesWhisperSeg) "WhisperSeg" else "FireRedVAD"
+    val required: List<StudioModels.Model> get() = listOf(model, detector)
     val sizeMb: Long get() = (model.bytes + 500000L) / 1000000L
     companion object {
-        val allFiles: List<StudioModels.Model> get() = (entries.map { it.model } + listOf(StudioModels.vad, StudioModels.japaneseAligner)).distinctBy { it.name }
+        val allFiles: List<StudioModels.Model> get() = (entries.map { it.model } + listOf(StudioModels.vad, StudioModels.whisperSeg, StudioModels.japaneseAligner)).distinctBy { it.name }
     }
 }
 
@@ -43,6 +45,11 @@ private fun whisper(name: String, bytes: Long, sha: String) = StudioModels.Model
 private fun kotoba(name: String, bytes: Long, sha: String) = StudioModels.Model(
     name, "https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/e3a0cf6a62b95911703cfb97d819292e058f12c3/" + name, bytes, sha
 )
+
+private fun qwenModel() = StudioModels.Model(
+    "qwen3-asr-1.7b-q4_k.gguf",
+    "https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF/resolve/e03b1343bb603f92efe9318381465c080634f4f6/qwen3-asr-1.7b-q4_k.gguf",
+    1607208832, "c63ddb13133829495c8317f5135b2b3a81dd5e4c5f9e3691f5e18c1b87ed8626")
 
 private fun animeModel() = StudioModels.Model(
     "ggml-anime-whisper-q5_0.bin",
