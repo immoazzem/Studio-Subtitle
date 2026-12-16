@@ -169,7 +169,7 @@ fun StudioApp(vm: StudioViewModel) {
     val editorVisible = project != null && project.mode != StudioMode.EXTRACT && !project.mode.subtitleOnly && s.savedCues && !s.running
     val subtitleOnlyVisible = project?.mode?.subtitleOnly == true
     val studioEditorVisible = editorVisible && section == StudioSection.STUDIO
-    val available = !s.running && !s.downloading
+    val available = !s.running && !s.downloading && !s.savingSubtitleCue
     val editorSnackbar = remember { SnackbarHostState() }
     LaunchedEffect(project?.id, studioEditorVisible, section, s.error, s.info) {
         if (studioEditorVisible || subtitleOnlyVisible || section == StudioSection.EXPORT || section == StudioSection.PIPELINE)
@@ -287,7 +287,10 @@ fun StudioApp(vm: StudioViewModel) {
                 } else if (project != null && project.mode.subtitleOnly) {
                     key(project.id) {
                         StudioSubtitleOnlyScreen(project, s.cues, available, onBack = vm::home,
-                            onCuesChanged = vm::updateCues, translationActions = translationActions)
+                            saving = s.savingSubtitleCue,
+                            onSaveCue = { index, expected, text, complete ->
+                                vm.saveSubtitleCue(project.id, index, expected, text, complete)
+                            }, translationActions = translationActions)
                     }
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (editorVisible) {

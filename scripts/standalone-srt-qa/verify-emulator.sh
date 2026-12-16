@@ -92,6 +92,13 @@ adb shell input keyevent KEYCODE_MOVE_END
 adb shell input text QAEDIT
 adb shell input keyevent KEYCODE_BACK
 tap '^Save cue$'
+# The cold-start assertion starts only after the save has settled and closed the dialog.
+dismissed=0
+for i in {1..12}; do
+    if dump && ! locate '^Edit cue 1$' >/dev/null; then dismissed=1; break; fi
+    sleep 0.3
+done
+[[ $dismissed == 1 ]]
 wait_ui 'QAEDIT'
 save edited
 # Saving is asynchronous; a Compose edit alone does not certify disk persistence.
@@ -105,130 +112,10 @@ grep -q QAEDIT "$out/cues-before-stop.json"
 echo "Edited cue confirmed on disk before stopping"
 adb shell am force-stop "$pkg"
 adb shell am start -W -n "$pkg/.MainActivity"
-wait_ui '^Import SRT
-adb exec-out run-as "$pkg" cat "files/studio/projects/$id.cues" > "$out/cues-after-restart.json"
-cmp "$out/cues-before-stop.json" "$out/cues-after-restart.json"
-if ! wait_ui 'QAEDIT'; then
-    adb exec-out screencap -p > "$out/reopened-missing-edit.png"
-    exit 1
-fi
-save reopened
-tap '^Save Japanese SRT$'
-download_dir
-tap '^Save$'
-wait_ui 'SRT exported|LOCAL SUBTITLE PROJECT'
-adb pull /sdcard/Download/studio-qa-ja.ja.srt "$out/exported-ja.srt"
-adb pull /sdcard/Download/studio-qa-ja.srt "$out/original-after.srt"
-cmp "$qa/studio-qa-ja.srt" "$out/original-after.srt"
-python3 - "$qa/studio-qa-ja.srt" "$out/exported-ja.srt" <<'PY'
-import re,sys
-def parse(file):
-    cues=[]
-    for block in open(file,encoding='utf-8-sig').read().strip().split('\n\n'):
-        no,timing,*text=block.splitlines()
-        assert re.fullmatch(r'\d+',no) and '-->' in timing
-        cues.append((no,timing,'\n'.join(text)))
-    return cues
-before,after=map(parse,sys.argv[1:])
-assert len(after)==2 and [x[:2] for x in after]==[x[:2] for x in before]
-assert after[0][2].replace('QAEDIT','')==before[0][2] and after[0][2].count('QAEDIT')==1
-assert after[1]==before[1]
-print('PASS: real SAF import, local edit persisted after restart, export exact cue times, input unchanged, malformed does not create project.')
-PY
-
-tap '^Open latest project
-adb exec-out run-as "$pkg" cat "files/studio/projects/$id.cues" > "$out/cues-after-restart.json"
-cmp "$out/cues-before-stop.json" "$out/cues-after-restart.json"
-if ! wait_ui 'QAEDIT'; then
-    adb exec-out screencap -p > "$out/reopened-missing-edit.png"
-    exit 1
-fi
-save reopened
-tap '^Save Japanese SRT$'
-download_dir
-tap '^Save$'
-wait_ui 'SRT exported|LOCAL SUBTITLE PROJECT'
-adb pull /sdcard/Download/studio-qa-ja.ja.srt "$out/exported-ja.srt"
-adb pull /sdcard/Download/studio-qa-ja.srt "$out/original-after.srt"
-cmp "$qa/studio-qa-ja.srt" "$out/original-after.srt"
-python3 - "$qa/studio-qa-ja.srt" "$out/exported-ja.srt" <<'PY'
-import re,sys
-def parse(file):
-    cues=[]
-    for block in open(file,encoding='utf-8-sig').read().strip().split('\n\n'):
-        no,timing,*text=block.splitlines()
-        assert re.fullmatch(r'\d+',no) and '-->' in timing
-        cues.append((no,timing,'\n'.join(text)))
-    return cues
-before,after=map(parse,sys.argv[1:])
-assert len(after)==2 and [x[:2] for x in after]==[x[:2] for x in before]
-assert after[0][2].replace('QAEDIT','')==before[0][2] and after[0][2].count('QAEDIT')==1
-assert after[1]==before[1]
-print('PASS: real SAF import, local edit persisted after restart, export exact cue times, input unchanged, malformed does not create project.')
-PY
-
-wait_ui '^LOCAL SUBTITLE PROJECT
-adb exec-out run-as "$pkg" cat "files/studio/projects/$id.cues" > "$out/cues-after-restart.json"
-cmp "$out/cues-before-stop.json" "$out/cues-after-restart.json"
-if ! wait_ui 'QAEDIT'; then
-    adb exec-out screencap -p > "$out/reopened-missing-edit.png"
-    exit 1
-fi
-save reopened
-tap '^Save Japanese SRT$'
-download_dir
-tap '^Save$'
-wait_ui 'SRT exported|LOCAL SUBTITLE PROJECT'
-adb pull /sdcard/Download/studio-qa-ja.ja.srt "$out/exported-ja.srt"
-adb pull /sdcard/Download/studio-qa-ja.srt "$out/original-after.srt"
-cmp "$qa/studio-qa-ja.srt" "$out/original-after.srt"
-python3 - "$qa/studio-qa-ja.srt" "$out/exported-ja.srt" <<'PY'
-import re,sys
-def parse(file):
-    cues=[]
-    for block in open(file,encoding='utf-8-sig').read().strip().split('\n\n'):
-        no,timing,*text=block.splitlines()
-        assert re.fullmatch(r'\d+',no) and '-->' in timing
-        cues.append((no,timing,'\n'.join(text)))
-    return cues
-before,after=map(parse,sys.argv[1:])
-assert len(after)==2 and [x[:2] for x in after]==[x[:2] for x in before]
-assert after[0][2].replace('QAEDIT','')==before[0][2] and after[0][2].count('QAEDIT')==1
-assert after[1]==before[1]
-print('PASS: real SAF import, local edit persisted after restart, export exact cue times, input unchanged, malformed does not create project.')
-PY
-
-wait_ui '^studio-qa-ja\.srt
-adb exec-out run-as "$pkg" cat "files/studio/projects/$id.cues" > "$out/cues-after-restart.json"
-cmp "$out/cues-before-stop.json" "$out/cues-after-restart.json"
-if ! wait_ui 'QAEDIT'; then
-    adb exec-out screencap -p > "$out/reopened-missing-edit.png"
-    exit 1
-fi
-save reopened
-tap '^Save Japanese SRT$'
-download_dir
-tap '^Save$'
-wait_ui 'SRT exported|LOCAL SUBTITLE PROJECT'
-adb pull /sdcard/Download/studio-qa-ja.ja.srt "$out/exported-ja.srt"
-adb pull /sdcard/Download/studio-qa-ja.srt "$out/original-after.srt"
-cmp "$qa/studio-qa-ja.srt" "$out/original-after.srt"
-python3 - "$qa/studio-qa-ja.srt" "$out/exported-ja.srt" <<'PY'
-import re,sys
-def parse(file):
-    cues=[]
-    for block in open(file,encoding='utf-8-sig').read().strip().split('\n\n'):
-        no,timing,*text=block.splitlines()
-        assert re.fullmatch(r'\d+',no) and '-->' in timing
-        cues.append((no,timing,'\n'.join(text)))
-    return cues
-before,after=map(parse,sys.argv[1:])
-assert len(after)==2 and [x[:2] for x in after]==[x[:2] for x in before]
-assert after[0][2].replace('QAEDIT','')==before[0][2] and after[0][2].count('QAEDIT')==1
-assert after[1]==before[1]
-print('PASS: real SAF import, local edit persisted after restart, export exact cue times, input unchanged, malformed does not create project.')
-PY
-
+wait_ui '^Import SRT$'
+tap '^Open latest project$'
+wait_ui '^LOCAL SUBTITLE PROJECT$'
+wait_ui '^studio-qa-ja\.srt$'
 adb exec-out run-as "$pkg" cat "files/studio/projects/$id.cues" > "$out/cues-after-restart.json"
 cmp "$out/cues-before-stop.json" "$out/cues-after-restart.json"
 if ! wait_ui 'QAEDIT'; then

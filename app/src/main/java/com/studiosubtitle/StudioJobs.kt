@@ -67,6 +67,7 @@ data class StudioLiveTranscript(val title: String, val total: Int = 0, val recen
 data class StudioState(
     val projects: List<StudioProject> = emptyList(), val pick: StudioPick? = null,
     val active: StudioProject? = null, val cues: List<Cue> = emptyList(), val savedCues: Boolean = false,
+    val savingSubtitleCue: Boolean = false,
     val preset: StudioPreset = StudioPreset.TurboQ8, val sensitivity: NativeSensitivity = NativeSensitivity.Balanced,
     val secondPreset: StudioPreset? = null, val secondSensitivity: NativeSensitivity = NativeSensitivity.Aggressive,
     val mergeStrategy: EnsembleMerge.Strategy = EnsembleMerge.Strategy.PASS1_PRIMARY,
@@ -109,11 +110,19 @@ class StudioStore(private val ctx: Context) {
     fun cachedCount() = audio.listFiles()?.count { it.extension == "wav" } ?: 0
     fun clearAudio() { audio.listFiles()?.forEach { check(it.delete() || !it.exists()) { "Could not remove cached audio." } } }
 
-    private fun atomicWrite(file: File, content: String) {
+    private fun atomicWrite(file: File, content: String, verify: Boolean = false) {
         val atomic = AtomicFile(file)
         val out = atomic.startWrite()
-        try { out.write(content.toByteArray(Charsets.UTF_8)); atomic.finishWrite(out) }
-        catch (t: Throwable) { atomic.failWrite(out); throw t }
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        try {
+            out.write(bytes)
+            if (verify) out.fd.sync()
+            atomic.finishWrite(out)
+        } catch (t: Throwable) { atomic.failWrite(out); throw t }
+        // AtomicFile can log a failed rename rather than throwing: acknowledge only committed bytes.
+        if (verify && !atomic.readFully().contentEquals(bytes)) {
+            throw java.io.IOException("Could not verify that the cue edits were saved.")
+        }
     }
     fun save(p: StudioProject) = atomicWrite(entry(p.id), JSONObject()
         .put("id", p.id).put("uri", p.uri).put("title", p.title).put("track", p.track)
@@ -134,10 +143,10 @@ class StudioStore(private val ctx: Context) {
             Cue(j.getLong("start"), j.getLong("end"), j.getString("text"))
         }
     }
-    fun saveCues(id: String, cues: List<Cue>) {
+    fun saveCues(id: String, cues: List<Cue>, verify: Boolean = false) {
         val a = JSONArray()
         cues.forEach { a.put(JSONObject().put("start", it.startMs).put("end", it.endMs).put("text", it.text)) }
-        atomicWrite(cueFile(id), a.toString())
+        atomicWrite(cueFile(id), a.toString(), verify)
     }
 
     fun loadEnglish(id: String): StudioEnglishTrack? = try {
@@ -309,7 +318,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun runWork(initial: String, background: Boolean = false, translating: Boolean = false,
         modelCopy: Boolean = false, pausable: Boolean = false, action: suspend (check: () -> Unit) -> Unit) {
-        if (_state.value.running || _state.value.downloading || work?.isActive == true || watcher?.isActive == true) return
+        if (_state.value.running || _state.value.downloading || _state.value.savingSubtitleCue || work?.isActive == true || watcher?.isActive == true) return
         _state.update { current ->
             current.copy(running = true, backgroundWork = background, translating = translating, modelCopyActive = modelCopy,
                 jobStartedMs = if (background) SystemClock.elapsedRealtime() else current.jobStartedMs,
@@ -410,7 +419,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
     fun open(p: StudioProject) = runWork("Opening project") { showProject(p) }
-    fun home() { if (!_state.value.running) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false, hasRawJapanese = false,
+    fun home() { if (!_state.value.running && !_state.value.savingSubtitleCue) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false, hasRawJapanese = false,
         englishTrack = null, englishStale = false) } }
     fun setPreset(preset: StudioPreset) {
         if (_state.value.running || _state.value.downloading) return
@@ -985,6 +994,42 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancel() { pauseGate.stop { work?.cancel() } }
+    fun saveSubtitleCue(
+        id: String, index: Int, expected: Cue, text: String, complete: (String?) -> Unit,
+    ) {
+        val current = _state.value
+        if (current.active?.id != id || current.active.mode.subtitleOnly != true ||
+            current.running || current.downloading || current.savingSubtitleCue) {
+            complete("The subtitle project is busy or has changed. Try again.")
+            return
+        }
+        _state.update { it.copy(savingSubtitleCue = true) }
+        viewModelScope.launch {
+            var failure: String? = null
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    synchronized(store) {
+                        saveStudioSubtitleEdit(store.loadCues(id), index, expected, text) {
+                            store.saveCues(id, it, verify = true)
+                        }
+                    }
+                }
+                _state.update { state ->
+                    if (state.active?.id != id) state
+                    else state.copy(cues = saved, englishStale = state.englishTrack?.matches(saved) == false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: StudioSubtitleEditRejected) {
+                failure = e.message
+            } catch (e: Exception) {
+                failure = "Could not save this cue. Your text is still here; check available storage and try again."
+            } finally {
+                _state.update { it.copy(savingSubtitleCue = false) }
+            }
+            complete(failure)
+        }
+    }
     fun updateCues(cues: List<Cue>) {
         val id = _state.value.active?.id ?: return
         val rev = (revisions[id] ?: 0L) + 1L
