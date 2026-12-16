@@ -102,7 +102,7 @@ jobs:
         run: |
           set -euo pipefail
           adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
-          timeout 120 adb -s emulator-5554 shell am instrument -w com.studiosubtitle/.StudioAudioAndroidSmoke | tee studio-auto-wav-results/result.txt
+          timeout 120 adb -s emulator-5554 shell am instrument -w -r com.studiosubtitle/.StudioAudioAndroidSmoke | tee studio-auto-wav-results/result.txt
           grep -Fq 'PASS: Android saved, reused, and deleted the correct WAV' studio-auto-wav-results/result.txt
           grep -Fq 'INSTRUMENTATION_CODE: -1' studio-auto-wav-results/result.txt
       - name: Collect test log on failure
