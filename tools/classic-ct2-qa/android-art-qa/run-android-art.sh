@@ -66,17 +66,25 @@ mkdir -p "$ANDROID_AVD_HOME"
 printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force \
     --name "$avd" --package "$image" --path "$ANDROID_AVD_HOME/$avd.avd"
 test -r "$ANDROID_AVD_HOME/$avd.ini"
-config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
-test -r "$config"
-# The standard runner has less free disk than the default 7.2 GiB userdata.
-# Tiny inference pushes under 90 MiB and does not install an APK.
-sed -i '/^disk\.dataPartition\.size[[:space:]]*=/d' "$config"
-printf '\ndisk.dataPartition.size=2048M\n' >> "$config"
+test -r "$ANDROID_AVD_HOME/$avd.avd/config.ini"
+# Native linking and dex generation are finished. Keep only runtime inputs
+# so the Android 35 emulator can allocate its minimum userdata image.
+cp "$llvm/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" "$root/libc++_shared.so"
+test -s "$root/libc++_shared.so"
+rm -rf -- "$root/venv" "$root/src" "$root/build-android/ct2"
+# This exact NDK was provisioned on the disposable GitHub runner for this job.
+test "$(basename "$ndk")" = '27.2.12479018'
+rm -rf -- "$ndk"
 df -m "$ANDROID_AVD_HOME"
+available=$(df -Pm "$ANDROID_AVD_HOME" | awk 'NR == 2 {print $4}')
+if [[ ! "$available" =~ ^[0-9]+$ ]] || (( available < 7800 )); then
+    echo "::error::Android 35 needs approximately 7.4 GiB free for userdata; got ${available:-unknown} MiB."
+    exit 1
+fi
 "$emulator" -list-avds | grep -xF "$avd"
 "$emulator" -accel-check
 "$emulator" -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot \
-    -gpu swiftshader_indirect -accel on -memory 3072 -partition-size 2048 -no-metrics > "$root/emulator.log" 2>&1 &
+    -gpu swiftshader_indirect -accel on -memory 3072 -no-metrics > "$root/emulator.log" 2>&1 &
 pid=$!
 trap 'timeout 8 "$adb" -s emulator-5554 emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
 if ! timeout 260 bash -c '
@@ -91,7 +99,7 @@ fi
 test "$("$adb" -s emulator-5554 shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
 "$adb" -s emulator-5554 shell mkdir -p "$remote"
 "$adb" -s emulator-5554 push build-android/libstudio-classic-ct2-spike.so \
-    "$llvm/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" \
+    "$root/libc++_shared.so" \
     dex/qa.jar fixture/{mel.f32,expected.txt} "$remote/"
 "$adb" -s emulator-5554 push model "$remote/"
 timeout 120 "$adb" -s emulator-5554 shell -T \
