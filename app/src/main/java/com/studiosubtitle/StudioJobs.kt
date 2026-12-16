@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -76,6 +77,7 @@ data class StudioState(
     val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
+    val savedExtractedWav: String? = null,
 )
 
 private fun sha256(input: String): String = MessageDigest.getInstance("SHA-256")
@@ -219,6 +221,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val store = StudioStore(ctx)
     private val transfers = StudioModelTransfer(ctx, store.models)
     private val backups = StudioModelBackup(ctx, store)
+    private val automaticAudio by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) StudioAutomaticAudio(ctx) else null
+    }
     private val _modelAssets = MutableStateFlow<List<StudioBackupAsset>>(emptyList())
     internal val modelAssets = _modelAssets.asStateFlow()
     private val diagnostics = StudioDebugLog(ctx)
@@ -342,6 +347,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val track = english.getOrNull()
         _state.update { it.copy(active = p, pick = null, cues = cues, savedCues = store.hasCues(p.id),
             hasAudio = validAudio(p), hasRawJapanese = store.rawJapaneseSrt(p.id) != null,
+            savedExtractedWav = savedExtractedWav(p),
             englishTrack = track, englishStale = track?.matches(cues) == false,
             error = if (english.isFailure) "The saved English track could not be opened." else null, info = null) }
     }
@@ -620,7 +626,21 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         diagnostics.note("Normalized audio: " + debugElapsed(samples * 1000 / 16000))
         _state.update { if (it.active?.id == p.id) it.copy(hasAudio = true) else it }
         if (p.mode == StudioMode.EXTRACT) {
-            return "Audio is ready. Use Save audio to keep a copy."
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
+                return "Audio is ready. Use Save WAV to choose where to store it."
+            progress("Saving extracted WAV", null)
+            val export = try {
+                checkNotNull(automaticAudio).save(p.id, out, p.title, check) { fraction ->
+                    progress("Saving extracted WAV", fraction)
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                diagnostics.note("Automatic WAV save failed: " + error.javaClass.simpleName)
+                throw IllegalStateException("Audio is ready, but it couldn't be saved to Music. Use Export to pick a folder.", error)
+            }
+            _state.update { if (it.active?.id == p.id) it.copy(savedExtractedWav = export.name) else it }
+            return if (export.reused) "Already saved in Music/Studio Subtitle: " + export.name
+                else "Saved to Music/Studio Subtitle: " + export.name
         }
         check(missingModelFiles(selection).isEmpty()) { "Download the speech models first." }
         val passes = listOf(selection.preset to selection.sensitivity) +
@@ -837,6 +857,30 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 it.write(Subtitle.srt(track.cues).toByteArray(Charsets.UTF_8))
             } ?: error("Could not open the export destination.")
             _state.update { it.copy(info = "English SRT saved.") }
+        }
+    }
+
+    private fun savedExtractedWav(p: StudioProject): String? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && p.mode == StudioMode.EXTRACT)
+            automaticAudio?.savedName(p.id) else null
+
+    fun refreshExtractedWav() {
+        val project = _state.value.active?.takeIf { it.mode == StudioMode.EXTRACT } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val name = savedExtractedWav(project)
+            _state.update { if (it.active?.id == project.id && !it.running) it.copy(savedExtractedWav = name) else it }
+        }
+    }
+
+    fun deleteExtractedWav(projectId: String) {
+        val project = _state.value.active?.takeIf { it.id == projectId && it.mode == StudioMode.EXTRACT } ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        runWork("Deleting saved WAV") { check ->
+            check()
+            automaticAudio?.deleteSaved(project.id)
+            _state.update { if (it.active?.id == project.id)
+                it.copy(savedExtractedWav = null, info = "Saved WAV deleted. Original media and cached audio were kept.")
+                else it }
         }
     }
 

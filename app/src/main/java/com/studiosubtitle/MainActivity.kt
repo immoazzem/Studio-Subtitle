@@ -90,7 +90,10 @@ fun StudioApp(vm: StudioViewModel) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, context) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) notificationAllowed = studioNotificationsAllowed(context)
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationAllowed = studioNotificationsAllowed(context)
+                vm.refreshExtractedWav()
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -158,6 +161,8 @@ fun StudioApp(vm: StudioViewModel) {
         vm.saveEditorExport(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
     }
     val project = s.active
+    var deleteWav by rememberSaveable(project?.id) { mutableStateOf(false) }
+    val audioExportName = studioAudioExportName(project?.title)
     val liveJob = s.backgroundWork || s.downloading
     // A model download doesn't touch saved cues. A media job can replace
     // them, so leave Studio on the project screen until the job finishes.
@@ -273,7 +278,7 @@ fun StudioApp(vm: StudioViewModel) {
                         onChoose = vm::open, onGoStudio = { section = StudioSection.STUDIO },
                         onSave = ::saveFormattedFile, onShare = ::shareFormattedFile,
                         onRaw = { saveRaw.launch(shortName + ".raw.ja.srt") },
-                        onWav = { saveAudio.launch(shortName + ".wav") }, translationActions = translationActions)
+                        onWav = { saveAudio.launch(audioExportName) }, translationActions = translationActions)
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (editorVisible) {
                     key(project.id) {
@@ -329,19 +334,30 @@ fun StudioApp(vm: StudioViewModel) {
                             if (project.mode != StudioMode.EXTRACT) {
                                 ModelCard(s, ::startModelDownloads, onPresets = { section = StudioSection.PIPELINE })
                             }
-                            if (!needsModel) {
+                            if (!needsModel && (project.mode != StudioMode.EXTRACT || !s.hasAudio)) {
                                 Button(onClick = { if (s.savedCues) rerun = true else runMediaJob() },
                                     enabled = available, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                                     Text(when {
-                                        project.mode == StudioMode.EXTRACT -> if (s.hasAudio) "Check audio" else "Extract audio"
+                                        project.mode == StudioMode.EXTRACT -> "Extract audio"
                                         s.savedCues -> "Transcribe again"
                                         s.hasAudio -> "Transcribe saved audio"
                                         else -> "Transcribe"
                                     }, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            if (s.hasAudio) OutlinedButton(onClick = { saveAudio.launch(shortName + ".wav") },
-                                enabled = available, modifier = Modifier.fillMaxWidth()) { Text("Save audio as WAV") }
+                            val savedWav = s.savedExtractedWav
+                            if (project.mode == StudioMode.EXTRACT && savedWav != null) {
+                                Text("Music / Studio Subtitle / " + savedWav, style = MaterialTheme.typography.bodySmall)
+                                OutlinedButton(onClick = { deleteWav = true }, enabled = available,
+                                    modifier = Modifier.fillMaxWidth()) { Text("Delete saved WAV") }
+                            } else if (s.hasAudio) {
+                                OutlinedButton(onClick = {
+                                    if (project.mode == StudioMode.EXTRACT && android.os.Build.VERSION.SDK_INT >= 29) runMediaJob()
+                                    else saveAudio.launch(audioExportName)
+                                }, enabled = available, modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (project.mode == StudioMode.EXTRACT) "Save WAV" else "Save audio as WAV")
+                                }
+                            }
                             Text("Studio Subtitle keeps finished extraction for recovery, so you can skip it next time.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -349,6 +365,13 @@ fun StudioApp(vm: StudioViewModel) {
                 }
             }
         }
+        if (deleteWav && project != null && s.savedExtractedWav != null) AlertDialog(
+            onDismissRequest = { deleteWav = false },
+            title = { Text("Delete saved WAV?") },
+            text = { Text("Remove ${s.savedExtractedWav} from Music. The original media and cached audio stay in place.") },
+            confirmButton = { TextButton(onClick = { deleteWav = false; vm.deleteExtractedWav(project.id) }, enabled = available) { Text("Delete WAV") } },
+            dismissButton = { TextButton(onClick = { deleteWav = false }) { Text("Cancel") } },
+        )
         if (overlay && !studioEditorVisible) ModalBottomSheet(onDismissRequest = { overlay = false }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
                 StudioPerformanceMonitor()
@@ -362,7 +385,7 @@ fun StudioApp(vm: StudioViewModel) {
                 TextButton(onClick = { projectTools = false; section = StudioSection.PIPELINE }, enabled = available) { Text("Transcription presets") }
                 if (!s.modelsReady) TextButton(onClick = { projectTools = false; startModelDownloads() },
                     enabled = available) { Text("Download selected models") }
-                if (s.hasAudio) TextButton(onClick = { projectTools = false; saveAudio.launch(shortName + ".wav") },
+                if (s.hasAudio) TextButton(onClick = { projectTools = false; saveAudio.launch(audioExportName) },
                     enabled = available) { Text("Save audio as WAV") }
                 if (s.hasRawJapanese) TextButton(onClick = { projectTools = false; saveRaw.launch(shortName + ".raw.ja.srt") },
                     enabled = available) { Text("Save Raw Japanese SRT") }
