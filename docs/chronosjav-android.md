@@ -11,6 +11,10 @@ Reference: [WhisperJAV v1.10.4, commit 18d29a5](https://github.com/meizhong986/W
 
 A desktop comparison can explicitly select --mode qwen, --qwen-generator anime-whisper, --qwen-segmenter firered-vad, --qwen-scene none, --qwen-framer vad-grouped, --qwen-timestamp-mode vad_only, --qwen-timing-model none, and --qwen-regroup off. For Qwen use --qwen-generator qwen3 and --no-qwen-assembly-cleaner with the same timing choices. Android windowing and its weights still differ, so identical output is not expected.
 
+## Optional WhisperSeg detector
+
+The two **+ WhisperSeg** presets add the [upstream 119 MB WhisperSeg model](whisperseg-android.md) through Android ONNX Runtime. The FireRed presets above are unchanged. The optional WhisperSeg detector uses the same Android recognition weights and still does not implement Semantic scenes, TEN, or alternate desktop timing.
+
 ## Optional Japanese timing
 
 Choose either ChronosJAV recognizer in **Pipeline**, then select **Japanese forced alignment** and download the extra 232 MB model. For a two-pass setup the timing choice applies to both ChronosJAV passes, not other ASR paths. The default needs no extra model. The recognizer closes before timing loads. The progress display and background notification report the alignment stage and current cue separately. The first-pass Raw Japanese SRT keeps its original VAD timing and text regardless of this setting.

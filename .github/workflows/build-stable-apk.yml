@@ -47,6 +47,7 @@ jobs:
             :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
           python3 scripts/verify-android-native-optimization.py Release
           python3 scripts/verify-android-translator.py app/build/outputs/apk/release/app-release-unsigned.apk
+          python3 scripts/verify-android-whisperseg.py app/build/outputs/apk/release/app-release-unsigned.apk
       - name: Sign with owner key (no Gradle or dependency build steps)
         shell: bash
         env:

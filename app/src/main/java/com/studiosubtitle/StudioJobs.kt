@@ -202,6 +202,9 @@ object StudioModels {
     val vad = Model("firered-vad.gguf",
         "https://huggingface.co/cstr/firered-vad-GGUF/resolve/f965baa5daf11f6dbad5fd10068455666980c717/firered-vad.gguf",
         2357952, "72d37db1a5d2a9db386d1452b3f54d13f97bea79710105fc65acd050ea7db600")
+    val whisperSeg = Model("whisperseg-ja-asmr.onnx",
+        "https://huggingface.co/TransWithAI/Whisper-Vad-EncDec-ASMR-onnx/resolve/6ac29e2cbf2f4f8e9b639861766a8639dd666e9c/model.onnx",
+        119137398, "cd47513515766d57f740e3094440dbbca9ab87e026b9cf21540d7ad588c0e047")
     val japaneseAligner = Model("wav2vec2-large-xlsr-53-japanese-q4_k.gguf",
         "https://huggingface.co/cstr/wav2vec2-large-xlsr-53-japanese-GGUF/resolve/16c3b21fe7858426806f4bf795578497e0b5dad2/wav2vec2-large-xlsr-53-japanese-q4_k.gguf",
         231505920, "080cf27f2ab700a296ceb9bccd61275ec29424a7eb9a80009f3dd0b10d52f29b")
@@ -430,8 +433,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun missingModelFiles(state: StudioState): List<StudioModels.Model> {
         val presets = listOfNotNull(state.preset, state.secondPreset).distinct()
-        val speech = presets.filterNot { StudioModels.available(store.modelLocations(it.required), it.required) }
-            .flatMap { it.required }
+        val speech = presets.flatMap { preset ->
+            if (preset.usesWhisperSeg) preset.required.filterNot { model ->
+                StudioModels.isReady(store.modelLocations(listOf(model)), model)
+            } else if (StudioModels.available(store.modelLocations(preset.required), preset.required)) emptyList()
+            else preset.required
+        }
         val aligner = StudioModels.japaneseAligner
         val alignerMissing = presets.any { chronosTimingModel(it, state.chronosAlign) != null } &&
             !StudioModels.isReady(store.modelLocations(listOf(aligner)), aligner)
@@ -629,7 +636,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         var fallbackTotal = 0
         fun runPass(index: Int): List<Cue> {
             val (preset, sensitivity) = passes[index]
-            val readyDir = store.modelLocations(preset.required)
+            val readyDir = store.modelLocations(if (preset.usesWhisperSeg) listOf(preset.model) else preset.required)
             val pass = if (passes.size == 2) " · Pass " + (index + 1) + " of 2" else ""
             progress("Preparing speech engine" + pass, null)
             var previousPhase: NativeSpeechPhase? = null
@@ -637,7 +644,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             var lastFraction: Float? = null
             fun showPhase(phase: NativeSpeechPhase) {
                 val label = when (phase) {
-                    NativeSpeechPhase.DETECT -> "Detecting speech"
+                    NativeSpeechPhase.DETECT -> "Detecting speech · " + preset.detectorLabel
                     NativeSpeechPhase.LOAD_MODEL -> "Loading " + preset.label
                     NativeSpeechPhase.RECOGNIZE -> "Transcribing Japanese speech"
                     NativeSpeechPhase.ALIGN -> "Aligning Japanese subtitles"
@@ -646,6 +653,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             }
             return NativeAsr.transcribe(out, File(readyDir, preset.model.name), {}, check,
                 recipe = preset.recipe, sensitivity = sensitivity, chronosDropNonverbal = selection.chronosDropNonverbal,
+                whisperSegModel = StudioModels.whisperSeg.takeIf { preset.usesWhisperSeg }?.let {
+                    File(store.modelLocations(listOf(it)), it.name)
+                },
                 onRawCues = if (index == 0) ({ rawFirst = it }) else null,
                 onRecognized = if (index == 0) ({ newCues ->
                     _state.update { current -> current.copy(liveTranscript = current.liveTranscript?.append(newCues)) }

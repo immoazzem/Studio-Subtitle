@@ -72,7 +72,8 @@ internal fun StudioPipelineWorkspace(
                         if (state.preset.recipe.isChronos || secondModel?.recipe?.isChronos == true)
                             Text(if (state.chronosAlign) "ChronosJAV timing · Japanese forced alignment" else "ChronosJAV timing · VAD-only",
                                 style = MaterialTheme.typography.bodySmall)
-                        Text("Japanese audio → FireRed speech detection → local transcription → subtitles",
+                        val detectors = listOfNotNull(state.preset.detectorLabel, secondModel?.detectorLabel).distinct()
+                        Text("Japanese audio → " + detectors.joinToString(" + ") + " → local transcription → subtitles",
                             style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = onModelBackups) { Text("Model backups") }
                     }
@@ -132,12 +133,14 @@ internal fun StudioPipelineWorkspace(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 PresetStage(if (editingSecond) "PASS 2 / CHRONOSJAV" else "PASS 1 / CHRONOSJAV")
-                Text("Native Android preview · FireRedVAD", style = MaterialTheme.typography.titleSmall)
+                Text("Native Android preview · FireRedVAD or WhisperSeg", style = MaterialTheme.typography.titleSmall)
                 Text("Both engines produce one Japanese subtitle per detected speech group. Choose how to time those cues below.",
                     style = MaterialTheme.typography.bodySmall)
                 StudioPreset.entries.filter { it.recipe.isChronos }.forEach { preset ->
                     PresetOption(selectedPreset == preset, { choosePreset(preset) }, enabled = canConfigure) {
                         PresetStage("${preset.format}  /  ${preset.sizeMb} MB")
+                        if (preset.usesWhisperSeg) Text("WhisperSeg detector · 119 MB shared by both recognizers",
+                            style = MaterialTheme.typography.labelSmall)
                         Text(preset.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(preset.summary(), style = MaterialTheme.typography.bodySmall)
                     }
@@ -196,8 +199,10 @@ internal fun StudioPipelineWorkspace(
                     PresetStage("AUDIO / 16 KHZ MONO")
                     Text("This app extracts the selected track once and reuses the cached audio for both passes. Model inference runs offline after the first download.",
                         style = MaterialTheme.typography.bodySmall)
-                    PresetStage("DETECTION / FIREREDVAD")
-                    Text("FireRed detects speech before transcription. Conservative / Balanced / Aggressive thresholds: 0.50 / 0.40 / 0.30.",
+                    PresetStage("DETECTION / " + (selectedPreset?.detectorLabel ?: "FireRedVAD").uppercase())
+                    Text(if (selectedPreset?.usesWhisperSeg == true)
+                        "WhisperSeg detects quiet Japanese speech. Sensitivity changes the detector rules for the selected recognizer."
+                        else "FireRed detects speech before transcription. Conservative / Balanced / Aggressive thresholds: 0.50 / 0.40 / 0.30.",
                         style = MaterialTheme.typography.bodySmall)
                     PresetStage("TIMING / " + if (selectedPreset == StudioPreset.AnimeQ5 || selectedPreset?.recipe?.isChronos == true)
                         "SPEECH GROUPS" else "MODEL TIMESTAMPS")
@@ -208,7 +213,7 @@ internal fun StudioPipelineWorkspace(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 5.dp))
                 PresetStage("DESKTOP FEATURES / NOT AVAILABLE ON ANDROID")
-                Text("ChronosJAV WhisperSeg/TEN, semantic scene detection and Whisper timestamp-model timing; classic Balanced/Fidelity/Fast/Faster, Transformers, and other GGUF engines.",
+                Text("ChronosJAV TEN, semantic scene detection and Whisper timestamp-model timing; classic Balanced/Fidelity/Fast/Faster, Transformers, and other GGUF engines.",
                     style = MaterialTheme.typography.bodySmall)
                 Text("These Android recipes use fixed analysis windows instead of the original desktop semantic scenes.",
                     style = MaterialTheme.typography.bodySmall)
@@ -252,6 +257,8 @@ private fun StudioPreset.summary(): String = when (this) {
     StudioPreset.KotobaF16 -> "Unquantized Japanese-focused weights; this is the desktop Kotoba model default."
     StudioPreset.AnimeQ5 -> "Original lightweight Android Anime-Whisper path; distinct from ChronosJAV."
     StudioPreset.ChronosAnimeQ5 -> "Text-only Anime-Whisper with ChronosJAV grouping and Anime-specific cleanup. Reuses an installed Anime Q5 weight."
+    StudioPreset.ChronosAnimeWhisperSeg -> "Same Anime Q5 weights, with the original WhisperSeg detector. Semantic scenes are not yet available."
+    StudioPreset.ChronosQwenWhisperSeg -> "Same Qwen3-ASR weights, with the original WhisperSeg detector. Semantic scenes are not yet available."
     StudioPreset.ChronosQwenQ4 -> "Qwen3-ASR text recognition with ChronosJAV speech grouping. Larger download and more CPU/RAM than Anime Q5."
 }
 

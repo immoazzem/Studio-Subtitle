@@ -555,7 +555,7 @@ private fun ModelCard(s: StudioState, download: () -> Unit, onPresets: () -> Uni
             if (s.secondPreset != null) Text("Pass 2: " + s.secondPreset.label + " · " + s.mergeStrategy.id)
             Text(if (s.modelsReady) "Models ready for offline use"
                 else "One-time setup · " + listOfNotNull(s.preset, s.secondPreset).distinct()
-                    .sumOf { it.sizeMb } + " MB for selected weights, plus FireRedVAD")
+                    .sumOf { it.sizeMb } + " MB for selected weights, plus speech detection models")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = onPresets) { Text(if (s.running || s.downloading) "View preset" else "Choose preset") }
                 if (!s.modelsReady) TextButton(onClick = download, enabled = !s.running && !s.downloading) {
