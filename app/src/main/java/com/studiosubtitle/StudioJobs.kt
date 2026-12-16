@@ -74,7 +74,7 @@ data class StudioState(
     val englishTrack: StudioEnglishTrack? = null, val englishStale: Boolean = false,
     val translationModelReady: Boolean = false,
     val translating: Boolean = false, val modelCopyActive: Boolean = false,
-    val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
+    val queueActive: Boolean = false, val jobControl: StudioJobControl = StudioJobControl.UNAVAILABLE,
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
     val savedExtractedWav: String? = null,
@@ -262,6 +262,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     ))
     val state = _state.asStateFlow()
     private var work: Job? = null
+    private val pauseGate = StudioPauseGate { phase -> _state.update { it.copy(jobControl = phase) } }
     private val revisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     init {
@@ -280,7 +281,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun runWork(initial: String, background: Boolean = false, translating: Boolean = false,
-        modelCopy: Boolean = false, action: suspend (check: () -> Unit) -> Unit) {
+        modelCopy: Boolean = false, pausable: Boolean = false, action: suspend (check: () -> Unit) -> Unit) {
         if (_state.value.running || _state.value.downloading || work?.isActive == true || watcher?.isActive == true) return
         _state.update { current ->
             current.copy(running = true, backgroundWork = background, translating = translating, modelCopyActive = modelCopy,
@@ -288,13 +289,14 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 jobTrace = if (background) listOf(StudioJobEvent(0, initial)) else current.jobTrace,
                 stage = initial, progress = null, error = null, info = null, liveTranscript = null)
         }
+        pauseGate.begin(pausable)
         work = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             val scope = coroutineContext
             if (background) diagnostics.begin(initial, _state.value)
             var outcome = "Finished"
             try {
                 scope.ensureActive()
-                action { scope.ensureActive() }
+                action { pauseGate.checkpoint { scope.ensureActive() } }
             }
             catch (_: CancellationException) {
                 outcome = "Cancelled"
@@ -313,6 +315,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(error = "The native engine could not load on this device. Use the ARM64 APK.") }
             }
             finally {
+                pauseGate.finish()
                 if (background) diagnostics.finish(outcome)
                 _state.update { current ->
                     val finish = current.error?.let { "Stopped: " + it } ?: current.info ?: "Processing finished"
@@ -612,7 +615,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun start() {
         val selection = _state.value
         val p = selection.active ?: return
-        runWork("Preparing audio", background = true) { check ->
+        runWork("Preparing audio", background = true, pausable = true) { check ->
             val result = processProject(p, selection, check)
             _state.update { it.copy(info = result) }
         }
@@ -753,9 +756,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         _state.value.projects.firstOrNull { it.id == id }?.let(::open)
     }
 
-    fun pauseBatch() {
-        _state.update { if (it.queueActive) it.copy(queuePauseRequested = !it.queuePauseRequested) else it }
-    }
+    fun togglePause() = pauseGate.toggle()
 
     fun runBatch() {
         val selection = _state.value
@@ -764,12 +765,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(error = "Download the selected speech models in Pipeline first.") }
             return
         }
-        runWork("Starting batch queue", background = true) { check ->
-            _state.update { it.copy(queueActive = true, queuePauseRequested = false) }
+        runWork("Starting batch queue", background = true, pausable = true) { check ->
+            _state.update { it.copy(queueActive = true) }
             var completed = 0
             var failed = 0
             try {
-                while (!_state.value.queuePauseRequested) {
+                while (true) {
                     check()
                     val item = withContext(NonCancellable) { queue.claimNext() } ?: break
                     try {
@@ -802,15 +803,14 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                         throw e
                     }
                 }
-                val label = if (_state.value.queuePauseRequested) "Batch paused" else "Batch finished"
-                _state.update { it.copy(info = "$label · $completed finished, $failed failed") }
+                _state.update { it.copy(info = "Batch finished · $completed finished, $failed failed") }
             } finally {
-                _state.update { it.copy(queueActive = false, queuePauseRequested = false) }
+                _state.update { it.copy(queueActive = false) }
             }
         }
     }
 
-    fun cancel() { work?.cancel() }
+    fun cancel() { pauseGate.stop { work?.cancel() } }
     fun updateCues(cues: List<Cue>) {
         val id = _state.value.active?.id ?: return
         val rev = (revisions[id] ?: 0L) + 1L
@@ -833,7 +833,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (source.isEmpty()) return
         require(contextLines in setOf(0, 2, 4))
         val originalRevision = studioCueFingerprint(source)
-        runWork("Loading the English translation model", background = true, translating = true) { check ->
+        runWork("Loading the English translation model", background = true, translating = true, pausable = true) { check ->
             check(translationModelReady()) { "Download the offline English translation model first." }
             val model = StudioTranslationModel.file
             diagnostics.note("Offline text translation · " + StudioTranslationModel.label + " · " + source.size + " cues")

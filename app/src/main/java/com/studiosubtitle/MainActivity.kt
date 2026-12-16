@@ -220,7 +220,10 @@ fun StudioApp(vm: StudioViewModel) {
             containerColor = StudioBase,
             bottomBar = {
                 Column {
-                    if (liveJob) StudioLiveJobStrip(s.stage, s.progress, s.downloading, onDetails = { jobDetails = true })
+                    if (liveJob) {
+                        StudioLiveJobStrip(s.stage, s.progress, s.downloading, onDetails = { jobDetails = true })
+                        StudioJobActions(s, vm::togglePause, vm::cancel)
+                    }
                     StudioNavigation(section) { section = it }
                 }
             },
@@ -248,13 +251,13 @@ fun StudioApp(vm: StudioViewModel) {
                     }
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (section == StudioSection.QUEUE) {
-                    StudioQueueScreen(batch, s.queueActive, s.queuePauseRequested,
+                    StudioQueueScreen(batch, s.queueActive, s.jobControl,
                         onAdd = { mode ->
                             batchMode = mode
                             multiPicker.launch(if (mode == StudioQueueMode.VIDEO) arrayOf("video/*") else arrayOf("audio/*"))
                         },
                         onStart = { vm.runBatch(); maybeAskForJobNotifications() },
-                        onPause = vm::pauseBatch, onRetry = vm::retryBatch, onRemove = vm::removeBatch,
+                        onPause = vm::togglePause, onRetry = vm::retryBatch, onRemove = vm::removeBatch,
                         onOpenCompleted = { id ->
                             if (available) {
                                 vm.openProjectById(id)
@@ -262,7 +265,7 @@ fun StudioApp(vm: StudioViewModel) {
                             }
                         }, busyElsewhere = !available && !s.queueActive, stage = s.stage,
                         progress = s.progress, jobInfo = s.info, jobError = s.error,
-                        onCancelCurrent = if (s.queueActive) vm::cancel else null) {
+                        onCancelCurrent = if (s.queueActive && s.jobControl != StudioJobControl.STOPPING) vm::cancel else null) {
                         TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
                         if (s.queueActive && jobMonitor) StudioPerformanceMonitor()
                         if (s.queueActive && !notificationAllowed) TextButton(onClick = {
@@ -479,8 +482,9 @@ fun StudioApp(vm: StudioViewModel) {
                     TextButton(onClick = { jobDetails = false }, modifier = Modifier.align(Alignment.End).padding(end = 12.dp)) {
                         Text("Back to workspace")
                     }
+                    StudioJobActions(s, vm::togglePause, vm::cancel)
                     StudioProgressScreen(stage = s.stage, progress = s.progress,
-                        onCancel = if (s.backgroundWork) vm::cancel else null,
+                        onCancel = null,
                         modifier = Modifier.heightIn(max = 550.dp),
                         notificationAvailable = notificationAllowed && tracking,
                         startedMs = s.jobStartedMs, download = s.downloading, translateOnly = s.translating,
@@ -608,4 +612,28 @@ private fun studioNotificationsAllowed(context: Context): Boolean {
     return settings.areNotificationsEnabled() &&
         settings.getNotificationChannel(StudioBackgroundService.CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE &&
         (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+}
+
+@Composable
+private fun StudioJobActions(state: StudioState, onPause: () -> Unit, onStop: () -> Unit) {
+    if (state.downloading) {
+        Text("Model downloads are managed by Android.", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    if (!state.backgroundWork) return
+    val phase = state.jobControl
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        when (phase) {
+            StudioJobControl.PAUSING -> Text("Pausing…", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            StudioJobControl.PAUSED -> Text("Paused", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            StudioJobControl.STOPPING -> Text("Stopping…", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            else -> Spacer(Modifier.weight(1f))
+        }
+        if (phase == StudioJobControl.RUNNING || phase == StudioJobControl.PAUSED || phase == StudioJobControl.PAUSING) {
+            TextButton(onClick = onPause) { Text(if (phase == StudioJobControl.RUNNING) "Pause" else "Resume") }
+        }
+        TextButton(onClick = onStop, enabled = phase != StudioJobControl.STOPPING) { Text("Stop") }
+    }
 }
