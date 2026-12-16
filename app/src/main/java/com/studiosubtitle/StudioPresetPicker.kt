@@ -31,6 +31,7 @@ internal fun StudioPipelineWorkspace(
     onChronosWhisperTiming: () -> Unit,
     onChronosCombinedTiming: () -> Unit,
     onSemanticScenes: (Boolean) -> Unit,
+    onAuditokScenes: () -> Unit,
     onModelBackups: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -165,13 +166,18 @@ internal fun StudioPipelineWorkspace(
                     }
                     if (selectedPreset?.usesWhisperSeg == true) {
                         PresetStage("SCENE DETECTION / WHISPERSEG PASSES")
-                        PresetOption(!state.semanticScenes, { onSemanticScenes(false) }, enabled = canConfigure) {
+                        PresetOption(!state.semanticScenes && !state.auditokScenes, { onSemanticScenes(false) }, enabled = canConfigure) {
                             Text("Fixed analysis windows", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text("Current default. No scene clustering.", style = MaterialTheme.typography.bodySmall)
                         }
-                        PresetOption(state.semanticScenes, { onSemanticScenes(true) }, enabled = canConfigure) {
+                        PresetOption(state.semanticScenes && !state.auditokScenes, { onSemanticScenes(true) }, enabled = canConfigure) {
                             Text("Semantic scenes · Preview", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text("WhisperJAV scene clustering with padded audio and source timing. Applies to WhisperSeg passes only. Very long recordings may need fixed windows.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        PresetOption(state.auditokScenes, onAuditokScenes, enabled = canConfigure) {
+                            Text("Auditok silence scenes · Preview", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("Find chapters by silence, then split longer chapters in a second pass. No extra model. Applies to WhisperSeg passes only.",
                                 style = MaterialTheme.typography.bodySmall)
                         }
                     }
