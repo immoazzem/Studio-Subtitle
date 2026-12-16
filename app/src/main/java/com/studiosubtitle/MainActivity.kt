@@ -296,7 +296,8 @@ fun StudioApp(vm: StudioViewModel) {
                             onShareFormat = ::shareFormattedFile, subtitleActions = translationActions)
                     }
                     if (overlay) ModalBottomSheet(onDismissRequest = { overlay = false }) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
+                        Column(Modifier.fillMaxWidth().heightIn(max = 620.dp).verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
                             StudioPerformanceMonitor()
                             TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
                         }
@@ -373,7 +374,8 @@ fun StudioApp(vm: StudioViewModel) {
             dismissButton = { TextButton(onClick = { deleteWav = false }) { Text("Cancel") } },
         )
         if (overlay && !studioEditorVisible) ModalBottomSheet(onDismissRequest = { overlay = false }) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
+            Column(Modifier.fillMaxWidth().heightIn(max = 620.dp).verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
                 StudioPerformanceMonitor()
                 TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
             }

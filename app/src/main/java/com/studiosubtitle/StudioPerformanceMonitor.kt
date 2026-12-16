@@ -44,12 +44,20 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private data class PerfReading(
-    val cpu: Double?, val gpu: Int?, val pssMiB: Long?, val freeMiB: Long?, val totalMiB: Long?,
-    val level: Int?, val plugged: Boolean?, val batteryC: Double?, val thermal: String?
+    val cpu: Double?, val logicalCores: Int?, val gpu: Int?, val pssMiB: Long?, val freeMiB: Long?, val totalMiB: Long?,
+    val level: Int?, val charging: String?, val batteryC: Double?, val thermal: String?
 )
 
 internal fun studioCpuPercent(cpuMs: Long, wallMs: Long): Double? =
     if (cpuMs < 0 || wallMs <= 0) null else cpuMs * 100.0 / wallMs
+
+internal fun studioCoreEquivalent(cpuPercent: Double?): Double? =
+    cpuPercent?.takeIf { it.isFinite() && it >= 0 }?.div(100.0)
+
+internal fun studioCpuCapacityFraction(cpuPercent: Double?, logicalCores: Int?): Float? {
+    val cores = logicalCores?.takeIf { it > 0 } ?: return null
+    return studioCoreEquivalent(cpuPercent)?.div(cores)?.coerceIn(0.0, 1.0)?.toFloat()
+}
 
 // Vendor-specific read-only value when the stock Android app sandbox permits it.
 private fun deviceGpuLoad(): Int? = runCatching {
@@ -59,12 +67,12 @@ private fun deviceGpuLoad(): Int? = runCatching {
 
 private fun thermalLabel(status: Int): String? = when (status) {
     PowerManager.THERMAL_STATUS_NONE -> "NORMAL"
-    PowerManager.THERMAL_STATUS_LIGHT -> "WARM"
+    PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
     PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
     PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
     PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
     PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
-    PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN RISK"
+    PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
     else -> null
 }
 
@@ -74,6 +82,14 @@ private fun readPerformance(context: Context, cpu: Double?, cachedPss: Long?, me
     val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
     val temp = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
     val plugged = battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1)?.takeIf { it >= 0 }?.let { it != 0 }
+    val charging = when (battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)) {
+        BatteryManager.BATTERY_STATUS_CHARGING -> "Charging"
+        BatteryManager.BATTERY_STATUS_FULL -> "Full"
+        BatteryManager.BATTERY_STATUS_DISCHARGING -> "Discharging"
+        BatteryManager.BATTERY_STATUS_NOT_CHARGING -> if (plugged == true) "Plugged in · not charging" else "Not charging"
+        else -> when (plugged) { true -> "Plugged in"; false -> "On battery"; null -> null }
+    }
+    val logicalCores = Runtime.getRuntime().availableProcessors().takeIf { it > 0 }
     val pss = if (measurePss) runCatching { Debug.getPss().takeIf { it > 0 }?.div(1024L) }.getOrNull() else cachedPss
     val memory = runCatching {
         context.getSystemService(ActivityManager::class.java)?.let { manager ->
@@ -83,9 +99,9 @@ private fun readPerformance(context: Context, cpu: Double?, cachedPss: Long?, me
     val thermal = if (Build.VERSION.SDK_INT >= 29) runCatching {
         context.getSystemService(PowerManager::class.java)?.currentThermalStatus?.let(::thermalLabel)
     }.getOrNull() else null
-    return PerfReading(cpu, deviceGpuLoad(), pss, memory?.availMem?.div(1048576), memory?.totalMem?.div(1048576),
+    return PerfReading(cpu, logicalCores, deviceGpuLoad(), pss, memory?.availMem?.div(1048576), memory?.totalMem?.div(1048576),
         if (scale > 0 && level in 0..scale) (level * 100.0 / scale).roundToInt() else null,
-        plugged, temp.takeIf { it in -500..1500 }?.div(10.0), thermal)
+        charging, temp.takeIf { it in -500..1500 }?.div(10.0), thermal)
 }
 
 @Composable
@@ -98,6 +114,7 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
     val ram = remember { mutableStateListOf<Float>() }
     LaunchedEffect(context, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            sample = null
             var previousCpu = Process.getElapsedCpuTime()
             var previousWall = SystemClock.elapsedRealtime()
             var tick = 0
@@ -115,8 +132,8 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
                 val result = withContext(Dispatchers.IO) { readPerformance(context, cpuLoad, pss, measurePss) }
                 pss = result.pssMiB
                 sample = result
-                result.cpu?.let {
-                    cpu.add((it / (Runtime.getRuntime().availableProcessors().coerceAtLeast(1) * 100.0)).toFloat().coerceIn(0f, 1f))
+                studioCpuCapacityFraction(result.cpu, result.logicalCores)?.let {
+                    cpu.add(it)
                     if (cpu.size > 24) cpu.removeAt(0)
                 }
                 result.gpu?.let {
@@ -124,6 +141,7 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
                     if (gpu.size > 24) gpu.removeAt(0)
                 }
                 if (result.gpu == null) gpu.clear()
+                if (result.pssMiB == null) ram.clear()
                 if (measurePss && result.pssMiB != null && (result.totalMiB ?: 0L) > 0) {
                     ram.add((result.pssMiB.toFloat() / requireNotNull(result.totalMiB)).coerceIn(0f, 1f))
                     if (ram.size > 24) ram.removeAt(0)
@@ -152,43 +170,77 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Box(Modifier.size(6.dp).background(green, CircleShape))
-                Text(s?.thermal ?: if (s == null) "STARTING" else "LIVE", color = green, fontSize = 10.sp,
+                Text(if (s == null) "STARTING" else "LIVE", color = green, fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            PerfTile(Modifier.weight(1f), "APP CPU", s?.cpu?.let { "${it.roundToInt()}%" } ?: "—",
-                "100% = one core", blue, cpu.toList())
-            PerfTile(Modifier.weight(1f), "GPU LOAD", s?.gpu?.let { "$it%" } ?: "Unavailable",
-                if (s?.gpu != null) "Device-wide" else "No readable counter", purple, gpu.toList())
-            PerfTile(Modifier.weight(1f), "APP RAM", s?.pssMiB?.let { "$it MiB" } ?: "—",
-                if (s?.freeMiB != null && s.totalMiB != null && s.totalMiB > 0)
-                    String.format(Locale.ROOT, "%.1f GiB free", s.freeMiB / 1024.0) else "App PSS", green, ram.toList())
+        val missing = if (s == null) "Sampling…" else "Unavailable"
+        val cores = s?.logicalCores
+        val capacity = studioCpuCapacityFraction(s?.cpu, cores)
+        val equivalents = studioCoreEquivalent(s?.cpu)
+        val availableFraction = s?.freeMiB?.let { free ->
+            s?.totalMiB?.takeIf { it > 0 }?.let { (free.toFloat() / it).coerceIn(0f, 1f) }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            PerfTile(Modifier.weight(1f), "BATTERY", s?.level?.let { "$it%" } ?: "—",
-                when (s?.plugged) { true -> "Plugged in"; false -> "On battery"; null -> "Power status" }, amber,
-                fraction = s?.level?.div(100f))
-            PerfTile(Modifier.weight(1f), "BATTERY TEMP", s?.batteryC?.let { String.format(Locale.ROOT, "%.1f °C", it) } ?: "—",
-                "Battery sensor", coral)
+        val tiles = listOf(
+            Metric("APP CPU", capacity?.let { "${(it * 100).roundToInt()}%" } ?: missing,
+                s?.cpu?.let { "${it.roundToInt()}% of one core before normalization" }
+                    ?: "Share of available CPU capacity", blue, cpu.toList()),
+            Metric("CPU CORES", equivalents?.let { String.format(Locale.ROOT, "%.2f", it) } ?: missing,
+                "App core equivalents · ${cores?.toString() ?: "—"} logical available", blue),
+            Metric("DEVICE GPU", s?.gpu?.let { "$it%" } ?: missing,
+                if (s?.gpu == null) "No readable device counter" else "Device-wide · not app GPU", purple, gpu.toList()),
+            Metric("APP RAM", s?.pssMiB?.let { "$it MiB" } ?: missing,
+                "App PSS (shared memory apportioned)", green, ram.toList()),
+            Metric("SYSTEM RAM", s?.freeMiB?.let { gib(it) } ?: missing,
+                s?.totalMiB?.let { "Available of ${gib(it)} total" } ?: "Available / total", green, fraction = availableFraction),
+            Metric("BATTERY", s?.level?.let { "$it%" } ?: missing,
+                s?.charging ?: "Charging status unavailable", amber, fraction = s?.level?.div(100f)),
+            Metric("BATTERY TEMP", s?.batteryC?.let { String.format(Locale.ROOT, "%.1f °C", it) } ?: missing,
+                "Battery sensor · not CPU temperature", coral),
+            Metric("THERMAL STATUS", s?.thermal ?: missing,
+                "Android system thermal status", if (s?.thermal == "NORMAL") green else coral),
+        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = when {
+                maxWidth >= 680.dp -> 4
+                maxWidth >= 510.dp -> 3
+                maxWidth >= 260.dp -> 2
+                else -> 1
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                tiles.chunked(columns).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { tile ->
+                            PerfTile(Modifier.weight(1f), tile.label, tile.value, tile.note, tile.color,
+                                tile.history, tile.fraction)
+                        }
+                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
         }
     }
 }
+
+private fun gib(mib: Long): String = String.format(Locale.ROOT, "%.1f GiB", mib / 1024.0)
+
+private data class Metric(val label: String, val value: String, val note: String, val color: Color,
+                          val history: List<Float> = emptyList(), val fraction: Float? = null)
 
 @Composable
 private fun PerfTile(modifier: Modifier, label: String, value: String, note: String, color: Color,
                      history: List<Float> = emptyList(), fraction: Float? = null) {
     val shape = RoundedCornerShape(13.dp)
     Column(modifier.background(Color(0xFF17212F), shape).border(1.dp, color.copy(alpha = .21f), shape)
-        .heightIn(min = 85.dp).padding(horizontal = 8.dp, vertical = 8.dp),
+        .heightIn(min = 104.dp).padding(horizontal = 10.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(label, color = color, fontSize = 9.sp, letterSpacing = .5.sp, fontWeight = FontWeight.Bold,
+        Text(label, color = color, fontSize = 10.sp, letterSpacing = .5.sp, fontWeight = FontWeight.Bold,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(value, color = Color(0xFFF6F8FF), fontFamily = FontFamily.Monospace,
-            fontSize = if (value.length > 9) 11.sp else 15.sp, fontWeight = FontWeight.Medium,
+            fontSize = if (value.length > 9) 14.sp else 20.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(note, color = Color(0xFFAFBDD0), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Canvas(Modifier.fillMaxWidth().height(11.dp)) {
+        Text(note, color = Color(0xFFAFBDD0), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (history.size >= 2 || fraction != null) Canvas(Modifier.fillMaxWidth().height(11.dp)) {
             if (history.size >= 2) {
                 val p = Path()
                 history.forEachIndexed { i, y ->
