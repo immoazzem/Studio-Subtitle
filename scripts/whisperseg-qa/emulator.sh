@@ -19,6 +19,6 @@ for f in whisperseg-ja-asmr.onnx ja-fixture.wav; do
 done
 "${adb[@]}" shell svc wifi disable
 "${adb[@]}" shell svc data disable
-timeout 150 "${adb[@]}" shell am instrument -w "$pkg/.WhisperSegAndroidSmoke" | tee whisperseg-emulator-results/detector.log
+timeout 150 "${adb[@]}" shell am instrument -w -r "$pkg/.WhisperSegAndroidSmoke" | tee whisperseg-emulator-results/detector.log
 grep -Fq 'PASS: real WhisperSeg ONNX CPU detected' whisperseg-emulator-results/detector.log
 grep -Fq 'INSTRUMENTATION_CODE: -1' whisperseg-emulator-results/detector.log
