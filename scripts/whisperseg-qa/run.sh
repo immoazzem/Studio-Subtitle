@@ -5,7 +5,7 @@ d="$(mktemp -d)"
 trap 'rm -rf "$d"' EXIT
 cp scripts/whisperseg-qa/HostFrontend.kt scripts/whisperseg-qa/WhisperSegSmoke.kt scripts/whisperseg-qa/reference.py "$d/"
 cd "$d"
-m=https://repo.maven.apache.org/maven2
+m=https://maven-central.storage-download.googleapis.com/maven2
 hf=https://huggingface.co
 model="$hf/TransWithAI/Whisper-Vad-EncDec-ASMR-onnx/resolve/6ac29e2cbf2f4f8e9b639861766a8639dd666e9c/model.onnx"
 fixture="$hf/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/test_wavs/ja.wav"
@@ -25,7 +25,9 @@ curl -fsSL --retry 2 --max-time 180 "$model" -o model.onnx & pids+=($!)
 curl -fsSL --retry 2 --max-time 90 "$fixture" -o ja-fixture.wav & pids+=($!)
 curl -fsSL --retry 2 --max-time 120 "$m/com/microsoft/onnxruntime/onnxruntime/1.32.0/onnxruntime-1.32.0.jar" -o ort.jar & pids+=($!)
 curl -fsSL --retry 2 --max-time 120 "$m/com/microsoft/onnxruntime/onnxruntime-android/1.32.0/onnxruntime-android-1.32.0.aar" -o ort.aar & pids+=($!)
-for pid in "${pids[@]}"; do wait "$pid"; done
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+if [[ "$failed" != 0 ]]; then ls -lh kt .; exit 1; fi
 echo 'cd47513515766d57f740e3094440dbbca9ab87e026b9cf21540d7ad588c0e047  model.onnx' | sha256sum -c -
 echo '460bd8dccb0d2a5f4e29c628f837be4082d13defc64c3fc21dd1b6bb0e119095  ja-fixture.wav' | sha256sum -c -
 mkdir elf
