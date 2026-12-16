@@ -160,3 +160,13 @@ else
     echo 'One or more Classic long product checks failed; raw instrumentation output withheld.' >&2
     exit 1
 fi
+# Product long assertions passed. The exact short SAF regression starts fresh via pm clear.
+# Match the known-good touch coordinates of the pinned system-picker test.
+timeout 15 "$adb" -s "$ANDROID_SERIAL" shell input keyevent KEYCODE_WAKEUP
+timeout 15 "$adb" -s "$ANDROID_SERIAL" shell wm dismiss-keyguard
+timeout 15 "$adb" -s "$ANDROID_SERIAL" shell wm size 900x1950
+timeout 15 "$adb" -s "$ANDROID_SERIAL" shell wm density 360
+for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+    timeout 15 "$adb" -s "$ANDROID_SERIAL" shell settings put global "$scale" 0
+done
+PATH="$(dirname "$adb"):$PATH" bash "$here/run-short-saf-qa.sh" "$root/target.apk" "$root/payload" "$root/short-saf"

@@ -11,7 +11,7 @@ jobs:
   android-x86_64-art:
     if: ${{ github.event.repository.private && github.ref == 'refs/heads/test/studio-classic-long-release-x86' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
