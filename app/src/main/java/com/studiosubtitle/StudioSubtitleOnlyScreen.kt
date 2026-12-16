@@ -37,7 +37,8 @@ internal fun StudioSubtitleOnlyScreen(
     cues: List<Cue>,
     enabled: Boolean,
     onBack: () -> Unit,
-    onCuesChanged: (List<Cue>) -> Unit,
+    saving: Boolean,
+    onSaveCue: (Int, Cue, String, (String?) -> Unit) -> Unit,
     translationActions: @Composable () -> Unit,
 ) {
     var editing by remember(project.id) { mutableStateOf<Int?>(null) }
@@ -74,23 +75,27 @@ internal fun StudioSubtitleOnlyScreen(
     }
     val index = editing
     val cue = index?.let { cues.getOrNull(it) }
-    if (index != null && cue != null && enabled) {
-        var draft by remember(project.id, index, cue.text) { mutableStateOf(cue.text) }
-        val valid = draft.isNotBlank() && draft.toByteArray(Charsets.UTF_8).size <= 4096
-        AlertDialog(onDismissRequest = { editing = null },
+    if (index != null && cue != null) {
+        var draft by remember(project.id, index) { mutableStateOf(cue.text) }
+        var saveError by remember(project.id, index) { mutableStateOf<String?>(null) }
+        val valid = studioSubtitleEditTextValid(draft)
+        AlertDialog(onDismissRequest = { if (!saving) editing = null },
             title = { Text("Edit cue ${index + 1}") },
             text = {
-                OutlinedTextField(draft, { draft = it }, label = { Text("Japanese text") },
+                OutlinedTextField(draft, { draft = it; saveError = null }, label = { Text("Japanese text") },
+                    enabled = enabled && !saving,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 260.dp),
-                    maxLines = 8, isError = !valid,
-                    supportingText = { Text(if (valid) "The cue’s timing stays the same."
+                    maxLines = 8, isError = !valid || saveError != null,
+                    supportingText = { Text(saveError ?: if (valid) "The cue’s timing stays the same."
                         else "Enter text up to 4,096 bytes.") })
             },
-            confirmButton = { TextButton(enabled = valid, onClick = {
-                if (draft != cue.text) onCuesChanged(cues.toMutableList().apply { set(index, cue.copy(text = draft)) })
-                editing = null
-            }) { Text("Save cue") } },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } })
+            confirmButton = { TextButton(enabled = enabled && valid && !saving, onClick = {
+                saveError = null
+                onSaveCue(index, cue, draft) { error ->
+                    if (error == null) editing = null else saveError = error
+                }
+            }) { Text(if (saving) "Saving…" else "Save cue") } },
+            dismissButton = { TextButton(enabled = !saving, onClick = { editing = null }) { Text("Cancel") } })
     }
 }
 
