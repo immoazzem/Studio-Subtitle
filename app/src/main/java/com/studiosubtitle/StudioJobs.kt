@@ -45,6 +45,7 @@ data class StudioSavedPreset(
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
     val semanticScenes: Boolean = false,
+    val auditokScenes: Boolean = false,
     val chronosWhisperTiming: Boolean = false,
 )
 
@@ -82,6 +83,7 @@ data class StudioState(
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
     val semanticScenes: Boolean = false,
+    val auditokScenes: Boolean = false,
     val chronosWhisperTiming: Boolean = false,
     val savedExtractedWav: String? = null,
 )
@@ -254,7 +256,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 NativeSensitivity.valueOf(row.getString("firstSensitivity")),
                 row.optString("second").takeIf(String::isNotEmpty)?.let { StudioPreset.valueOf(it) },
                 NativeSensitivity.valueOf(row.getString("secondSensitivity")),
-                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true), row.optBoolean("chronosAlign", false), row.optBoolean("semanticScenes", false), row.optBoolean("chronosWhisperTiming", false))
+                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true), row.optBoolean("chronosAlign", false), row.optBoolean("semanticScenes", false),
+                row.optBoolean("auditokScenes", false), row.optBoolean("chronosWhisperTiming", false))
         }
     }.getOrDefault(emptyList())
 
@@ -270,6 +273,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         chronosDropNonverbal = engineSettings.getBoolean("chronosDropNonverbal", true),
         chronosAlign = engineSettings.getBoolean("chronosAlign", false),
         semanticScenes = engineSettings.getBoolean("semanticScenes", false),
+        auditokScenes = engineSettings.getBoolean("auditokScenes", false),
         chronosWhisperTiming = engineSettings.getBoolean("chronosWhisperTiming", false),
     ))
     val state = _state.asStateFlow()
@@ -425,11 +429,15 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
-    fun setSemanticScenes(value: Boolean) {
+    fun setSemanticScenes(value: Boolean) = setSceneMethod(semantic = value, auditok = false)
+
+    fun selectAuditokScenes() = setSceneMethod(semantic = false, auditok = true)
+
+    private fun setSceneMethod(semantic: Boolean, auditok: Boolean) {
         val state = _state.value
         if (state.running || state.downloading) return
-        engineSettings.edit().putBoolean("semanticScenes", value).apply()
-        _state.update { it.copy(semanticScenes = value, error = null, info = null) }
+        engineSettings.edit().putBoolean("semanticScenes", semantic).putBoolean("auditokScenes", auditok).apply()
+        _state.update { it.copy(semanticScenes = semantic, auditokScenes = auditok, error = null, info = null) }
     }
 
     fun saveNamedPreset(input: String): String? {
@@ -440,13 +448,14 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (state.savedPresets.any { it.label.equals(name, ignoreCase = true) }) return "That name already exists."
         if (state.savedPresets.size >= 50) return "The 50-preset limit has been reached."
         val next = state.savedPresets + StudioSavedPreset(name, state.preset, state.sensitivity,
-            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal, state.chronosAlign, state.semanticScenes, state.chronosWhisperTiming)
+            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal, state.chronosAlign, state.semanticScenes, state.auditokScenes, state.chronosWhisperTiming)
         val encoded = JSONArray()
         next.forEach {
             encoded.put(JSONObject().put("label", it.label).put("first", it.first.name)
                 .put("firstSensitivity", it.firstSensitivity.name).put("second", it.second?.name ?: "")
                 .put("secondSensitivity", it.secondSensitivity.name).put("merge", it.merge.id).put("chronosDropNonverbal", it.chronosDropNonverbal)
-                .put("chronosAlign", it.chronosAlign).put("semanticScenes", it.semanticScenes).put("chronosWhisperTiming", it.chronosWhisperTiming))
+                .put("chronosAlign", it.chronosAlign).put("semanticScenes", it.semanticScenes).put("auditokScenes", it.auditokScenes)
+                .put("chronosWhisperTiming", it.chronosWhisperTiming))
         }
         engineSettings.edit().putString("namedPresets", encoded.toString()).apply()
         _state.update { it.copy(savedPresets = next) }
@@ -460,11 +469,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         engineSettings.edit().putString("preset", saved.first.name)
             .putString("sensitivity", saved.firstSensitivity.name).putString("secondPreset", saved.second?.name)
             .putString("secondSensitivity", saved.secondSensitivity.name).putString("mergeStrategy", saved.merge.id).putBoolean("chronosDropNonverbal", saved.chronosDropNonverbal)
-            .putBoolean("chronosAlign", saved.chronosAlign).putBoolean("semanticScenes", saved.semanticScenes)
+            .putBoolean("chronosAlign", saved.chronosAlign).putBoolean("semanticScenes", saved.semanticScenes).putBoolean("auditokScenes", saved.auditokScenes)
             .putBoolean("chronosWhisperTiming", whisper).apply()
         _state.update { it.copy(preset = saved.first, sensitivity = saved.firstSensitivity,
             secondPreset = saved.second, secondSensitivity = saved.secondSensitivity,
-            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, chronosAlign = saved.chronosAlign, semanticScenes = saved.semanticScenes, chronosWhisperTiming = whisper, modelsReady = false, error = null, info = null) }
+            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, chronosAlign = saved.chronosAlign, semanticScenes = saved.semanticScenes, auditokScenes = saved.auditokScenes, chronosWhisperTiming = whisper, modelsReady = false, error = null, info = null) }
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
@@ -686,7 +695,35 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         check(missingModelFiles(selection).isEmpty()) { "Download the speech models first." }
         val passes = listOf(selection.preset to selection.sensitivity) +
             listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
-        val semanticRanges = if (selection.semanticScenes && passes.any { it.first.usesWhisperSeg }) {
+        val sceneRanges = if (passes.none { it.first.usesWhisperSeg }) null
+        else if (selection.auditokScenes) {
+            progress("Finding Auditok silence scenes", null)
+            val startedNs = pauseGate.activeTimeNs()
+            val gated = {
+                check()
+                check(pauseGate.activeTimeNs() - startedNs <= 5L * 60 * 1_000_000_000L) {
+                    "Auditok scene analysis took too long. Choose fixed windows or split the source."
+                }
+            }
+            val duration = samples.toDouble().coerceAtLeast(1.0)
+            var passOneReported = -1f
+            var passTwoReported = -.05f
+            val scenes = StudioAuditokScenes.detectPcm(samples, read = { start, count ->
+                val audio = StudioMedia.readWavWindow(out, start, count)
+                ShortArray(audio.size) { (audio[it] * 32767f).toInt().toShort() }
+            }, checkCancelled = gated, onRead = { offset, config ->
+                val fraction = (offset / duration).toFloat().coerceIn(0f, 1f)
+                if (config.energy == 32 && fraction - passOneReported >= .04f) {
+                    passOneReported = fraction
+                    progress("Finding Auditok chapters", .5f * fraction)
+                } else if (config.energy != 32 && fraction >= passTwoReported + .04f) {
+                    passTwoReported = fraction
+                    progress("Splitting long Auditok chapters", .5f + .5f * fraction)
+                }
+            })
+            diagnostics.note("Auditok scenes: ${scenes.ranges.size}; ${scenes.coarse} chapters, ${scenes.fine} fine pieces, ${scenes.fixed} fixed fallback pieces")
+            scenes.ranges
+        } else if (selection.semanticScenes) {
             progress("Finding Semantic scenes", null)
             val points = StudioSemanticScenes.pointsFor(samples)
             check(points <= WardTileCache.MAX_POINTS) {
@@ -750,7 +787,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 whisperSegModel = StudioModels.whisperSeg.takeIf { preset.usesWhisperSeg }?.let {
                     File(store.modelLocations(listOf(it)), it.name)
                 },
-                whisperSegRanges = semanticRanges?.takeIf { preset.usesWhisperSeg },
+                whisperSegRanges = sceneRanges?.takeIf { preset.usesWhisperSeg },
                 onRawCues = if (index == 0) ({ rawFirst = it }) else null,
                 onRecognized = if (index == 0) ({ newCues ->
                     _state.update { current -> current.copy(liveTranscript = current.liveTranscript?.append(newCues)) }

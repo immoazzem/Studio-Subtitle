@@ -21,6 +21,19 @@ Choose a **+ WhisperSeg** ChronosJAV preset, then select **Semantic scenes** in 
 
 Long files may require about 903 MB of app-private scratch plus a 256 MiB free-space reserve. Processing is limited to about two hours of source audio and five minutes of active scene analysis; pausing does not count against that time. If a limit is reached, Studio reports it and lets you split the source or choose fixed windows. Android emulator QA verified routing through the actual WhisperSeg model; feature-length Galaxy S24 Ultra performance has not been measured.
 
+### Optional Auditok silence scenes
+
+Choose **Auditok silence scenes** with a **+ WhisperSeg** preset. It uses the pinned WhisperJAV
+two-pass silence detector on Studio’s 16 kHz mono checkpoint, without adding a model download.
+The first pass finds chapter boundaries, and the second splits long chapters. Short pieces are
+joined to neighboring scenes where possible; a chapter that has no fine regions uses the
+upstream fixed-length fallback within that chapter. WhisperSeg then finds speech inside each
+scene and keeps offsets on the source timeline.
+
+This is the upstream Chronos safe-chunking default configuration without optional DSP enhancement.
+A completely quiet file yields no Auditok scenes; the app does not silently change the selected
+scene mode. Fixed analysis windows remain the default.
+
 ## Optional Whisper timestamp model
 
 Choose a ChronosJAV recognizer, then **Whisper timing model** under Subtitle Timing. The additional
