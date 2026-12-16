@@ -223,6 +223,7 @@ try:
     bad = tmp.with_name("fire-red-corrupted-qa.gguf")
     bad.write_bytes(model[:-1] + bytes([model[-1] ^ 1]))
     adb("push", str(bad), LOCAL + "/" + bad.name)
+    backup_panel()
     select_restore_file(bad.name)
     tap("Queue")
     look("1 file(s) not restored. This backup failed model verification. The installed copy was not changed.")
