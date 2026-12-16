@@ -129,8 +129,11 @@ then
 fi
 wait_ui '^Export$'
 tap '^Export$'
-scroll_to '^Save Japanese SRT$'
-tap '^Save Japanese SRT$'
+wait_ui 'EXPORT & DELIVERY'
+scroll_to '^Save file$'
+# Wait for the app's asynchronously prepared subtitle output before tapping.
+wait_ui '^[0-9.]+ KiB$'
+tap '^Save file$'
 download_dir
 tap '^Save$'
 for i in {1..30}; do
