@@ -1,0 +1,8 @@
+# Disposable Auditok / WhisperSeg Android QA
+
+Use a disposable checkout based on 0a42218c46c68cf88f321aaa663e1c66d2baba5d plus the production Auditok candidate. Do not merge this fixture or workflow. Copy `StudioAuditokAndroidSmoke.kt`, `verify-emulator.sh`, and the generation script plus raw PCM into `scripts/auditok-android-qa/`, and YAML into `.github/workflows/`. Dispatch manually only on an authorized branch. Workflow adds debug-only instrumentation, uses x86_64 `-PskipNative` with real Android ONNX Runtime, and verifies model SHA-256. No speech JNI or translator needed.
+
+`chapters.wav` uses neutral Google FLEURS `ja_jp` validation row 0 ([CC BY 4.0 dataset](https://huggingface.co/datasets/google/fleurs)); repeat the real 9-second speech clip twice per chapter, with 12 seconds of exact inserted silence between chapters. This is **real public speech** in a constructed fixture. Real OV/ONNX WhisperSeg must produce nonempty groups in both preselected Auditok ranges and none intersecting the separator. The separate `fine-synthetic.wav` is only generated tones and silence (not speech); it forces true tokenizer pass 2 and is not passed to WhisperSeg.
+
+`reference.py` uses official Auditok 0.5.2 and selected unmodified functions from pinned desktop WhisperJAV 1.10.4 source. It bypasses audio I/O with final WAV output captured in a no-op, not the tokenizer, grouping, or wrappers. Pass upstream repo path and scratch output directory; input PCM is the pinned `neutral-ja.f32`. The corresponding oracle results are in `host-reference.log`. Neither this oracle nor the workflow tests the activity picker.
+The public FLEURS input is licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
