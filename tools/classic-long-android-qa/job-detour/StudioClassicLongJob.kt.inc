@@ -1,3 +1,8 @@
+    // Capture the previous Job on Main; running=false precedes refresh() and is not a join.
+    internal suspend fun awaitClassicLongTrialIdle() {
+        work?.join()
+    }
+
     // Disposable instrumentation-only detour. Do not apply to a release source tree.
     internal fun startClassicLongTrial(
         recognize: (File, Long, () -> Unit) -> List<Cue>?,

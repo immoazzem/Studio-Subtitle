@@ -71,6 +71,11 @@ d95bf6131dc41079a1665889f84d4cfec92a2bc1 gradlew
 1eb7c77e04e6270ffc7513a4a88a6451c456b199 settings.gradle.kts
 BASE
 timeout 620 bash "$here/prepare-app-qa.sh" "$GITHUB_WORKSPACE" "$root/native"
+asset_dir="$GITHUB_WORKSPACE/app/src/androidTest/assets/classic-long-qa"
+mkdir -p "$asset_dir"
+cp -R "$root/payload/." "$asset_dir/"
+(cd "$asset_dir"; sha256sum --check --strict "$qa/integrated/payload.sha256")
+cp "$qa/integrated/payload.sha256" "$asset_dir/"
 timeout 880 ./gradlew --no-daemon --max-workers=2 -PskipNative :app:assembleDebug :app:assembleDebugAndroidTest
 apk=app/build/outputs/apk/debug/app-debug.apk
 testapk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -118,13 +123,6 @@ fi
 app=com.studiosubtitle
 timeout 90 "$adb" -s "$ANDROID_SERIAL" install "$root/target.apk"
 timeout 60 "$adb" -s "$ANDROID_SERIAL" install "$root/tests.apk"
-timeout 20 "$adb" -s "$ANDROID_SERIAL" shell run-as "$app" mkdir -p files/classic-long-qa/model
-while read -r hash path; do
-    dest="files/classic-long-qa/$path"
-    timeout 120 "$adb" -s "$ANDROID_SERIAL" shell -T "run-as $app sh -c 'cat > $dest'" < "$root/payload/$path"
-    restored=$(timeout 60 "$adb" -s "$ANDROID_SERIAL" shell -T "run-as $app sha256sum $dest" | awk '{print $1}')
-    [[ "$restored" = "$hash" ]]
-done < "$qa/integrated/payload.sha256"
 # Keep full instrumentation output ephemeral: never publish recognized text or failure diffs.
 if ! timeout 780 "$adb" -s "$ANDROID_SERIAL" shell -T am instrument -w -r -e class com.studiosubtitle.StudioClassicLongJobDetourTest com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner > "$root/instrument.log" 2>&1; then
     echo 'App instrumentation failed or timed out; no subtitle output retained.' >&2

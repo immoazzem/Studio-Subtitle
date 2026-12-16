@@ -15,10 +15,10 @@ class StudioClassicLongJobDetourTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app get() = instrumentation.targetContext.applicationContext as Application
     private fun main(action: () -> Unit) = instrumentation.runOnMainSync(action)
-    private fun waitFor(description: String, predicate: () -> Boolean) {
-        val deadline = System.nanoTime() + 240_000_000_000L
-        while (!predicate() && System.nanoTime() < deadline) Thread.sleep(30)
-        assertTrue(description, predicate())
+    private fun awaitComplete(vm: StudioViewModel) = kotlinx.coroutines.runBlocking {
+        kotlinx.coroutines.withTimeout(240_000) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { vm.awaitClassicLongTrialIdle() }
+        }
     }
     @Test fun atomicSaveAndReopenPreserveExactJapaneseAndAbsoluteTimes() = fixture(false, false)
     @Test fun cancelImmediatelyBeforeCommitLeavesNoCueFiles() = fixture(true, false)
@@ -27,6 +27,8 @@ class StudioClassicLongJobDetourTest {
     @Test fun actualEnginesCancelBeforeSave() = fixture(true, true)
 
     private fun fixture(cancel: Boolean, real: Boolean) {
+        assertEquals("com.studiosubtitle", instrumentation.targetContext.packageName)
+        assertEquals("com.studiosubtitle.test", instrumentation.context.packageName)
         val id = UUID.randomUUID().toString()
         val project = StudioProject(id, "", "Classic long transaction fixture", 0, StudioMode.AUDIO, id, 1L)
         val store = StudioStore(app)
@@ -37,7 +39,7 @@ class StudioClassicLongJobDetourTest {
         out.putInt(16).putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
         out.put("data".toByteArray()).putInt(samples * 2)
         val cueList = listOf(Cue(2748, 6748, "日本語です。"), Cue(86548, 90108, "おう"))
-        val root = java.io.File(app.filesDir, "classic-long-qa")
+        val root = java.io.File(app.cacheDir, "classic-long-qa-$id")
         val expected = listOf(
             2748L to 6748L,
             6748L to 13856L,
@@ -60,7 +62,28 @@ class StudioClassicLongJobDetourTest {
             86548L to 90108L
         )
         val actual = java.util.concurrent.atomic.AtomicReference<List<Cue>>()
+        val entered = java.util.concurrent.atomic.AtomicBoolean()
         try {
+            if (real) {
+                val assets = instrumentation.context.assets
+                val hashes = assets.open("classic-long-qa/payload.sha256").bufferedReader().useLines { lines ->
+                    lines.associate { it.substringAfter("  ") to it.substringBefore("  ") }
+                }
+                val paths = listOf("neutral-ja.f32", "silero.onnx", "model/model.bin", "model/config.json", "model/tokenizer.json", "model/vocabulary.txt")
+                assertEquals(paths.toSet(), hashes.keys)
+                for (path in paths) {
+                    val target = java.io.File(root, path)
+                    target.parentFile?.mkdirs()
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    assets.open("classic-long-qa/$path", android.content.res.AssetManager.ACCESS_STREAMING).use { input ->
+                        target.outputStream().use { output ->
+                            java.security.DigestInputStream(input, digest).copyTo(output)
+                        }
+                    }
+                    assertEquals("instrumentation payload $path", hashes.getValue(path),
+                        digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
+                }
+            }
             store.save(project)
             wav.outputStream().use { f ->
                 f.write(out.array())
@@ -82,9 +105,11 @@ class StudioClassicLongJobDetourTest {
             }
             val vm = StudioViewModel(app)
             main { vm.open(project) }
-            waitFor("exact project opened") { vm.state.value.active?.id == id && !vm.state.value.running }
+            awaitComplete(vm)
+            assertEquals("exact project opened", id, vm.state.value.active?.id)
             main {
                 vm.startClassicLongTrial({ source, count, checkpoint ->
+                    entered.set(true)
                     checkpoint()
                     assertEquals(wav.canonicalFile, source.canonicalFile)
                     assertEquals(samples.toLong(), count)
@@ -93,7 +118,9 @@ class StudioClassicLongJobDetourTest {
                     recognized
                 }, beforeCommit = { if (cancel) main { vm.cancel() } })
             }
-            waitFor("long trial finished") { !vm.state.value.running }
+            awaitComplete(vm)
+            assertFalse(vm.state.value.running)
+            assertTrue("Studio long job actually entered recognition", entered.get())
             assertNull(vm.state.value.error)
             val recognized = checkNotNull(actual.get()) { "No recognizer result reached the commit gate" }
             if (real) {
@@ -110,11 +137,13 @@ class StudioClassicLongJobDetourTest {
                 assertEquals(recognized, reopened.loadCues(id))
                 val next = StudioViewModel(app)
                 main { next.open(reopened.projects().single { it.id == id }) }
-                waitFor("new job owner reopens saved cues") { next.state.value.active?.id == id && !next.state.value.running }
+                awaitComplete(next)
+                assertEquals("fresh owner reopened exact project", id, next.state.value.active?.id)
                 assertEquals(recognized, next.state.value.cues)
             }
             assertTrue(wav.isFile)
         } finally {
+            root.deleteRecursively()
             wav.delete()
             val projects = java.io.File(app.filesDir, "studio/projects")
             listOf("$id.json", "$id.cues").forEach { android.util.AtomicFile(java.io.File(projects, it)).delete() }
