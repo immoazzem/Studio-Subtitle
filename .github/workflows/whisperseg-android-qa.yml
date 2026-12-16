@@ -1,0 +1,117 @@
+name: WhisperSeg detector on Android 15 emulator
+on:
+  workflow_dispatch:
+  push:
+    branches: [test/studio-whisperseg-android-qa]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+      - name: Install tools and build UI-test APK
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p whisperseg-emulator-results
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(command -v sdkmanager || true)"
+          if [[ -z "$manager" ]]; then manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          export ANDROID_HOME="$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          "$manager" --sdk_root="$sdk" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          # AndroidX also ships JNI libraries. Package its x86_64 parts for this test,
+          # rather than inheriting the release APK's ARM64 ABI filter.
+          grep -Fq 'abiFilters += "arm64-v8a"' app/build.gradle.kts
+          sed -i 's/abiFilters += "arm64-v8a"/abiFilters += "x86_64"/' app/build.gradle.kts
+          cp scripts/whisperseg-qa/WhisperSegAndroidSmoke.kt app/src/main/java/com/studiosubtitle/
+          sed -i '/<\/manifest>/i\    <instrumentation android:name=".WhisperSegAndroidSmoke" android:targetPackage="com.studiosubtitle" />' app/src/main/AndroidManifest.xml
+          bash ./gradlew -PskipNative :app:assembleDebug
+          unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -F 'lib/x86_64/'
+      - name: Start Android 15 emulator
+        timeout-minutes: 9
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y libpulse0
+          ldd "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64" | grep 'not found' || true
+          ls -l /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          emulator="$ANDROID_HOME/emulator/emulator"
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$emulator" -version
+          "$emulator" -accel-check
+          avdmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/avdmanager' -print -quit)"
+          # Set the same AVD home for avdmanager and emulator.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/studio-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$avdmanager" create avd --force -n studio_api35 \
+            -k 'system-images;android-35;google_apis;x86_64'
+          "$emulator" -list-avds | tee whisperseg-emulator-results/avds.log
+          grep -Fxq studio_api35 whisperseg-emulator-results/avds.log
+          "$adb" start-server
+          nohup "$emulator" -avd studio_api35 -port 5554 -accel on \
+            -no-window -no-boot-anim -no-snapshot -no-audio -gpu swiftshader \
+            -feature -Vulkan -cores 2 -memory 3072 \
+            > whisperseg-emulator-results/emulator.log 2>&1 </dev/null &
+          pid=$!
+          serial=emulator-5554
+          deadline=$((SECONDS + 360))
+          booted=false
+          until (( SECONDS >= deadline )); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::Android Emulator exited during boot."
+              tail -n 120 whisperseg-emulator-results/emulator.log || true
+              exit 1
+            fi
+            boot="$(timeout 5 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            pm="$(timeout 5 "$adb" -s "$serial" shell cmd package path android 2>/dev/null || true)"
+            if [[ "$boot" == 1 && "$pm" == package:* ]]; then booted=true; break; fi
+            sleep 2
+          done
+          if [[ "$booted" != true ]]; then
+            echo "::error::Android Emulator boot timed out."
+            timeout 5 "$adb" devices -l || true
+            tail -n 120 whisperseg-emulator-results/emulator.log || true
+            exit 1
+          fi
+          echo "ANDROID_SERIAL=$serial" >> "$GITHUB_ENV"
+          function device() { timeout 15 "$adb" -s "$serial" shell "$@"; }
+          device input keyevent KEYCODE_WAKEUP
+          device wm dismiss-keyguard
+          device wm size 900x1950
+          device wm density 360
+          for k in window_animation_scale transition_animation_scale animator_duration_scale; do device settings put global "$k" 0; done
+      - name: Detect speech with the real WhisperSeg Android runtime offline
+        timeout-minutes: 8
+        run: bash scripts/whisperseg-qa/emulator.sh
+      - name: Collect test log on failure
+        if: failure()
+        timeout-minutes: 1
+        run: |
+          mkdir -p whisperseg-emulator-results
+          timeout 10 adb devices -l > whisperseg-emulator-results/adb-devices.log 2>&1 || true
+          timeout 20 adb -s emulator-5554 logcat -d -t 1200 > whisperseg-emulator-results/android.log 2>&1 || true
+          tail -n 120 whisperseg-emulator-results/emulator.log 2>/dev/null || true
+      - name: Upload emulator screenshots and results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Studio-Subtitle-emulator-whisperseg-QA
+          path: whisperseg-emulator-results/
+          retention-days: 7
+          if-no-files-found: error
