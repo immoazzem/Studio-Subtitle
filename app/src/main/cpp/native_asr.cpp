@@ -480,3 +480,124 @@ Java_com_studiosubtitle_NativeAsr_nativeClearJapaneseAlignerCache(JNIEnv*, jobje
     // Waits for any in-flight alignment; call only once the stage is finished.
     crispasr_free_aligner_cache();
 }
+
+// WhisperJAV v1.10.4 whisperjav/crispasr/timer.py, isolated timer:
+// decode with Small DTW heads and never substitute this model's text.
+namespace {
+bool timerHasText(const char *text) {
+    if (!text) return false;
+    const std::string s(text);
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = s[i];
+        if (c < 128) {
+            if (!((c >= 9 && c <= 13) || (c >= 28 && c <= 32))) return true;
+            ++i;
+            continue;
+        }
+        // Python str.strip() uses these non-ASCII White_Space codepoints.
+        // A malformed UTF-8 byte is replacement text, not whitespace.
+        bool found = false;
+        for (const char *space : {"\xc2\x85","\xc2\xa0","\xe1\x9a\x80","\xe2\x80\x80","\xe2\x80\x81",
+                "\xe2\x80\x82","\xe2\x80\x83","\xe2\x80\x84","\xe2\x80\x85","\xe2\x80\x86",
+                "\xe2\x80\x87","\xe2\x80\x88","\xe2\x80\x89","\xe2\x80\x8a","\xe2\x80\xa8",
+                "\xe2\x80\xa9","\xe2\x80\xaf","\xe2\x81\x9f","\xe3\x80\x80"}) {
+            const size_t n = std::strlen(space);
+            if (s.compare(i, n, space) == 0) { i += n; found = true; break; }
+        }
+        if (!found) return true;
+    }
+    return false;
+}
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_studiosubtitle_NativeAsr_openWhisperTimer(JNIEnv *env, jobject, jstring path) {
+    if (!path) { fail(env, "Missing Whisper Small timing weights."); return 0; }
+    UTF name(env, path);
+    if (!name.ptr) return 0;
+    try {
+        const std::string file(name.ptr);
+        if (file.substr(file.find_last_of('/') + 1) != "ggml-small.bin") {
+            fail(env, "Expected the pinned Whisper Small timing model.");
+            return 0;
+        }
+        auto params = whisper_context_default_params();
+        params.use_gpu = false;
+        crispasr_ctx_params_set_dtw(&params, true, CRISPASR_AHEADS_SMALL, 0);
+        auto *ctx = whisper_init_from_file_with_params(name.ptr, params);
+        if (!ctx) fail(env, "Could not open the Whisper Small timing model.");
+        return to_handle(ctx);
+    } catch (const std::exception &) {
+        fail(env, "Native error opening Whisper Small timing model.");
+        return 0;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_studiosubtitle_NativeAsr_closeWhisperTimer(JNIEnv *, jobject, jlong handle) {
+    if (handle) whisper_free(from_handle<whisper_context>(handle));
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_studiosubtitle_NativeAsr_decodeWhisperTimer(JNIEnv *env, jobject, jlong handle, jfloatArray input,
+                                                    jint threads, jobject callback) {
+    if (!handle || !input) { fail(env, "Missing timing model or audio."); return nullptr; }
+    const int count = env->GetArrayLength(input);
+    if (count < 3200) return env->NewByteArray(4); // upstream stops before DTW below 200 ms
+    if (count > 16000 * 30) { fail(env, "Whisper timer group exceeds 30 seconds."); return nullptr; }
+    try {
+        const auto pcm = samples(env, input);
+        if (env->ExceptionCheck()) return nullptr;
+        auto *ctx = from_handle<whisper_context>(handle);
+        auto p = whisper_full_default_params(CRISPASR_SAMPLING_GREEDY);
+        p.language = "ja";
+        p.n_threads = std::clamp(static_cast<int>(threads), 1, 8);
+        p.token_timestamps = true;
+        p.no_context = true;
+        p.temperature = 0.0f;
+        p.max_tokens = 96;
+        // Keep all other greedy decoding defaults as in upstream binding.
+        p.print_progress = p.print_realtime = p.print_timestamps = p.print_special = false;
+        DecodeControl control(env, callback);
+        struct GlobalRef {
+            JNIEnv *env; jobject obj;
+            ~GlobalRef() { if (obj) env->DeleteGlobalRef(obj); }
+        } cleanup{env, control.target};
+        if (env->ExceptionCheck()) return nullptr;
+        if (control.target) {
+            p.abort_callback = decode_abort;
+            p.abort_callback_user_data = &control;
+        }
+        const int status = control.update(-1) ? -1 : whisper_full(ctx, p, pcm.data(), count);
+        if (control.cancelled.load(std::memory_order_relaxed)) {
+            return env->ExceptionCheck() ? nullptr : env->NewByteArray(4);
+        }
+        if (status != 0) { fail(env, "Whisper Small could not time this speech group."); return nullptr; }
+        const int n = whisper_full_n_segments(ctx);
+        std::vector<jbyte> out;
+        put(out, n, 4);
+        for (int seg = 0; seg < n; ++seg) {
+            int64_t onset = -1;
+            const int tokens = whisper_full_n_tokens(ctx, seg);
+            for (int i = 0; i < tokens; ++i) {
+                const char *token = whisper_full_get_token_text(ctx, seg, i);
+                if (!timerHasText(token) || std::strncmp(token, "[_", 2) == 0) continue;
+                const auto time = crispasr_token_dtw_t(ctx, seg, i);
+                if (time >= 0) { onset = time; break; }
+            }
+            put(out, static_cast<uint64_t>(onset), 8);
+            const float prob = whisper_full_get_segment_no_speech_prob(ctx, seg);
+            uint32_t probBits;
+            static_assert(sizeof probBits == sizeof prob);
+            std::memcpy(&probBits, &prob, sizeof probBits);
+            put(out, probBits, 4);
+            put(out, timerHasText(whisper_full_get_segment_text(ctx, seg)) ? 1 : 0, 4);
+        }
+        auto result = env->NewByteArray(static_cast<jsize>(out.size()));
+        if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(out.size()), out.data());
+        return result;
+    } catch (const std::exception &) {
+        fail(env, "Native error while running Whisper Small timing.");
+        return nullptr;
+    }
+}

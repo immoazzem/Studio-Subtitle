@@ -46,7 +46,7 @@ enum class NativeSensitivity(internal val threshold: Float, internal val minSpee
  * preview uses this as a fallback for ChronosJAV's default WhisperSeg/TEN.
  * Fixed analysis windows replace Python semantic scenes, so this is not parity.
  */
-enum class NativeSpeechPhase { DETECT, LOAD_MODEL, RECOGNIZE, ALIGN }
+enum class NativeSpeechPhase { DETECT, LOAD_MODEL, RECOGNIZE, ALIGN, WHISPER_TIMING }
 
 fun interface NativeDecodeControl {
     fun update(percent: Int): Boolean
@@ -75,6 +75,9 @@ object NativeAsr {
         onRecognized: ((List<Cue>) -> Unit)? = null,
         whisperSegModel: File? = null,
         whisperSegRanges: List<SampleSpan>? = null,
+        timerModel: File? = null,
+        onWhisperTiming: ((moved: Int, failed: Int, total: Int) -> Unit)? = null,
+        canLoadWhisperTimer: () -> Boolean = { true },
     ): List<Cue> {
         require(model.name in recipe.modelFiles) { "The selected model does not belong to ${recipe.modelLabel}." }
         require(model.isFile && model.length() > 0) { "Download the ${recipe.modelLabel} model first." }
@@ -91,6 +94,13 @@ object NativeAsr {
             val expected = StudioModels.japaneseAligner
             require(alignerModel.name == expected.name && alignerModel.isFile && alignerModel.length() == expected.bytes) {
                 "Download the Japanese timing model first."
+            }
+        }
+        if (timerModel != null) {
+            require(recipe.isChronos && alignerModel == null) { "Choose Whisper timing or Japanese forced alignment." }
+            val expected = StudioModels.whisperTimer
+            require(timerModel.name == expected.name && timerModel.isFile && timerModel.length() == expected.bytes) {
+                "Download the Whisper Small timing model first."
             }
         }
         val count = StudioMedia.wavSampleCount(wav)
@@ -179,6 +189,7 @@ object NativeAsr {
             else -> openWhisper(model.absolutePath, threads)
         }
         val cues = mutableListOf<Cue>()
+        val timerSpans = if (timerModel != null) mutableListOf<SampleSpan>() else null
         val rawCues = if (onRawCues != null || onRecognized != null) mutableListOf<Cue>() else null
         try {
             onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, null)
@@ -187,6 +198,7 @@ object NativeAsr {
                 onUnit?.invoke(NativeSpeechPhase.RECOGNIZE, i + 1, groups.size)
                 val audio = StudioMedia.readWavWindow(wav, group.start, (group.end - group.start).toInt())
                 val rawBefore = rawCues?.size ?: 0
+                val cueBefore = cues.size
                 val displayStartMs = (whisperSegments?.get(i)?.displayStart ?: group.start) / 16
                 if (isAnime) {
                     // ChronosJAV prepends silence for the text model only. Do not
@@ -217,10 +229,11 @@ object NativeAsr {
                     checkCancelled()
                     cues += nativeCues(bytes, group.start / 16, group.end / 16, rawCues)
                 }
+                if (cues.size > cueBefore) timerSpans?.add(group)
                 if (rawCues != null && rawCues.size > rawBefore) {
                     onRecognized?.invoke(rawCues.subList(rawBefore, rawCues.size).toList())
                 }
-                progress(.2f + (if (alignerModel == null) .8f else .6f) * (i + 1) / groups.size)
+                progress(.2f + (if (alignerModel == null && timerModel == null) .8f else .6f) * (i + 1) / groups.size)
                 onPhase?.invoke(NativeSpeechPhase.RECOGNIZE, (i + 1f) / groups.size)
             }
         } finally {
@@ -256,6 +269,57 @@ object NativeAsr {
             }
             onAlignment?.invoke(aligned, cues.size)
         }
+        if (timerModel != null && timerSpans != null && cues.isNotEmpty()) {
+            checkCancelled()
+            onPhase?.invoke(NativeSpeechPhase.WHISPER_TIMING, null)
+            check(timerSpans.size == cues.size) { "Whisper timing lost a speech-group mapping." }
+            var moved = 0
+            var failed = 0
+            val timer = try {
+                if (canLoadWhisperTimer()) openWhisperTimer(timerModel.absolutePath) else 0L
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IllegalStateException) {
+                0L
+            }
+            if (timer != 0L) {
+                try {
+                    for (i in cues.indices) {
+                        checkCancelled()
+                        onUnit?.invoke(NativeSpeechPhase.WHISPER_TIMING, i + 1, cues.size)
+                        val span = timerSpans[i]
+                        val payload = try {
+                            val size = span.end - span.start
+                            when {
+                                size < RATE / 5L -> null // Upstream skips frames too short for DTW.
+                                size > RATE * 30L -> { failed++; null }
+                                else -> {
+                                    val audio = StudioMedia.readWavWindow(wav, span.start, size.toInt())
+                                    decodeWhisperTimer(timer, audio, threads, NativeDecodeControl {
+                                        try { checkCancelled(); false } catch (_: CancellationException) { true }
+                                    })
+                                }
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: IllegalStateException) {
+                            failed++
+                            null
+                        }
+                        checkCancelled()
+                        val cue = cues[i]
+                        val timed = ChronosWhisperTiming.apply(cue, span, payload)
+                        if (cue.startMs != timed.startMs) { cues[i] = timed; moved++ }
+                        val fraction = (i + 1f) / cues.size
+                        progress(.8f + .2f * fraction)
+                        onPhase?.invoke(NativeSpeechPhase.WHISPER_TIMING, fraction)
+                    }
+                } finally {
+                    closeWhisperTimer(timer)
+                }
+            } else failed = cues.size
+            onWhisperTiming?.invoke(moved, failed, cues.size)
+        }
         progress(1f)
         // Keep ChronosJAV groups with regrouping off. Default timing stays VAD-only.
         return if (whisperSegRanges != null) StudioSemanticCueOverlap.resolve(cues).cues
@@ -264,6 +328,9 @@ object NativeAsr {
 
     private external fun nativeAlignJapanese(path: String, pcm: FloatArray, transcriptUtf8: ByteArray, threads: Int): ByteArray?
     private external fun nativeClearJapaneseAlignerCache()
+    private external fun openWhisperTimer(path: String): Long
+    private external fun closeWhisperTimer(handle: Long)
+    private external fun decodeWhisperTimer(handle: Long, audio: FloatArray, threads: Int, control: NativeDecodeControl?): ByteArray
     private external fun openWhisper(path: String, threads: Int): Long
     private external fun closeWhisper(handle: Long)
     private external fun decode(handle: Long, audio: FloatArray): ByteArray

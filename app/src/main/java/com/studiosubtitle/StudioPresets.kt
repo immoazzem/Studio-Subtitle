@@ -34,7 +34,7 @@ enum class StudioPreset(
     val required: List<StudioModels.Model> get() = listOf(model, detector)
     val sizeMb: Long get() = (model.bytes + 500000L) / 1000000L
     companion object {
-        val allFiles: List<StudioModels.Model> get() = (entries.map { it.model } + listOf(StudioModels.vad, StudioModels.whisperSeg, StudioModels.japaneseAligner)).distinctBy { it.name }
+        val allFiles: List<StudioModels.Model> get() = (entries.map { it.model } + listOf(StudioModels.vad, StudioModels.whisperSeg, StudioModels.japaneseAligner, StudioModels.whisperTimer)).distinctBy { it.name }
     }
 }
 
@@ -60,3 +60,6 @@ private fun animeModel() = StudioModels.Model(
 /** The optional timing model never becomes a dependency of classic or default VAD-only recipes. */
 internal fun chronosTimingModel(preset: StudioPreset, enabled: Boolean): StudioModels.Model? =
     StudioModels.japaneseAligner.takeIf { enabled && preset.recipe.isChronos }
+
+internal fun chronosWhisperTimingModel(preset: StudioPreset, enabled: Boolean): StudioModels.Model? =
+    StudioModels.whisperTimer.takeIf { enabled && preset.recipe.isChronos }
