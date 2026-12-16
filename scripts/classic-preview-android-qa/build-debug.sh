@@ -6,8 +6,18 @@ qa_jni="$PWD/build/classic-qa-jni"
 bash scripts/prepare-classic-ct2.sh
 # Reuse the exact production C++ target and CT2 dependencies; override ABI only in the disposable checkout.
 sed 's/arm64-v8a/x86_64/g' scripts/build-android-classic-ct2.sh > scripts/.qa-build-classic-x86.sh
+cmake_file=app/src/main/cpp/classic_ct2/CMakeLists.txt
+grep -Fxq 'if(NOT ANDROID OR NOT ANDROID_ABI STREQUAL "arm64-v8a")' "$cmake_file"
+restore_native_build() {
+    git show "HEAD:$cmake_file" > "$cmake_file"
+    rm -f scripts/.qa-build-classic-x86.sh
+}
+trap restore_native_build EXIT
+sed -i 's/ANDROID_ABI STREQUAL "arm64-v8a"/ANDROID_ABI STREQUAL "x86_64"/' "$cmake_file"
 bash scripts/.qa-build-classic-x86.sh "$sdk" "$ndk" "$PWD/build/classic-qa-native" "$qa_jni"
-rm scripts/.qa-build-classic-x86.sh
+restore_native_build
+trap - EXIT
+git diff --exit-code -- "$cmake_file"
 x86=app/src/main/jniLibs/x86_64
 mkdir -p "$x86"
 cp "$qa_jni/x86_64/libstudiosubtitle_classic_ct2.so" "$x86/"

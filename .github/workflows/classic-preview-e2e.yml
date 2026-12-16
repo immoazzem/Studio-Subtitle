@@ -34,7 +34,7 @@ jobs:
           "$manager" --sdk_root="$sdk" "ndk;27.2.12479018" "cmake;3.22.1" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
           echo "$sdk/emulator" >> "$GITHUB_PATH"
-          test "$(git rev-parse HEAD^)" = 2920273160c51996236b188f35a9194d6b889791
+          test "$(git rev-parse HEAD:app)" = 2c46ba7c1d2788f82390eb8d1775f058f845a66d
           bash scripts/classic-preview-android-qa/build-debug.sh
           bash ./gradlew --stop
           rm -rf build/classic-qa-native build/classic-qa-jni third_party/ctranslate2
