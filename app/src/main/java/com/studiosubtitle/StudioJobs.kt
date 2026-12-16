@@ -45,6 +45,7 @@ data class StudioSavedPreset(
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
     val semanticScenes: Boolean = false,
+    val chronosWhisperTiming: Boolean = false,
 )
 
 data class StudioJobEvent(val elapsedMs: Long, val label: String)
@@ -81,6 +82,7 @@ data class StudioState(
     val chronosDropNonverbal: Boolean = true,
     val chronosAlign: Boolean = false,
     val semanticScenes: Boolean = false,
+    val chronosWhisperTiming: Boolean = false,
     val savedExtractedWav: String? = null,
 )
 
@@ -214,6 +216,10 @@ object StudioModels {
     val japaneseAligner = Model("wav2vec2-large-xlsr-53-japanese-q4_k.gguf",
         "https://huggingface.co/cstr/wav2vec2-large-xlsr-53-japanese-GGUF/resolve/16c3b21fe7858426806f4bf795578497e0b5dad2/wav2vec2-large-xlsr-53-japanese-q4_k.gguf",
         231505920, "080cf27f2ab700a296ceb9bccd61275ec29424a7eb9a80009f3dd0b10d52f29b")
+    // Exact WhisperJAV v1.10.4 CrispASR timing model, not an ASR preset.
+    val whisperTimer = Model("ggml-small.bin",
+        "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
+        487601967, "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b")
     val defaults = listOf(speech, vad)
     fun isReady(dir: File, model: Model): Boolean {
         val f = File(dir, model.name)
@@ -248,7 +254,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 NativeSensitivity.valueOf(row.getString("firstSensitivity")),
                 row.optString("second").takeIf(String::isNotEmpty)?.let { StudioPreset.valueOf(it) },
                 NativeSensitivity.valueOf(row.getString("secondSensitivity")),
-                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true), row.optBoolean("chronosAlign", false), row.optBoolean("semanticScenes", false))
+                EnsembleMerge.Strategy.fromId(row.getString("merge")), row.optBoolean("chronosDropNonverbal", true), row.optBoolean("chronosAlign", false), row.optBoolean("semanticScenes", false), row.optBoolean("chronosWhisperTiming", false))
         }
     }.getOrDefault(emptyList())
 
@@ -264,6 +270,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         chronosDropNonverbal = engineSettings.getBoolean("chronosDropNonverbal", true),
         chronosAlign = engineSettings.getBoolean("chronosAlign", false),
         semanticScenes = engineSettings.getBoolean("semanticScenes", false),
+        chronosWhisperTiming = !engineSettings.getBoolean("chronosAlign", false) &&
+            engineSettings.getBoolean("chronosWhisperTiming", false),
     ))
     val state = _state.asStateFlow()
     private var work: Job? = null
@@ -404,10 +412,15 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(chronosDropNonverbal = value) }
     }
 
-    fun setChronosAlignment(value: Boolean) {
+    fun setChronosAlignment(value: Boolean) = setChronosTiming(align = value, whisper = false)
+
+    fun selectChronosWhisperTiming() = setChronosTiming(align = false, whisper = true)
+
+    private fun setChronosTiming(align: Boolean, whisper: Boolean) {
         if (_state.value.running || _state.value.downloading) return
-        engineSettings.edit().putBoolean("chronosAlign", value).apply()
-        _state.update { it.copy(chronosAlign = value, modelsReady = false, error = null, info = null) }
+        engineSettings.edit().putBoolean("chronosAlign", align).putBoolean("chronosWhisperTiming", whisper).apply()
+        _state.update { it.copy(chronosAlign = align, chronosWhisperTiming = whisper,
+            modelsReady = false, error = null, info = null) }
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
@@ -426,13 +439,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (state.savedPresets.any { it.label.equals(name, ignoreCase = true) }) return "That name already exists."
         if (state.savedPresets.size >= 50) return "The 50-preset limit has been reached."
         val next = state.savedPresets + StudioSavedPreset(name, state.preset, state.sensitivity,
-            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal, state.chronosAlign, state.semanticScenes)
+            state.secondPreset, state.secondSensitivity, state.mergeStrategy, state.chronosDropNonverbal, state.chronosAlign, state.semanticScenes, state.chronosWhisperTiming)
         val encoded = JSONArray()
         next.forEach {
             encoded.put(JSONObject().put("label", it.label).put("first", it.first.name)
                 .put("firstSensitivity", it.firstSensitivity.name).put("second", it.second?.name ?: "")
                 .put("secondSensitivity", it.secondSensitivity.name).put("merge", it.merge.id).put("chronosDropNonverbal", it.chronosDropNonverbal)
-                .put("chronosAlign", it.chronosAlign).put("semanticScenes", it.semanticScenes))
+                .put("chronosAlign", it.chronosAlign).put("semanticScenes", it.semanticScenes).put("chronosWhisperTiming", it.chronosWhisperTiming))
         }
         engineSettings.edit().putString("namedPresets", encoded.toString()).apply()
         _state.update { it.copy(savedPresets = next) }
@@ -442,13 +455,15 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun loadNamedPreset(saved: StudioSavedPreset) {
         val state = _state.value
         if (state.running || state.downloading) return
+        val whisper = saved.chronosWhisperTiming && !saved.chronosAlign
         engineSettings.edit().putString("preset", saved.first.name)
             .putString("sensitivity", saved.firstSensitivity.name).putString("secondPreset", saved.second?.name)
             .putString("secondSensitivity", saved.secondSensitivity.name).putString("mergeStrategy", saved.merge.id).putBoolean("chronosDropNonverbal", saved.chronosDropNonverbal)
-            .putBoolean("chronosAlign", saved.chronosAlign).putBoolean("semanticScenes", saved.semanticScenes).apply()
+            .putBoolean("chronosAlign", saved.chronosAlign).putBoolean("semanticScenes", saved.semanticScenes)
+            .putBoolean("chronosWhisperTiming", whisper).apply()
         _state.update { it.copy(preset = saved.first, sensitivity = saved.firstSensitivity,
             secondPreset = saved.second, secondSensitivity = saved.secondSensitivity,
-            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, chronosAlign = saved.chronosAlign, semanticScenes = saved.semanticScenes, modelsReady = false, error = null, info = null) }
+            mergeStrategy = saved.merge, chronosDropNonverbal = saved.chronosDropNonverbal, chronosAlign = saved.chronosAlign, semanticScenes = saved.semanticScenes, chronosWhisperTiming = whisper, modelsReady = false, error = null, info = null) }
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
@@ -460,10 +475,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             } else if (StudioModels.available(store.modelLocations(preset.required), preset.required)) emptyList()
             else preset.required
         }
-        val aligner = StudioModels.japaneseAligner
-        val alignerMissing = presets.any { chronosTimingModel(it, state.chronosAlign) != null } &&
-            !StudioModels.isReady(store.modelLocations(listOf(aligner)), aligner)
-        return (speech + listOfNotNull(aligner.takeIf { alignerMissing })).distinctBy { it.name }
+        val timingModels = presets.flatMap { preset ->
+            listOfNotNull(chronosTimingModel(preset, state.chronosAlign),
+                chronosWhisperTimingModel(preset, state.chronosWhisperTiming))
+        }.distinctBy { it.name }.filterNot {
+            StudioModels.isReady(store.modelLocations(listOf(it)), it)
+        }
+        return (speech + timingModels).distinctBy { it.name }
     }
 
     fun modelSetup() {
@@ -707,6 +725,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         } else null
         var rawFirst = emptyList<Cue>()
         var fallbackTotal = 0
+        var whisperTimingFailures = 0
         fun runPass(index: Int): List<Cue> {
             val (preset, sensitivity) = passes[index]
             val readyDir = store.modelLocations(if (preset.usesWhisperSeg) listOf(preset.model) else preset.required)
@@ -721,6 +740,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                     NativeSpeechPhase.LOAD_MODEL -> "Loading " + preset.label
                     NativeSpeechPhase.RECOGNIZE -> "Transcribing Japanese speech"
                     NativeSpeechPhase.ALIGN -> "Aligning Japanese subtitles"
+                    NativeSpeechPhase.WHISPER_TIMING -> "Refining cue starts · Whisper Small"
                 }
                 progress(label + part + pass, lastFraction)
             }
@@ -737,6 +757,23 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 alignerModel = chronosTimingModel(preset, selection.chronosAlign)?.let {
                     File(store.modelLocations(listOf(it)), it.name)
                 },
+                timerModel = chronosWhisperTimingModel(preset, selection.chronosWhisperTiming)?.let {
+                    File(store.modelLocations(listOf(it)), it.name)
+                },
+                canLoadWhisperTimer = {
+                    val memory = ActivityManager.MemoryInfo()
+                    val manager = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                    manager.getMemoryInfo(memory)
+                    // Native timer host smoke reached ~873 MiB RSS. Leave additional margin;
+                    // this is a conservative guard, not a handset performance guarantee.
+                    val ready = !memory.lowMemory && memory.availMem >= maxOf(memory.threshold, 1280L * 1024 * 1024)
+                    if (!ready) diagnostics.note("Whisper timing skipped: device has low available memory; kept existing times.")
+                    ready
+                },
+                onWhisperTiming = { moved, failed, total ->
+                    whisperTimingFailures += failed
+                    diagnostics.note("Whisper timing: $moved/$total starts refined; $failed timing errors; cue text and ends kept")
+                },
                 onAlignment = { aligned, total ->
                     fallbackTotal += total - aligned
                     diagnostics.note("Japanese timing: $aligned/$total aligned; ${total - aligned} kept speech-group timing")
@@ -751,7 +788,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                     previousPhase = phase
                     part = when (phase) {
                         NativeSpeechPhase.DETECT -> " · Window $index/$total"
-                        NativeSpeechPhase.ALIGN -> " · Cue $index/$total"
+                        NativeSpeechPhase.ALIGN, NativeSpeechPhase.WHISPER_TIMING -> " · Cue $index/$total"
                         else -> " · Chunk $index/$total"
                     }
                     showPhase(phase)
@@ -776,7 +813,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             else "No lines remained after cleanup. Raw Japanese SRT is available."
         } else {
             val timing = if (fallbackTotal > 0) " $fallbackTotal cues kept speech-group timing across the selected passes." else ""
-            cues.size.toString() + " subtitles ready." + timing
+            val timer = if (whisperTimingFailures > 0)
+                " Whisper timing was unavailable for $whisperTimingFailures cues; their existing times were kept." else ""
+            cues.size.toString() + " subtitles ready." + timing + timer
         }
     }
 

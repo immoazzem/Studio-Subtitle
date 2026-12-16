@@ -24,7 +24,8 @@ internal class StudioModelBackup(private val context: Context, private val store
         val label = when (model) {
             StudioModels.vad -> "FireRed speech detector"
             StudioModels.whisperSeg -> "WhisperSeg speech detector"
-            StudioModels.japaneseAligner -> "Japanese timing model"
+            StudioModels.japaneseAligner -> "Japanese forced alignment"
+            StudioModels.whisperTimer -> "Whisper Small timing model"
             StudioTranslationModel.file -> "English translation · " + StudioTranslationModel.label
             else -> StudioPreset.entries.firstOrNull { it.model == model }?.let { it.label + " · " + it.format }
                 ?: model.name

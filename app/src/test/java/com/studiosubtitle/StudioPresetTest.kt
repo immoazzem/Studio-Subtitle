@@ -9,7 +9,7 @@ class StudioPresetTest {
     @Test fun nativeRoutesUseOnlyTheirOwnPinnedWeights() {
         assertEquals(13, StudioPreset.entries.size)
         assertEquals(6, StudioPreset.entries.map { it.recipe }.toSet().size)
-        assertEquals(13, StudioPreset.allFiles.size)
+        assertEquals(14, StudioPreset.allFiles.size)
         StudioPreset.entries.forEach { preset ->
             assertTrue(preset.model.name in preset.recipe.modelFiles)
             assertTrue(preset.model.sha.matches(Regex("[a-f0-9]{64}")))
@@ -28,6 +28,20 @@ class StudioPresetTest {
             assertNull(chronosTimingModel(preset, enabled = false))
             assertEquals(if (preset.recipe.isChronos) aligner else null, chronosTimingModel(preset, enabled = true))
             assertTrue(aligner !in preset.required)
+        }
+    }
+
+    @Test fun whisperTimerIsSeparateOptionalAndPinnedOnlyForChronos() {
+        val timer = StudioModels.whisperTimer
+        assertEquals("ggml-small.bin", timer.name)
+        assertEquals(487601967L, timer.bytes)
+        assertTrue(timer.url.endsWith("/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin"))
+        assertEquals("1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b", timer.sha)
+        assertEquals(1, StudioPreset.allFiles.count { it == timer })
+        for (preset in StudioPreset.entries) {
+            assertNull(chronosWhisperTimingModel(preset, enabled = false))
+            assertEquals(if (preset.recipe.isChronos) timer else null, chronosWhisperTimingModel(preset, enabled = true))
+            assertTrue(timer !in preset.required)
         }
     }
 }

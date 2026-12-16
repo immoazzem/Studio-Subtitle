@@ -6,7 +6,7 @@ Reference: [WhisperJAV v1.10.4, commit 18d29a5](https://github.com/meizhong986/W
 |---|---|---|
 | Generator | Anime-Whisper Q5 and Qwen3-ASR 1.7B Q4_K, native through pinned CrispASR | Desktop uses PyTorch checkpoints, a wider model menu, and some Qwen assembly/context controls. |
 | Frame model | Pinned FireRedVAD frame probabilities; asymmetric pads, sensitivity and grouping rules separately for Anime/Qwen; 200 ms leading silence for Anime only | GGUF FireRed front end uses bounded overlapping windows; matching thresholds do not promise identical probabilities or boundaries. WhisperSeg is available as a separate pair of presets; TEN and desktop DSP are not ported here. |
-| Timing | VAD-only by default. Optional CPU wav2vec2-ja refines Japanese cue starts within each speech group, keeping its original VAD end. Unusable timings keep the VAD cue. | No full-scene/SRT-source/manual framing, interpolation to missing spoken units, Whisper timestamp/DTW model, or full alignment-sentinel/framing parity. |
+| Timing | VAD-only by default. Optional CPU wav2vec2-ja or Whisper Small DTW refines Japanese cue starts while keeping the VAD end; unusable timing preserves the existing cue. | No combined timer and forced alignment, timed sentence splitting, full-scene/SRT-source/manual framing, or full alignment-sentinel parity. |
 | Output | Separate raw Japanese pass-1 SRT; Anime cleanup for repeated phrases, punctuation and ellipsis; optional whole-cue token filter on both routes | Qwen uses a passthrough generator cleaner on Android (equivalent to turning the Qwen assembly cleaner off). English is a separate project action after recognition; there is no video burn-in. |
 
 A desktop comparison can explicitly select --mode qwen, --qwen-generator anime-whisper, --qwen-segmenter firered-vad, --qwen-scene none, --qwen-framer vad-grouped, --qwen-timestamp-mode vad_only, --qwen-timing-model none, and --qwen-regroup off. For Qwen use --qwen-generator qwen3 and --no-qwen-assembly-cleaner with the same timing choices. Android windowing and its weights still differ, so identical output is not expected.
@@ -20,6 +20,19 @@ The two **+ WhisperSeg** presets add the [upstream 119 MB WhisperSeg model](whis
 Choose a **+ WhisperSeg** ChronosJAV preset, then select **Semantic scenes** in Pipeline. Fixed windows remain the default. Semantic analyzes the waveform offline before detecting speech separately inside each scene. It uses the upstream Chronos bounds, nominally 12–48 seconds, and preserves source timeline offsets. The processed track resolves overlaps at scene boundaries; the raw Japanese track retains its recognized timing and text.
 
 Long files may require about 903 MB of app-private scratch plus a 256 MiB free-space reserve. Processing is limited to about two hours of source audio and five minutes of active scene analysis; pausing does not count against that time. If a limit is reached, Studio reports it and lets you split the source or choose fixed windows. Android emulator QA verified routing through the actual WhisperSeg model; feature-length Galaxy S24 Ultra performance has not been measured.
+
+## Optional Whisper timestamp model
+
+Choose a ChronosJAV recognizer, then **Whisper timing model** under Subtitle Timing. The additional
+488 MB download is the exact multilingual Whisper Small from the desktop timing manifest. Studio closes
+the recognizer first, then reads the original speech-group audio. When Whisper finds a reliable onset
+later than the current display start, only the start of that cue moves. The recognized text, cue end,
+and Raw Japanese SRT do not change.
+
+**VAD-only** remains the default. The Whisper timer is separate from the Japanese forced aligner.
+The Android preview does not yet combine the two models or split sentences using aligned words.
+A timing error or low available RAM leaves existing cue times intact and is noted in the job result.
+The timer adds a second inference pass and is not a speed preset.
 
 ## Optional Japanese timing
 
