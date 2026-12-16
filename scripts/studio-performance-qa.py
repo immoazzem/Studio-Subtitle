@@ -21,12 +21,17 @@ for _ in range(8):
 else:
     raise AssertionError("Could not find Stats on the Studio workspace")
 time.sleep(5)
-xml = nodes()
-texts = {n.get("text") for n in xml if n.get("text")}
-wanted = {"APP CPU", "CPU CORES", "DEVICE GPU", "APP RAM", "SYSTEM RAM", "BATTERY", "BATTERY TEMP", "THERMAL STATUS"}
-print(sorted(texts))
-assert not wanted-texts, f"Missing {wanted-texts}"
+texts = {n.get("text") for n in nodes() if n.get("text")}
+p.joinpath("studio-performance-grid-top.png").write_bytes(run("exec-out", "screencap", "-p"))
+assert {"APP CPU", "CPU CORES"} <= texts
 assert any(re.search(r"\d+ logical available", t) for t in texts), "Missing real logical core count"
 assert "LIVE" in texts
-p.joinpath("studio-performance-grid.png").write_bytes(run("exec-out", "screencap", "-p"))
-print("PASS: all eight performance cards and a real emulator core count are visible")
+all_texts = set(texts)
+for _ in range(3):
+    run("shell", "input", "swipe", "450", "1700", "450", "650", "500")
+    all_texts.update(n.get("text") for n in nodes() if n.get("text"))
+wanted = {"APP CPU", "CPU CORES", "DEVICE GPU", "APP RAM", "SYSTEM RAM", "BATTERY", "BATTERY TEMP", "THERMAL STATUS", "Copy debug log"}
+print(sorted(all_texts))
+assert not wanted-all_texts, f"Missing after scrolling: {wanted-all_texts}"
+p.joinpath("studio-performance-grid-bottom.png").write_bytes(run("exec-out", "screencap", "-p"))
+print("PASS: all eight performance cards, logical cores, and Copy debug log are reachable")
