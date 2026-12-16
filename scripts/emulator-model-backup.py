@@ -18,7 +18,7 @@ URL = ("https://huggingface.co/cstr/firered-vad-GGUF/resolve/"
 FOLDER = "Documents"
 LOCAL = "/sdcard/" + FOLDER
 SAVED = LOCAL + "/" + FILE
-INSTALLED = f"/sdcard/Android/data/{PKG}/files/studio-models/{FILE}"
+INSTALLED = f"/data/media/0/Android/data/{PKG}/files/studio-models/{FILE}"
 STAGING = "/data/local/tmp/studio-qa-" + FILE
 XML = "/sdcard/studio-model-backup-qa.xml"
 OUT = pathlib.Path("studio-model-backup-results")
@@ -160,6 +160,11 @@ def select_restore_file(name):
 confirm_emulator()
 try:
     note("Real SAF round trip on Android 15 x86_64. No ASR or translation inference.")
+    # Read the underlying external path only on this verified disposable AVD.
+    note(adb("root").strip())
+    adb("wait-for-device")
+    confirm_emulator()
+    assert shell("id", "-u").strip() == "0", "The CI emulator did not allow root ADB."
     tmp = pathlib.Path(os.environ["RUNNER_TEMP"]) / FILE
     subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
                     "--retry", "3", "--max-time", "90", "--output", str(tmp), URL], check=True)
@@ -196,7 +201,7 @@ try:
     assert not present("FireRed speech detector", attempts=1), "Library unexpectedly survived app-data clear"
     capture("03-cleared-library")
     select_restore_file(FILE)
-    verify_digest(INSTALLED, as_app=True)
+    verify_digest(INSTALLED)
     backup_panel()
     look("FireRed speech detector")
     capture("04-restored-weight")
@@ -207,8 +212,9 @@ try:
     bad.write_bytes(model[:-1] + bytes([model[-1] ^ 1]))
     adb("push", str(bad), LOCAL + "/" + bad.name)
     select_restore_file(bad.name)
+    tap("Queue")
     look("1 file(s) not restored. This backup failed model verification. The installed copy was not changed.")
-    verify_digest(INSTALLED, as_app=True)
+    verify_digest(INSTALLED)
     capture("05-corruption-rejected")
     note("PASS: a same-size corrupted file was rejected without altering the installed weight.")
 except Exception as exc:
