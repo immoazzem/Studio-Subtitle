@@ -14,8 +14,10 @@ for file in studio-qa-ja.srt studio-qa-bad.srt; do
 done
 adb shell am start -W -n "$pkg/.MainActivity"
 dump() {
-    adb shell uiautomator dump /sdcard/studio-srt-qa.xml >/dev/null
-    adb exec-out cat /sdcard/studio-srt-qa.xml > "$out/current.xml"
+    adb shell rm -f /sdcard/studio-srt-qa.xml
+    adb shell uiautomator dump /sdcard/studio-srt-qa.xml >/dev/null 2>&1 || return 1
+    adb exec-out cat /sdcard/studio-srt-qa.xml > "$out/current.xml" || return 1
+    grep -q '<hierarchy' "$out/current.xml"
 }
 locate() {
     python3 - "$out/current.xml" "$1" <<'PY'
@@ -33,9 +35,8 @@ PY
 }
 wait_ui() {
     local i
-    for i in {1..8}; do
-        dump
-        if locate "$1"; then return; fi
+    for i in {1..12}; do
+        if dump && locate "$1"; then return; fi
         sleep .3
     done
     echo "Expected UI not found: $1" >&2
@@ -93,10 +94,27 @@ adb shell input keyevent KEYCODE_BACK
 tap '^Save cue$'
 wait_ui 'QAEDIT'
 save edited
+# Saving is asynchronous; a Compose edit alone does not certify disk persistence.
+id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$out/project.json")
+for i in {1..40}; do
+    adb exec-out run-as "$pkg" cat "files/studio/projects/$id.cues" > "$out/cues-before-stop.json"
+    if grep -q QAEDIT "$out/cues-before-stop.json"; then break; fi
+    sleep 0.2
+done
+grep -q QAEDIT "$out/cues-before-stop.json"
+echo "Edited cue confirmed on disk before stopping"
 adb shell am force-stop "$pkg"
 adb shell am start -W -n "$pkg/.MainActivity"
-tap 'studio-qa-ja\.srt'
-wait_ui 'QAEDIT'; save reopened
+wait_ui '^Import SRT$'
+tap '^studio-qa-ja\.srt$'
+wait_ui '^LOCAL SUBTITLE PROJECT$'
+adb exec-out run-as "$pkg" cat "files/studio/projects/$id.cues" > "$out/cues-after-restart.json"
+cmp "$out/cues-before-stop.json" "$out/cues-after-restart.json"
+if ! wait_ui 'QAEDIT'; then
+    adb exec-out screencap -p > "$out/reopened-missing-edit.png"
+    exit 1
+fi
+save reopened
 tap '^Save Japanese SRT$'
 download_dir
 tap '^Save$'
