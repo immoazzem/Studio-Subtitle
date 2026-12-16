@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 qa=$(cd "$(dirname "$0")" && pwd)
 out="${1:-standalone-srt-qa-results}"
 mkdir -p "$out"
+trap 'code=$?; echo "QA failed at line $LINENO: $BASH_COMMAND (exit $code)" >&2; adb exec-out screencap -p > "$out/failure.png" || true; exit "$code"' ERR
 pkg=com.studiosubtitle
 apk=app/build/outputs/apk/debug/app-debug.apk
 adb install -r "$apk"
@@ -45,16 +46,18 @@ wait_ui() {
 tap_xy() { local x y; read -r x y <<< "$1"; adb shell input tap "$x" "$y"; }
 tap() { local xy; xy=$(wait_ui "$1"); tap_xy "$xy"; }
 save() { cp "$out/current.xml" "$out/$1.xml"; adb exec-out screencap -p > "$out/$1.png"; }
+drawer_pattern='Show roots|Open navigation drawer|Show folders'
 download_dir() {
-    dump
+    wait_ui "^Downloads$|$drawer_pattern" >/dev/null
     if locate '^Downloads$' >/dev/null; then return; fi
-    tap 'Show roots|Open navigation drawer|Show folders'
+    tap "$drawer_pattern"
     tap '^Downloads$'
 }
 pick_file() {
     local name="$1"
+    echo "Opening system picker: $name"
     tap '^Import SRT$'
-    dump
+    wait_ui "$name|$drawer_pattern|^Downloads$" >/dev/null
     if ! locate "$name" >/dev/null; then download_dir; fi
     tap "$name"
 }
@@ -127,6 +130,11 @@ tap '^Save Japanese SRT$'
 download_dir
 tap '^Save$'
 wait_ui 'SRT exported|LOCAL SUBTITLE PROJECT'
+for i in {1..25}; do
+    if adb shell test -s /sdcard/Download/studio-qa-ja.ja.srt; then break; fi
+    sleep 0.4
+done
+adb shell test -s /sdcard/Download/studio-qa-ja.ja.srt
 adb pull /sdcard/Download/studio-qa-ja.ja.srt "$out/exported-ja.srt"
 adb pull /sdcard/Download/studio-qa-ja.srt "$out/original-after.srt"
 cmp "$qa/studio-qa-ja.srt" "$out/original-after.srt"
