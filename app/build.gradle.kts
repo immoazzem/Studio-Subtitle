@@ -9,6 +9,8 @@ plugins {
 val skipNative = providers.gradleProperty("skipNative").isPresent
 val translatorJniDir = layout.buildDirectory.dir("generated/studio-translator-jni")
 val translatorBuildDir = layout.buildDirectory.dir("intermediates/studio-translator-cmake")
+val classicCt2JniDir = layout.buildDirectory.dir("generated/studio-classic-ct2-jni")
+val classicCt2BuildDir = layout.buildDirectory.dir("intermediates/studio-classic-ct2-cmake")
 val studioNdkVersion = "27.2.12479018"
 
 android {
@@ -31,6 +33,7 @@ android {
     }
     if (!skipNative) {
         sourceSets.getByName("main").jniLibs.srcDir(translatorJniDir)
+        sourceSets.getByName("main").jniLibs.srcDir(classicCt2JniDir)
         externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -57,7 +60,23 @@ if (!skipNative) {
                 translatorBuildDir.get().asFile.absolutePath, translatorJniDir.get().asFile.absolutePath)
         }
     }
-    tasks.named("preBuild") { dependsOn(buildTranslator) }
+    val buildClassicCt2 by tasks.registering(Exec::class) {
+        group = "build"
+        description = "Cross-build pinned Classic CT2 Tiny CPU bridge"
+        val script = rootProject.file("scripts/build-android-classic-ct2.sh")
+        inputs.file(script)
+        inputs.file(rootProject.file("scripts/prepare-classic-ct2.sh"))
+        inputs.file(rootProject.file("scripts/ct2-android-affinity.patch"))
+        inputs.dir(layout.projectDirectory.dir("src/main/cpp/classic_ct2"))
+        inputs.property("classicCt2Ndk", studioNdkVersion)
+        outputs.file(classicCt2JniDir.map { it.file("arm64-v8a/libstudiosubtitle_classic_ct2.so") })
+        doFirst {
+            val sdk = sdkPath.orNull?.takeIf { it.isNotBlank() } ?: error("Set ANDROID_HOME or sdk.dir in local.properties.")
+            commandLine("bash", script.absolutePath, sdk, studioNdkVersion,
+                classicCt2BuildDir.get().asFile.absolutePath, classicCt2JniDir.get().asFile.absolutePath)
+        }
+    }
+    tasks.named("preBuild") { dependsOn(buildTranslator, buildClassicCt2) }
 }
 
 dependencies {

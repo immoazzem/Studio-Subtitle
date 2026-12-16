@@ -364,6 +364,12 @@ fun StudioApp(vm: StudioViewModel) {
                                     }, fontWeight = FontWeight.Bold)
                                 }
                             }
+                            if (!s.savedCues && (project.mode == StudioMode.VIDEO || project.mode == StudioMode.AUDIO)) {
+                                StudioClassicPreviewCard(enabled = available, onRun = {
+                                    vm.startClassicPreview()
+                                    maybeAskForJobNotifications()
+                                })
+                            }
                             val savedWav = s.savedExtractedWav
                             if (project.mode == StudioMode.EXTRACT && savedWav != null) {
                                 Text("Music / Studio Subtitle / " + savedWav, style = MaterialTheme.typography.bodySmall)

@@ -705,6 +705,56 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+
+    internal fun startClassicPreview() {
+        val selection = _state.value
+        val p = selection.active?.takeIf { it.mode == StudioMode.VIDEO || it.mode == StudioMode.AUDIO } ?: return
+        if (selection.savedCues || store.hasCues(p.id)) return
+        runWork("Preparing Classic preview audio", background = true, pausable = true) { check ->
+            check(StudioClassicCt2.available) { "Classic preview is not included in this build." }
+            val wav = store.audioFile(p)
+            if (!validAudio(p)) {
+                val uri = Uri.parse(p.uri)
+                check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again." }
+                StudioMedia.prepare(ctx, uri, p.track, wav, { progress("Extracting Classic preview audio", it) }, check)
+            }
+            val samples = StudioMedia.wavSampleCount(wav)
+            _state.update { if (it.active?.id == p.id) it.copy(hasAudio = samples > 0) else it }
+            check(samples in 1..480_000L) {
+                "Classic CT2 Tiny preview needs a Japanese clip of 30 seconds or less. The audio was not trimmed."
+            }
+            progress("Verifying Classic Tiny model", null)
+            val directory = StudioClassicPreviewAssets.prepare(ctx.filesDir, check) { fraction ->
+                progress("Downloading Classic Tiny model", fraction)
+            }
+            check()
+            progress("Transcribing Japanese · Classic CT2 Tiny", null)
+            val pcm = StudioMedia.readWavWindow(wav, 0, samples.toInt())
+            check(pcm.size.toLong() == samples) { "The saved audio could not be read completely." }
+            val result = StudioClassicCt2.transcribeVerified(directory, pcm, check)
+            check()
+            if (result.incomplete) {
+                _state.update { it.copy(info = "Classic preview ended without complete timing. No subtitles were saved; your audio is kept.") }
+                return@runWork
+            }
+            if (result.cues.isEmpty()) {
+                _state.update { it.copy(info = "Classic preview found no usable timed Japanese speech. No subtitles were saved.") }
+                return@runWork
+            }
+            check(StudioClassicPreviewAssets.validCues(result.cues, samples)) {
+                "Classic preview returned invalid cue boundaries. No subtitles were saved."
+            }
+            progress("Saving Classic preview subtitles", null)
+            synchronized(store) {
+                check(!store.hasCues(p.id)) { "This project already has subtitles. They were kept." }
+                store.saveCues(p.id, result.cues, verify = true)
+            }
+            _state.update { if (it.active?.id == p.id) it.copy(cues = result.cues, savedCues = true,
+                hasRawJapanese = false, info = "${result.cues.size} Classic preview subtitles ready.")
+                else it }
+        }
+    }
+
     private suspend fun processProject(p: StudioProject, selection: StudioState, check: () -> Unit): String {
         _state.update { it.copy(liveTranscript = if (p.mode == StudioMode.EXTRACT) null else StudioLiveTranscript(p.title)) }
         val out = store.audioFile(p)
