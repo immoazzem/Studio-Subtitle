@@ -270,8 +270,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         chronosDropNonverbal = engineSettings.getBoolean("chronosDropNonverbal", true),
         chronosAlign = engineSettings.getBoolean("chronosAlign", false),
         semanticScenes = engineSettings.getBoolean("semanticScenes", false),
-        chronosWhisperTiming = !engineSettings.getBoolean("chronosAlign", false) &&
-            engineSettings.getBoolean("chronosWhisperTiming", false),
+        chronosWhisperTiming = engineSettings.getBoolean("chronosWhisperTiming", false),
     ))
     val state = _state.asStateFlow()
     private var work: Job? = null
@@ -416,6 +415,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectChronosWhisperTiming() = setChronosTiming(align = false, whisper = true)
 
+    fun selectChronosCombinedTiming() = setChronosTiming(align = true, whisper = true)
+
     private fun setChronosTiming(align: Boolean, whisper: Boolean) {
         if (_state.value.running || _state.value.downloading) return
         engineSettings.edit().putBoolean("chronosAlign", align).putBoolean("chronosWhisperTiming", whisper).apply()
@@ -455,7 +456,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun loadNamedPreset(saved: StudioSavedPreset) {
         val state = _state.value
         if (state.running || state.downloading) return
-        val whisper = saved.chronosWhisperTiming && !saved.chronosAlign
+        val whisper = saved.chronosWhisperTiming
         engineSettings.edit().putString("preset", saved.first.name)
             .putString("sensitivity", saved.firstSensitivity.name).putString("secondPreset", saved.second?.name)
             .putString("secondSensitivity", saved.secondSensitivity.name).putString("mergeStrategy", saved.merge.id).putBoolean("chronosDropNonverbal", saved.chronosDropNonverbal)
@@ -772,7 +773,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 },
                 onWhisperTiming = { moved, failed, total ->
                     whisperTimingFailures += failed
-                    diagnostics.note("Whisper timing: $moved/$total starts refined; $failed timing errors; cue text and ends kept")
+                    val resultLabel = if (selection.chronosAlign) "groups refined or split" else "starts refined"
+                    diagnostics.note("Whisper timing: $moved/$total $resultLabel; $failed timing errors")
                 },
                 onAlignment = { aligned, total ->
                     fallbackTotal += total - aligned
@@ -812,9 +814,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             if (rawFirst.isEmpty()) "No Japanese subtitles were recognized. Check the selected audio track and sensitivity."
             else "No lines remained after cleanup. Raw Japanese SRT is available."
         } else {
-            val timing = if (fallbackTotal > 0) " $fallbackTotal cues kept speech-group timing across the selected passes." else ""
+            val timing = when {
+                fallbackTotal == 0 -> ""
+                selection.chronosWhisperTiming -> " $fallbackTotal cues had no usable alignment and were not split."
+                else -> " $fallbackTotal cues kept speech-group timing across the selected passes."
+            }
             val timer = if (whisperTimingFailures > 0)
-                " Whisper timing was unavailable for $whisperTimingFailures cues; their existing times were kept." else ""
+                " Whisper timing was unavailable for $whisperTimingFailures cues; available alignment or speech-group timing was kept." else ""
             cues.size.toString() + " subtitles ready." + timing + timer
         }
     }

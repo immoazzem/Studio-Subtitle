@@ -97,7 +97,7 @@ object NativeAsr {
             }
         }
         if (timerModel != null) {
-            require(recipe.isChronos && alignerModel == null) { "Choose Whisper timing or Japanese forced alignment." }
+            require(recipe.isChronos) { "Whisper timing is supported only for ChronosJAV." }
             val expected = StudioModels.whisperTimer
             require(timerModel.name == expected.name && timerModel.isFile && timerModel.length() == expected.bytes) {
                 "Download the Whisper Small timing model first."
@@ -245,6 +245,9 @@ object NativeAsr {
         }
         if (rawCues != null) onRawCues?.invoke(rawCues)
         // ASR is already closed: avoid keeping both model working sets in RAM.
+        val combined = alignerModel != null && timerModel != null
+        val alignedFrames = if (combined) HashMap<Int, List<ChronosAlignedText.Unit>>() else null
+        var alignmentBudget = 120_000 // Bound retained per-character metadata while models load sequentially.
         if (alignerModel != null && cues.isNotEmpty()) {
             var aligned = 0
             onPhase?.invoke(NativeSpeechPhase.ALIGN, null)
@@ -253,12 +256,33 @@ object NativeAsr {
                     checkCancelled()
                     val raw = cues[i]
                     onUnit?.invoke(NativeSpeechPhase.ALIGN, i + 1, cues.size)
-                    val audio = StudioMedia.readWavWindow(wav, raw.startMs * 16, ((raw.endMs - raw.startMs) * 16).toInt())
-                    val payload = nativeAlignJapanese(alignerModel.absolutePath, audio, raw.text.toByteArray(Charsets.UTF_8), threads)
-                    checkCancelled()
-                    if (payload != null) {
-                        val timed = ChronosAlignment.apply(raw, payload)
-                        if (timed.aligned) { cues[i] = timed.cue; aligned++ }
+                    if (alignedFrames == null) {
+                        // Preserve the existing standalone forced-alignment route.
+                        val audio = StudioMedia.readWavWindow(wav, raw.startMs * 16, ((raw.endMs - raw.startMs) * 16).toInt())
+                        val payload = nativeAlignJapanese(alignerModel.absolutePath, audio, raw.text.toByteArray(Charsets.UTF_8), threads)
+                        checkCancelled()
+                        if (payload != null) {
+                            val timed = ChronosAlignment.apply(raw, payload)
+                            if (timed.aligned) { cues[i] = timed.cue; aligned++ }
+                        }
+                    } else {
+                        val span = checkNotNull(timerSpans)[i]
+                        val size = span.end - span.start
+                        if (alignmentBudget > 0 && size in (RATE / 5L)..(RATE * 30L)) {
+                            val audio = StudioMedia.readWavWindow(wav, span.start, size.toInt())
+                            val payload = try {
+                                nativeAlignJapanese(alignerModel.absolutePath, audio, raw.text.toByteArray(Charsets.UTF_8), threads)
+                            } catch (_: IllegalStateException) { null }
+                            checkCancelled()
+                            if (payload != null) {
+                                val units = ChronosAlignment.prepareCombined(raw, span, payload)
+                                if (units.isNotEmpty() && units.size <= alignmentBudget) {
+                                    alignedFrames[i] = units
+                                    alignmentBudget -= units.size
+                                    aligned++
+                                }
+                            }
+                        }
                     }
                     val fraction = (i + 1f) / cues.size
                     progress(.8f + .2f * fraction)
@@ -275,6 +299,7 @@ object NativeAsr {
             check(timerSpans.size == cues.size) { "Whisper timing lost a speech-group mapping." }
             var moved = 0
             var failed = 0
+            val result = if (combined) ArrayList<Cue>(cues.size) else null
             val timer = try {
                 if (canLoadWhisperTimer()) openWhisperTimer(timerModel.absolutePath) else 0L
             } catch (cancelled: CancellationException) {
@@ -308,8 +333,15 @@ object NativeAsr {
                         }
                         checkCancelled()
                         val cue = cues[i]
-                        val timed = ChronosWhisperTiming.apply(cue, span, payload)
-                        if (cue.startMs != timed.startMs) { cues[i] = timed; moved++ }
+                        if (result != null) {
+                            val timed = ChronosCombinedTiming.apply(cue, span, alignedFrames?.remove(i).orEmpty(),
+                                payload, chronosDropNonverbal)
+                            result.addAll(timed)
+                            if (timed.size != 1 || timed.first().startMs != cue.startMs) moved++
+                        } else {
+                            val timed = ChronosWhisperTiming.apply(cue, span, payload)
+                            if (cue.startMs != timed.startMs) { cues[i] = timed; moved++ }
+                        }
                         val fraction = (i + 1f) / cues.size
                         progress(.8f + .2f * fraction)
                         onPhase?.invoke(NativeSpeechPhase.WHISPER_TIMING, fraction)
@@ -317,8 +349,16 @@ object NativeAsr {
                 } finally {
                     closeWhisperTimer(timer)
                 }
-            } else failed = cues.size
+            } else {
+                failed = cues.size
+                if (result != null) for (i in cues.indices) {
+                    checkCancelled()
+                    result.addAll(ChronosCombinedTiming.apply(cues[i], timerSpans[i],
+                        alignedFrames?.remove(i).orEmpty(), null, chronosDropNonverbal))
+                }
+            }
             onWhisperTiming?.invoke(moved, failed, cues.size)
+            if (result != null) { cues.clear(); cues.addAll(result) }
         }
         progress(1f)
         // Keep ChronosJAV groups with regrouping off. Default timing stays VAD-only.

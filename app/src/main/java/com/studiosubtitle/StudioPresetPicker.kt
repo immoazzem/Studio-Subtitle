@@ -29,6 +29,7 @@ internal fun StudioPipelineWorkspace(
     onChronosDropNonverbal: (Boolean) -> Unit,
     onChronosAlignment: (Boolean) -> Unit,
     onChronosWhisperTiming: () -> Unit,
+    onChronosCombinedTiming: () -> Unit,
     onSemanticScenes: (Boolean) -> Unit,
     onModelBackups: () -> Unit,
     onDismiss: () -> Unit,
@@ -73,6 +74,7 @@ internal fun StudioPipelineWorkspace(
                             style = MaterialTheme.typography.bodySmall)
                         if (state.preset.recipe.isChronos || secondModel?.recipe?.isChronos == true)
                             Text(when {
+                                state.chronosAlign && state.chronosWhisperTiming -> "ChronosJAV timing · Alignment + cue splitting"
                                 state.chronosAlign -> "ChronosJAV timing · Japanese forced alignment"
                                 state.chronosWhisperTiming -> "ChronosJAV timing · Whisper Small"
                                 else -> "ChronosJAV timing · VAD-only"
@@ -178,14 +180,19 @@ internal fun StudioPipelineWorkspace(
                         Text("VAD-only", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text("Faster. Use the detected speech-group boundaries.", style = MaterialTheme.typography.bodySmall)
                     }
-                    PresetOption(state.chronosAlign, { onChronosAlignment(true) }, enabled = canConfigure) {
+                    PresetOption(state.chronosAlign && !state.chronosWhisperTiming, { onChronosAlignment(true) }, enabled = canConfigure) {
                         Text("Japanese forced alignment · 232 MB", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text("Run wav2vec2-ja after transcription to refine cue starts. Unusable timings fall back to the speech group. Raw Japanese export is unchanged.",
                             style = MaterialTheme.typography.bodySmall)
                     }
-                    PresetOption(state.chronosWhisperTiming, onChronosWhisperTiming, enabled = canConfigure) {
+                    PresetOption(state.chronosWhisperTiming && !state.chronosAlign, onChronosWhisperTiming, enabled = canConfigure) {
                         Text("Whisper timing model · 488 MB", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text("Run Whisper Small after recognition to refine cue starts. It cannot replace or split subtitle text. Raw Japanese export is unchanged.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    PresetOption(state.chronosAlign && state.chronosWhisperTiming, onChronosCombinedTiming, enabled = canConfigure) {
+                        Text("Alignment + cue splitting · Preview", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Uses both timing models (720 MB total). Split at supported Japanese breaks only when both models agree. Raw Japanese is unchanged.",
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }

@@ -6,7 +6,7 @@ Reference: [WhisperJAV v1.10.4, commit 18d29a5](https://github.com/meizhong986/W
 |---|---|---|
 | Generator | Anime-Whisper Q5 and Qwen3-ASR 1.7B Q4_K, native through pinned CrispASR | Desktop uses PyTorch checkpoints, a wider model menu, and some Qwen assembly/context controls. |
 | Frame model | Pinned FireRedVAD frame probabilities; asymmetric pads, sensitivity and grouping rules separately for Anime/Qwen; 200 ms leading silence for Anime only | GGUF FireRed front end uses bounded overlapping windows; matching thresholds do not promise identical probabilities or boundaries. WhisperSeg is available as a separate pair of presets; TEN and desktop DSP are not ported here. |
-| Timing | VAD-only by default. Optional CPU wav2vec2-ja or Whisper Small DTW refines Japanese cue starts while keeping the VAD end; unusable timing preserves the existing cue. | No combined timer and forced alignment, timed sentence splitting, full-scene/SRT-source/manual framing, or full alignment-sentinel parity. |
+| Timing | VAD-only by default. Optional CPU wav2vec2-ja or Whisper Small DTW refines Japanese cue starts while keeping the VAD end; unusable timing preserves the existing cue. | Combined timing is a regroup-off preview. Full-scene/SRT-source/manual framing, interpolation and full alignment-sentinel parity are not included. |
 | Output | Separate raw Japanese pass-1 SRT; Anime cleanup for repeated phrases, punctuation and ellipsis; optional whole-cue token filter on both routes | Qwen uses a passthrough generator cleaner on Android (equivalent to turning the Qwen assembly cleaner off). English is a separate project action after recognition; there is no video burn-in. |
 
 A desktop comparison can explicitly select --mode qwen, --qwen-generator anime-whisper, --qwen-segmenter firered-vad, --qwen-scene none, --qwen-framer vad-grouped, --qwen-timestamp-mode vad_only, --qwen-timing-model none, and --qwen-regroup off. For Qwen use --qwen-generator qwen3 and --no-qwen-assembly-cleaner with the same timing choices. Android windowing and its weights still differ, so identical output is not expected.
@@ -30,9 +30,22 @@ later than the current display start, only the start of that cue moves. The reco
 and Raw Japanese SRT do not change.
 
 **VAD-only** remains the default. The Whisper timer is separate from the Japanese forced aligner.
-The Android preview does not yet combine the two models or split sentences using aligned words.
+To use both models together, choose the separate combined preview below.
 A timing error or low available RAM leaves existing cue times intact and is noted in the job result.
 The timer adds a second inference pass and is not a speed preset.
+
+## Optional combined alignment and cue splitting
+
+Choose **Alignment + cue splitting · Preview** in a ChronosJAV pipeline. It uses both
+wav2vec2-ja and Whisper Small (720 MB combined) and loads them one after the other, after the
+recognizer closes. The aligner supplies text timestamps; Whisper supplies an onset signal, not
+replacement text. The preview can split a speech group at a punctuation or Japanese text break
+supported by those timings. The last piece keeps the speech group's end. The raw track is untouched.
+
+If alignment cannot be trusted, the group remains unsplit. If Whisper timing is unavailable,
+the app keeps alignment when usable or the original speech-group timing. VAD-only remains the
+default. This is the regroup-off Android preview, not desktop interpolation or scene-wide
+alignment recovery, and it adds two model passes.
 
 ## Optional Japanese timing
 
