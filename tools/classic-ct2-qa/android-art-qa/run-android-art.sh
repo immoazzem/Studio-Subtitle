@@ -66,11 +66,17 @@ mkdir -p "$ANDROID_AVD_HOME"
 printf 'no\n' | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force \
     --name "$avd" --package "$image" --path "$ANDROID_AVD_HOME/$avd.avd"
 test -r "$ANDROID_AVD_HOME/$avd.ini"
-test -r "$ANDROID_AVD_HOME/$avd.avd/config.ini"
+config="$ANDROID_AVD_HOME/$avd.avd/config.ini"
+test -r "$config"
+# The standard runner has less free disk than the default 7.2 GiB userdata.
+# Tiny inference pushes under 90 MiB and does not install an APK.
+sed -i '/^disk\.dataPartition\.size[[:space:]]*=/d' "$config"
+printf '\ndisk.dataPartition.size=2048M\n' >> "$config"
+df -m "$ANDROID_AVD_HOME"
 "$emulator" -list-avds | grep -xF "$avd"
 "$emulator" -accel-check
 "$emulator" -avd "$avd" -no-window -no-audio -no-boot-anim -no-snapshot \
-    -gpu swiftshader_indirect -accel on -memory 3072 > "$root/emulator.log" 2>&1 &
+    -gpu swiftshader_indirect -accel on -memory 3072 -partition-size 2048 -no-metrics > "$root/emulator.log" 2>&1 &
 pid=$!
 trap 'timeout 8 "$adb" -s emulator-5554 emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
 if ! timeout 260 bash -c '
