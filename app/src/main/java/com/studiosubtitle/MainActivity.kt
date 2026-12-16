@@ -368,6 +368,9 @@ fun StudioApp(vm: StudioViewModel) {
                                 StudioClassicPreviewCard(enabled = available, onRun = {
                                     vm.startClassicPreview()
                                     maybeAskForJobNotifications()
+                                }, onRunLong = {
+                                    vm.startClassicLongPreview()
+                                    maybeAskForJobNotifications()
                                 })
                             }
                             val savedWav = s.savedExtractedWav

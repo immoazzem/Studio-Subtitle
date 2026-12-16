@@ -73,9 +73,29 @@ void fft(const float* x, int stride, Complex* out, int length, const Tables& tab
     }
 }
 
-int reflect(int index, int length) {
-    const int period = 2 * (length - 1);
-    const int mod = (index % period + period) % period;
+std::array<float, bands> frame_logs(const std::array<float, nfft>& window, const Tables& table) {
+    std::array<Complex, nfft> spectrum{};
+    std::array<float, bins> power{};
+    std::array<float, bands> logs{};
+    fft(window.data(), 1, spectrum.data(), nfft, table);
+    for (int k = 0; k < bins; ++k) {
+        const float re = static_cast<float>(spectrum[k].real());
+        const float im = static_cast<float>(spectrum[k].imag());
+        const float magnitude = std::hypot(re, im);
+        power[k] = magnitude * magnitude;
+    }
+    for (int b = 0; b < bands; ++b) {
+        float p = 0;
+        for (auto w : table.filters[b]) p += w.weight * power[w.bin];
+        const float l = std::log10(std::max(1e-10f, p));
+        logs[b] = l;
+    }
+    return logs;
+}
+
+std::int64_t reflect(std::int64_t index, std::int64_t length) {
+    const auto period = 2 * (length - 1);
+    const auto mod = (index % period + period) % period;
     return mod < length ? mod : period - mod;
 }
 }
@@ -101,29 +121,18 @@ std::vector<float> tiny_log_mel(
     const int stored = std::min(modelFrames, frames);
     std::vector<float> mel(bands * modelFrames, 0);
     std::array<float, nfft> window{};
-    std::array<Complex, nfft> spectrum{};
-    std::array<float, bins> power{};
     float peak = -std::numeric_limits<float>::infinity();
 
     for (int t = 0; t < frames; ++t) {
         if (checkCancelled && (t & 7) == 0) checkCancelled();
         for (int i = 0; i < nfft; ++i) {
-            const int sample = reflect(t * hop + i - nfft / 2, padded);
+            const auto sample = reflect(t * hop + i - nfft / 2, padded);
             window[i] = (sample < input ? pcm[sample] : 0.f) * table.hann[i];
         }
-        fft(window.data(), 1, spectrum.data(), nfft, table);
-        for (int k = 0; k < bins; ++k) {
-            const float re = static_cast<float>(spectrum[k].real());
-            const float im = static_cast<float>(spectrum[k].imag());
-            const float magnitude = std::hypot(re, im);
-            power[k] = magnitude * magnitude;
-        }
+        const auto logs = frame_logs(window, table);
         for (int b = 0; b < bands; ++b) {
-            float p = 0;
-            for (auto w : table.filters[b]) p += w.weight * power[w.bin];
-            const float l = std::log10(std::max(1e-10f, p));
-            peak = std::max(peak, l);
-            if (t < stored) mel[b * modelFrames + t] = l;
+            peak = std::max(peak, logs[b]);
+            if (t < stored) mel[b * modelFrames + t] = logs[b];
         }
     }
     for (int b = 0; b < bands; ++b) {
@@ -134,5 +143,68 @@ std::vector<float> tiny_log_mel(
         }
     }
     return mel;
+}
+TinyLogicalMel::TinyLogicalMel(std::int64_t samples, Reader read, const std::function<void()>& checkCancelled)
+    : samples_(samples), frames_(0), read_(std::move(read)), peak_(-std::numeric_limits<float>::infinity()) {
+    if (samples_ <= 0 || samples_ > std::numeric_limits<std::int64_t>::max() / 4 || !read_) {
+        throw std::invalid_argument("Invalid logical PCM source.");
+    }
+    frames_ = samples_ / hop + 1;
+    visit(0, frames_, [this](std::int64_t, const float* values) {
+        for (int b = 0; b < bands; ++b) peak_ = std::max(peak_, values[b]);
+    }, checkCancelled);
+}
+
+void TinyLogicalMel::visit(std::int64_t begin, std::int64_t end, const Visit& action,
+                           const std::function<void()>& check) const {
+    const auto& table = tables();
+    constexpr int tile = 64;
+    for (auto first = begin; first < end;) {
+        if (check) check();
+        const auto next = std::min(end, first + tile);
+        const auto left = first * hop - nfft / 2;
+        const auto right = (next - 1) * hop + nfft / 2;
+        auto lo = samples_;
+        std::int64_t hi = -1;
+        for (auto x = left; x < right; ++x) {
+            const auto at = reflect(x, samples_ + hop);
+            if (at < samples_) { lo = std::min(lo, at); hi = std::max(hi, at); }
+        }
+        const auto length = hi < lo ? 0 : static_cast<int>(hi - lo + 1);
+        if (length > tile * hop + nfft) throw std::logic_error("Unexpected PCM tile extent.");
+        const auto data = length ? read_(lo, length) : std::vector<float>{};
+        if (data.size() != static_cast<std::size_t>(length)) throw std::runtime_error("Incomplete logical PCM read.");
+        for (float sample : data) {
+            if (!std::isfinite(sample) || std::abs(sample) > 1) throw std::invalid_argument("Expected finite normalized PCM");
+        }
+        std::array<float, nfft> frame{};
+        for (auto t = first; t < next; ++t) {
+            if (check && ((t - first) & 7) == 0) check();
+            for (int j = 0; j < nfft; ++j) {
+                const auto at = reflect(t * hop + j - nfft / 2, samples_ + hop);
+                frame[j] = (at < samples_ ? data.at(static_cast<std::size_t>(at - lo)) : 0.f) * table.hann[j];
+            }
+            const auto values = frame_logs(frame, table);
+            action(t, values.data());
+        }
+        first = next;
+    }
+}
+
+std::vector<float> TinyLogicalMel::window(std::int64_t startFrame, int frameCount,
+                                          const std::function<void()>& checkCancelled) const {
+    if (checkCancelled) checkCancelled();
+    if (startFrame < 0 || startFrame > frames_ || frameCount < 0 || frameCount > modelFrames ||
+        frameCount > frames_ - startFrame) {
+        throw std::invalid_argument("Invalid logical feature window.");
+    }
+    std::vector<float> result(bands * modelFrames, 0);
+    visit(startFrame, startFrame + frameCount, [&](std::int64_t frame, const float* values) {
+        for (int b = 0; b < bands; ++b) {
+            result[b * modelFrames + static_cast<std::size_t>(frame - startFrame)] =
+                (std::max(values[b], peak_ - 8.f) + 4.f) / 4.f;
+        }
+    }, checkCancelled);
+    return result;
 }
 }

@@ -300,6 +300,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private var work: Job? = null
     private val pauseGate = StudioPauseGate { phase -> _state.update { it.copy(jobControl = phase) } }
     private val revisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val classicLongPreviewGate = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.atomic.AtomicInteger?>()
 
     init {
         viewModelScope.launch(Dispatchers.IO) { backups.cleanInterruptedRestore(); refresh() }
@@ -755,6 +756,74 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Separate explicitly confirmed experimental route. It does not change any preset or queue choice. */
+    internal fun startClassicLongPreview() {
+        val selected = _state.value
+        val p = selected.active?.takeIf { it.mode == StudioMode.VIDEO || it.mode == StudioMode.AUDIO } ?: return
+        val rev = synchronized(store) {
+            if (selected.savedCues || store.hasCues(p.id)) return
+            revisions[p.id] ?: 0L
+        }
+        val gate = java.util.concurrent.atomic.AtomicInteger(0) // pending=0, cancelled=1, committing=2
+        runWork("Preparing Classic long preview audio", background = true, pausable = true) { check ->
+            check(classicLongPreviewGate.compareAndSet(null, gate))
+            try {
+                check()
+                check(StudioClassicCt2.available) { "Classic preview is not included in this build." }
+                val wav = store.audioFile(p)
+                if (!validAudio(p)) {
+                    val uri = Uri.parse(p.uri)
+                    check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again." }
+                    StudioMedia.prepare(ctx, uri, p.track, wav, { progress("Extracting Classic preview audio", it) }, check)
+                }
+                val samples = StudioMedia.wavSampleCount(wav)
+                _state.update { if (it.active == p) it.copy(hasAudio = samples > 0) else it }
+                check(samples in 480_001L..1_920_000L) {
+                    "Classic long preview needs a Japanese clip over 30 seconds and no longer than 2 minutes. Your audio was not trimmed."
+                }
+                val sizeBefore = wav.length()
+                val modifiedBefore = wav.lastModified()
+                progress("Verifying Classic Tiny model", null)
+                val tiny = StudioClassicPreviewAssets.prepare(ctx.filesDir, check) {
+                    progress("Downloading Classic Tiny model", it)
+                }
+                progress("Verifying Classic speech detection model", null)
+                val silero = StudioClassicSileroAssets.prepare(ctx.filesDir, check) {
+                    progress("Downloading Classic speech detection model", it)
+                }
+                check()
+                progress("Transcribing Japanese · Classic long preview", null)
+                val cues = StudioClassicLongEngine.recognize(wav, tiny, silero, check) { label, fraction -> progress(label, fraction) }
+                check()
+                if (cues.isEmpty()) {
+                    _state.update { if (it.active == p) it.copy(info = "No complete timed Japanese cues were returned. Your audio was kept.") else it }
+                    return@runWork
+                }
+                check(StudioClassicPreviewAssets.validCues(cues, samples)) {
+                    "Classic long preview returned invalid cue boundaries. No subtitles were saved."
+                }
+                progress("Saving Classic long preview subtitles", null)
+                synchronized(store) {
+                    check(_state.value.active == p && (revisions[p.id] ?: 0L) == rev && !store.hasCues(p.id)) {
+                        "The project or its subtitles changed. Existing subtitles were kept."
+                    }
+                    check(wav.isFile && wav.length() == sizeBefore && wav.lastModified() == modifiedBefore) {
+                        "The saved audio changed while processing. No subtitles were saved."
+                    }
+                    if (!gate.compareAndSet(0, 2)) throw CancellationException("Classic preview cancelled before saving.")
+                    store.saveCues(p.id, cues, verify = true)
+                    _state.update { current ->
+                        if (current.active == p) current.copy(cues = cues, savedCues = true, hasRawJapanese = false,
+                            englishStale = current.englishTrack?.matches(cues) == false,
+                            info = "${cues.size} Classic long preview subtitles ready.") else current
+                    }
+                }
+            } finally {
+                classicLongPreviewGate.compareAndSet(gate, null)
+            }
+        }
+    }
+
     private suspend fun processProject(p: StudioProject, selection: StudioState, check: () -> Unit): String {
         _state.update { it.copy(liveTranscript = if (p.mode == StudioMode.EXTRACT) null else StudioLiveTranscript(p.title)) }
         val out = store.audioFile(p)
@@ -1043,7 +1112,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun cancel() { pauseGate.stop { work?.cancel() } }
+    fun cancel() {
+        classicLongPreviewGate.get()?.compareAndSet(0, 1)
+        pauseGate.stop { work?.cancel() }
+    }
     fun saveSubtitleCue(
         id: String, index: Int, expected: Cue, text: String, complete: (String?) -> Unit,
     ) {

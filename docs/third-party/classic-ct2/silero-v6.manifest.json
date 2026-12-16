@@ -1,0 +1,45 @@
+{
+  "file": "silero_vad_v6.onnx",
+  "repo": "SYSTRAN/faster-whisper",
+  "revision": "ed9a06cd89a93e47838f564998a6c09b655d7f43",
+  "source": "https://raw.githubusercontent.com/SYSTRAN/faster-whisper/ed9a06cd89a93e47838f564998a6c09b655d7f43/faster_whisper/assets/silero_vad_v6.onnx",
+  "bytes": 1249744,
+  "sha256": "914fd98ac0a73d69ba1e70c9b1d66acb740eff90500dfde08b89a961b168a6a9",
+  "license": "MIT",
+  "licenseSource": "https://github.com/snakers4/silero-vad/blob/v6.2/LICENSE",
+  "sampleRate": 16000,
+  "frameSamples": 512,
+  "contextSamples": 64,
+  "inputs": {
+    "input": [
+      "N",
+      576
+    ],
+    "h": [
+      1,
+      1,
+      128
+    ],
+    "c": [
+      1,
+      1,
+      128
+    ]
+  },
+  "outputs": {
+    "speech_probs": [
+      "N"
+    ],
+    "hn": [
+      1,
+      1,
+      128
+    ],
+    "cn": [
+      1,
+      1,
+      128
+    ]
+  },
+  "dtype": "float32"
+}
