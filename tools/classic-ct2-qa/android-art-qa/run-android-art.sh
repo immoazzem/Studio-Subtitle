@@ -15,6 +15,7 @@ pack="${GITHUB_WORKSPACE:?}/tools/classic-ct2-qa"
 test "$(uname -m)" = x86_64
 mkdir -p "$root"/{model,fixture,dex,classes}
 cp -r "$pack/spike" "$root/spike"
+cp -r "$pack/frontend" "$root/frontend"
 cp "$pack/neutral-ja.f32" "$root/fixture/neutral-ja.f32"
 cd "$root"
 git init -q src
@@ -100,9 +101,10 @@ test "$("$adb" -s emulator-5554 shell getprop ro.product.cpu.abi | tr -d '\r')" 
 "$adb" -s emulator-5554 shell mkdir -p "$remote"
 "$adb" -s emulator-5554 push build-android/libstudio-classic-ct2-spike.so \
     "$root/libc++_shared.so" \
-    dex/qa.jar fixture/{mel.f32,expected.txt} "$remote/"
+    dex/qa.jar fixture/{mel.f32,expected.txt,neutral-ja.f32} "$remote/"
 "$adb" -s emulator-5554 push model "$remote/"
 timeout 120 "$adb" -s emulator-5554 shell -T \
     "export LD_LIBRARY_PATH=$remote; export CLASSPATH=$remote/qa.jar; /system/bin/app_process64 /system/bin com.studiosubtitle.qa.ClassicCt2Spike $remote" \
     | tee "$root/android-art.log"
 grep -xF 'CT2_X86_64_ANDROID_ART_PASS' "$root/android-art.log"
+grep -xF 'CT2_X86_64_ANDROID_PCM_JA_CUE_PASS' "$root/android-art.log"

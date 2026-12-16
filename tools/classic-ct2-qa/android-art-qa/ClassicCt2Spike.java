@@ -4,9 +4,12 @@ import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 
 public final class ClassicCt2Spike {
     private static native String nativeGenerate(String path, float[] mel, int[] tokens);
+
+    private static native byte[] nativePcmFirstCue(String path, float[] pcm);
 
     public static void main(String[] args) throws Exception {
         File root = new File(args[0]);
@@ -38,6 +41,29 @@ public final class ClassicCt2Spike {
         } catch (IllegalStateException expectedError) {
             if (!expectedError.getMessage().contains("invalid spike arguments")) throw expectedError;
         }
+
+        byte[] pcmBytes = Files.readAllBytes(new File(root, "neutral-ja.f32").toPath());
+        if (pcmBytes.length == 0 || pcmBytes.length > 1920000 || pcmBytes.length % 4 != 0) {
+            throw new AssertionError("Bad PCM fixture");
+        }
+        float[] pcm = new float[pcmBytes.length / 4];
+        ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(pcm);
+        String response = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(nativePcmFirstCue(model, pcm))).toString();
+        String first = "0\t5520\tおうこの場合会場のギャップやコースに似合くすることで、\n";
+        if (!response.equals(first)) throw new AssertionError("Measured Japanese cue or unfinished-tail handling diverged");
+        try {
+            nativePcmFirstCue(model, new float[]{Float.NaN});
+            throw new AssertionError("NaN PCM accepted");
+        } catch (IllegalStateException expectedError) {
+            if (!expectedError.getMessage().contains("finite normalized PCM")) throw expectedError;
+        }
+        try {
+            nativePcmFirstCue(model, new float[480001]);
+            throw new AssertionError("Oversized PCM accepted");
+        } catch (IllegalStateException expectedError) {
+            if (!expectedError.getMessage().contains("invalid PCM arguments")) throw expectedError;
+        }
+        System.out.println("CT2_X86_64_ANDROID_PCM_JA_CUE_PASS");
         System.out.println("CT2_X86_64_ANDROID_ART_PASS");
     }
 

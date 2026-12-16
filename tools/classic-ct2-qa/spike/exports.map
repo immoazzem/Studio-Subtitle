@@ -1,4 +1,5 @@
 {
   global: Java_com_studiosubtitle_qa_ClassicCt2Spike_nativeGenerate;
+          Java_com_studiosubtitle_qa_ClassicCt2Spike_nativePcmFirstCue;
   local: *;
 };

@@ -1,4 +1,6 @@
 #include <ctranslate2/models/whisper.h>
+#include "classic_mel.h"
+#include "classic_tokenizer.h"
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -7,7 +9,7 @@
 #include <vector>
 
 namespace {
-std::string generate(const std::string& path, const std::vector<float>& mel, const std::vector<size_t>& prompt) {
+ctranslate2::models::WhisperGenerationResult decode(const std::string& path, const std::vector<float>& mel, const std::vector<size_t>& prompt) {
     if (mel.size() != 80 * 3000 || prompt.empty() || prompt.size() > 16) {
         throw std::invalid_argument("expected a small prompt and one 80x3000 log-Mel tensor");
     }
@@ -24,7 +26,11 @@ std::string generate(const std::string& path, const std::vector<float>& mel, con
     options.max_length = 64;
     options.return_scores = true;
     options.return_no_speech_prob = true;
-    const auto result = engine.generate(features, std::vector<std::vector<size_t>>{prompt}, options).at(0).get();
+    return engine.generate(features, std::vector<std::vector<size_t>>{prompt}, options).at(0).get();
+}
+
+std::string generate(const std::string& path, const std::vector<float>& mel, const std::vector<size_t>& prompt) {
+    const auto result = decode(path, mel, prompt);
     std::ostringstream out;
     for (size_t id : result.sequences_ids.at(0)) out << id << " ";
     out << "\n" << result.scores.at(0) << " " << result.no_speech_prob;
@@ -53,6 +59,45 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_studiosubtitle_qa_ClassicCt2Spike_
         try { model = bytes; } catch (...) { env->ReleaseStringUTFChars(path, bytes); throw; }
         env->ReleaseStringUTFChars(path, bytes);
         return env->NewStringUTF(generate(model, input, {ids.begin(), ids.end()}).c_str());
+    } catch (const std::exception& e) {
+        if (!env->ExceptionCheck()) {
+            if (auto error = env->FindClass("java/lang/IllegalStateException")) env->ThrowNew(error, e.what());
+        }
+        return nullptr;
+    }
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_studiosubtitle_qa_ClassicCt2Spike_nativePcmFirstCue(
+  JNIEnv* env, jclass, jstring path, jfloatArray pcm) {
+    try {
+        const jsize count = pcm ? env->GetArrayLength(pcm) : 0;
+        if (!path || count < 1 || count > 480000) {
+            throw std::invalid_argument("missing or invalid PCM arguments");
+        }
+        std::vector<float> input(count);
+        env->GetFloatArrayRegion(pcm, 0, count, input.data());
+        if (env->ExceptionCheck()) return nullptr;
+        const auto mel = studio::classic::tiny_log_mel(input.data(), input.size());
+        const char* bytes = env->GetStringUTFChars(path, nullptr);
+        if (!bytes) return nullptr;
+        std::string model;
+        try { model = bytes; } catch (...) { env->ReleaseStringUTFChars(path, bytes); throw; }
+        env->ReleaseStringUTFChars(path, bytes);
+        const auto result = decode(model, mel, {50258, 50266, 50359});
+        const auto& ids = result.sequences_ids.at(0);
+        const auto spans = studio::classic::tiny_closed_spans({ids.begin(), ids.end()}, count / 16);
+        std::string output;
+        for (const auto& span : spans) {
+            output += std::to_string(span.start_ms) + "\t" + std::to_string(span.end_ms) + "\t";
+            output += studio::classic::decode_tiny_text_bytes(model + "/vocabulary.txt", span.text_ids);
+            output += "\n";
+        }
+        // Return real UTF-8 bytes, not Android JNI modified UTF-8 strings.
+        auto payload = env->NewByteArray(static_cast<jsize>(output.size()));
+        if (payload && !output.empty()) {
+            env->SetByteArrayRegion(payload, 0, static_cast<jsize>(output.size()),
+                                    reinterpret_cast<const jbyte*>(output.data()));
+        }
+        return payload;
     } catch (const std::exception& e) {
         if (!env->ExceptionCheck()) {
             if (auto error = env->FindClass("java/lang/IllegalStateException")) env->ThrowNew(error, e.what());
