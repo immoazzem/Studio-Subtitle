@@ -132,45 +132,8 @@ tap '^Export$'
 wait_ui 'EXPORT & DELIVERY'
 # locate() ignores disabled controls; the app enables Save file only when
 # the SRT is prepared. The size label above it can be scrolled off-screen.
-scroll_to '^Save filetap '^Save$'
-for i in {1..30}; do
-    if adb shell test -s /sdcard/Download/complete-ja.ja.srt; then break; fi
-    sleep .4
-done
-adb pull /sdcard/Download/complete-ja.ja.srt "$out/complete-ja.ja.srt"
-python3 - "$out/complete-ja.ja.srt" <<'PY'
-from pathlib import Path
-import sys
-assert Path(sys.argv[1]).read_text().strip().splitlines()==[
- "1","00:00:00,000 --> 00:00:04,000","比較多に実際に大学に新学シャースとなります"]
-PY
-wait_ui 'EXPORT & DELIVERY|SRT exported'
-save exported
-record_settings > "$out/settings-after.xml"
-cmp "$out/settings-before.xml" "$out/settings-after.xml"
-[[ -z $(files_private 'find files/studio/projects -name "*.raw-ja.srt"') ]]
-echo "PASS: production CT2 tests partial without artifacts, complete cue persisted, actual SAF export exact, default engine prefs unchanged."
-
-tap '^Save filetap '^Save$'
-for i in {1..30}; do
-    if adb shell test -s /sdcard/Download/complete-ja.ja.srt; then break; fi
-    sleep .4
-done
-adb pull /sdcard/Download/complete-ja.ja.srt "$out/complete-ja.ja.srt"
-python3 - "$out/complete-ja.ja.srt" <<'PY'
-from pathlib import Path
-import sys
-assert Path(sys.argv[1]).read_text().strip().splitlines()==[
- "1","00:00:00,000 --> 00:00:04,000","比較多に実際に大学に新学シャースとなります"]
-PY
-wait_ui 'EXPORT & DELIVERY|SRT exported'
-save exported
-record_settings > "$out/settings-after.xml"
-cmp "$out/settings-before.xml" "$out/settings-after.xml"
-[[ -z $(files_private 'find files/studio/projects -name "*.raw-ja.srt"') ]]
-echo "PASS: production CT2 tests partial without artifacts, complete cue persisted, actual SAF export exact, default engine prefs unchanged."
-
-# Prove the actual Android create-document screen opens before navigating it.
+scroll_to '^Save file$'
+tap '^Save file$'
 wait_ui "^Save$|$drawer" >/dev/null
 download_dir
 tap '^Save$'
