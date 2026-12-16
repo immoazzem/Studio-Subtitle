@@ -4,6 +4,13 @@ sdk="${ANDROID_HOME:?}"
 ndk=27.2.12479018
 qa_jni="$PWD/build/classic-qa-jni"
 bash scripts/prepare-classic-ct2.sh
+ct2="$PWD/third_party/ctranslate2"
+# CTranslate2's x86 CPU dispatch uses this exact gitlink; ARM does not.
+git -C "$ct2" submodule update --init --depth=1 -- third_party/cpu_features
+expected_cpu_features=$(git -C "$ct2" ls-tree HEAD third_party/cpu_features | awk '{print $3}')
+test -n "$expected_cpu_features"
+test "$(git -C "$ct2/third_party/cpu_features" rev-parse HEAD)" = "$expected_cpu_features"
+test -f "$ct2/third_party/cpu_features/CMakeLists.txt"
 # Reuse the exact production C++ target and CT2 dependencies; override ABI only in the disposable checkout.
 sed 's/arm64-v8a/x86_64/g' scripts/build-android-classic-ct2.sh > scripts/.qa-build-classic-x86.sh
 cmake_file=app/src/main/cpp/classic_ct2/CMakeLists.txt
