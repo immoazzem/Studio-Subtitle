@@ -58,6 +58,20 @@ jobs:
           # Set the same AVD home for avdmanager and emulator.
           export ANDROID_AVD_HOME="$RUNNER_TEMP/studio-avd"
           mkdir -p "$ANDROID_AVD_HOME"
+          # Keep emulator space predictable across disposable hosted runner images.
+          # These preinstalled toolchains are not used by the already-built test APK.
+          for unused in /usr/share/dotnet /opt/ghc /usr/local/share/boost; do
+            available=$(df -Pk "$ANDROID_AVD_HOME" | awk 'NR==2 {print $4}')
+            if (( available >= 10066330 )); then break; fi
+            if [[ -d "$unused" && ! -L "$unused" ]] &&
+                [[ "$(stat -c %d "$unused")" == "$(stat -c %d "$ANDROID_AVD_HOME")" ]]; then
+              sudo du -sh "$unused"
+              case "$unused" in
+                /usr/share/dotnet|/opt/ghc|/usr/local/share/boost) sudo rm -rf --one-file-system -- "$unused" ;;
+              esac
+            fi
+          done
+          df -h "$ANDROID_AVD_HOME"
           available=$(df -Pk "$ANDROID_AVD_HOME" | awk 'NR==2 {print $4}')
           (( available >= 8178893 )) || { echo "::error::Only ${available} KiB free on emulator mount; API35 needs at least 7.8 GiB reserved."; exit 1; }
           printf 'no\n' | "$avdmanager" create avd --force -n studio_api35 \
