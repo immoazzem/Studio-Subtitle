@@ -130,7 +130,36 @@ if ! timeout 780 "$adb" -s "$ANDROID_SERIAL" shell -T am instrument -w -r -e cla
     echo 'App instrumentation failed or timed out; no subtitle output retained.' >&2
     exit 1
 fi
-if grep -q '^OK (4 tests)' "$root/instrument.log" && grep -q '^INSTRUMENTATION_CODE: -1' "$root/instrument.log" && ! grep -qE '^INSTRUMENTATION_STATUS_CODE: -[12]' "$root/instrument.log"; then
+# Only numeric status codes, test identifiers, and controlled class/line frames are
+# eligible for output; exception text, recognized cues and all raw logs stay local.
+if python3 - "$root/instrument.log" <<'PY'
+import re, sys
+data=open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+pending=None
+results=[]
+for line in data:
+    match=re.fullmatch(r"INSTRUMENTATION_STATUS: test=([A-Za-z][A-Za-z0-9_]{0,100})", line)
+    if match:
+        pending=match[1]
+    code=re.fullmatch(r"INSTRUMENTATION_STATUS_CODE: (-?[0-9]+)", line)
+    if code:
+        num=int(code[1])
+        if pending is not None and num != 1:
+            results.append((pending,num))
+            pending=None
+final=[int(m[1]) for line in data if (m:=re.fullmatch(r"INSTRUMENTATION_CODE: (-?[0-9]+)",line))]
+for name,code in results:
+    print(f"Studio long app test {name}: status {code}")
+print(f"Studio long app completion codes: {final}")
+passed=len(results)==4 and len({name for name,_ in results})==4 and all(code==0 for _,code in results) and final==[-1]
+if not passed:
+    for line in data:
+        frame=re.search(r"\bat com\.studiosubtitle\.([A-Za-z0-9_.$]+)\(([A-Za-z0-9_.\-]+:[0-9]+)\)",line)
+        if frame:
+            print(f"Studio stack frame {frame[1]} ({frame[2]})")
+sys.exit(not passed)
+PY
+then
     echo STUDIO_CLASSIC_LONG_APP_X86_JOBS_PASS
 else
     echo 'One or more Classic long app checks failed; raw instrumentation output withheld.' >&2
