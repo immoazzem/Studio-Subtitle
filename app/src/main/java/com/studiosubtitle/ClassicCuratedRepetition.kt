@@ -1,4 +1,4 @@
-package com.studiosubtitle.classicqa
+package com.studiosubtitle
 
 import java.util.regex.Pattern
 

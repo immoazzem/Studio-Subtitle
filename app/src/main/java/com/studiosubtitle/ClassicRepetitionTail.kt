@@ -1,4 +1,4 @@
-package com.studiosubtitle.classicqa
+package com.studiosubtitle
 
 
 /** Internal Balanced parity probe: runs ONLY after upstream curated repetition rules. */
