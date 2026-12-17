@@ -1,0 +1,55 @@
+name: Studio Subtitle cleaned export ARM64 QA
+on:
+  push:
+    branches: [test/studio-classic-cleaned-export]
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    if: ${{ github.event.repository.private && github.ref == 'refs/heads/test/studio-classic-cleaned-export' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Install Android toolchain
+        run: |
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(command -v sdkmanager || true)"
+          if [[ -z "$manager" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          fi
+          test -x "$manager"
+          export ANDROID_HOME="$sdk"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+      - name: Fetch pinned native sources
+        run: |
+          bash scripts/prepare-crispasr.sh
+          bash scripts/prepare-llama.sh
+          bash scripts/prepare-classic-ct2.sh
+      - name: Test and build APK
+        run: bash ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace
+      - name: Verify native optimization in the sideload APK
+        run: python3 scripts/verify-android-native-optimization.py
+      - name: Verify bundled text translator
+        run: |
+          python3 scripts/verify-android-translator.py app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify bundled WhisperSeg runtime
+        run: python3 scripts/verify-android-whisperseg.py app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify bundled ARM Classic CT2 Tiny bridge (no weights)
+        run: python3 scripts/verify-android-classic-ct2-apk.py app/build/outputs/apk/debug/app-debug.apk
+      - name: Upload APK
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Studio-Subtitle-cleaned-export-private-QA-arm64
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
