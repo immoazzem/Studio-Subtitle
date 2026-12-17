@@ -1,0 +1,1 @@
+WhisperJAV v1.10.4, upstream 18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c. MIT, see LICENSE.upstream. Japanese entries from filter_list_v08.json and regex patterns from regexp_v09.json; bundled defaults only, no remote fetch.

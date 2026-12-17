@@ -76,6 +76,7 @@ data class StudioState(
     val downloading: Boolean = false, val stage: String = "", val progress: Float? = null, val error: String? = null,
     val info: String? = null, val storageAudioCount: Int = 0, val backgroundWork: Boolean = false,
     val jobStartedMs: Long = 0, val hasRawJapanese: Boolean = false,
+    val preparedClassicCleanup: Pair<String, StudioEditorExport>? = null,
     val jobTrace: List<StudioJobEvent> = emptyList(),
     val liveTranscript: StudioLiveTranscript? = null,
     val englishTrack: StudioEnglishTrack? = null, val englishStale: Boolean = false,
@@ -1266,6 +1267,39 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(info = output.extension.uppercase(java.util.Locale.ROOT) + " exported.") }
         }
     }
+    fun prepareClassicCleanup() {
+        val project = _state.value.active ?: return
+        runWork("Cleaning raw Japanese subtitles") { check ->
+            val source = store.rawJapaneseSrt(project.id)
+                ?: error("No raw Japanese output for this project. Transcribe again first.")
+            val raw = source.inputStream().use { StudioSrtImport.parse(it, check) }
+            val dictionary = ctx.assets.open("whisperjav-cleanup/ja-v08.json").bufferedReader().use {
+                JSONArray(it.readText())
+            }
+            val rules = ctx.assets.open("whisperjav-cleanup/rules-v09.json").bufferedReader().use {
+                JSONArray(it.readText())
+            }
+            val filter = ClassicHallucination(List(dictionary.length()) { dictionary.getString(it) },
+                List(rules.length()) { i ->
+                    val rule = rules.getJSONObject(i)
+                    ClassicHallucinationRule(rule.getString("pattern"), rule.getString("category"),
+                        rule.optDouble("confidence", 0.9), rule.optString("replacement", ""))
+                })
+            val output = StudioClassicCleanedExport.prepare(raw, filter::clean, check)
+                ?: error("No cues remained after cleanup. Raw subtitles and edits were kept.")
+            check()
+            _state.update {
+                if (it.active?.id == project.id) it.copy(preparedClassicCleanup = project.id to output) else it
+            }
+        }
+    }
+
+    fun takeClassicCleanup(projectId: String?): StudioEditorExport? {
+        val pending = _state.value.preparedClassicCleanup ?: return null
+        _state.update { it.copy(preparedClassicCleanup = null) }
+        return pending.second.takeIf { pending.first == projectId }
+    }
+
     fun exportRawJapanese(uri: Uri) {
         val project = _state.value.active ?: return
         runWork("Saving raw Japanese SRT") { check ->

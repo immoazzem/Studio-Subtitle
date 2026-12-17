@@ -193,13 +193,18 @@ fun StudioApp(vm: StudioViewModel) {
             onSaveEnglish = { saveEnglish.launch(shortName + if (s.englishStale) ".previous.en.srt" else ".en.srt") },
             onPreviewEnglish = { englishPreview = true }, onOptions = { translationOptions = true })
     }
-    fun saveFormattedFile(output: StudioEditorExport) {
+    fun saveFormattedFile(output: StudioEditorExport, filename: String = shortName + ".ja." + output.extension) {
         vm.prepareEditorExport(output)
         saveFormatted.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = output.mime
-            putExtra(Intent.EXTRA_TITLE, shortName + ".ja." + output.extension)
+            putExtra(Intent.EXTRA_TITLE, filename)
         })
+    }
+    LaunchedEffect(s.running, project?.id, s.preparedClassicCleanup) {
+        if (!s.running) vm.takeClassicCleanup(project?.id)?.let {
+            saveFormattedFile(it, shortName + ".cleaned.ja.srt")
+        }
     }
     fun shareFormattedFile(output: StudioEditorExport) {
         scope.launch {
@@ -280,9 +285,10 @@ fun StudioApp(vm: StudioViewModel) {
                 } else if (section == StudioSection.EXPORT) {
                     StudioExportWorkspace(project, s.projects, s.cues, s.hasRawJapanese, s.hasAudio, available,
                         onChoose = vm::open, onGoStudio = { section = StudioSection.STUDIO },
-                        onSave = ::saveFormattedFile, onShare = ::shareFormattedFile,
+                        onSave = { saveFormattedFile(it) }, onShare = ::shareFormattedFile,
                         onRaw = { saveRaw.launch(shortName + ".raw.ja.srt") },
-                        onWav = { saveAudio.launch(audioExportName) }, translationActions = translationActions)
+                        onWav = { saveAudio.launch(audioExportName) },
+                        onClean = vm::prepareClassicCleanup, translationActions = translationActions)
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (project != null && project.mode.subtitleOnly) {
                     key(project.id) {
@@ -298,7 +304,7 @@ fun StudioApp(vm: StudioViewModel) {
                         StudioEditor(source = Uri.parse(project.uri), isVideo = project.mode.video,
                             wav = if (s.hasAudio) vm.audioPath(project) else null, cues = s.cues,
                             onCuesChanged = vm::updateCues, projectKey = project.id,
-                            onExportFormat = ::saveFormattedFile,
+                            onExportFormat = { saveFormattedFile(it) },
                             onExport = { saveSrt.launch(shortName + ".ja.srt") },
                             projectTitle = project.title,
                             onBack = if (available) vm::home else null,

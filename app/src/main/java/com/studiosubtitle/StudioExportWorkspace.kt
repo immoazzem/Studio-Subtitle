@@ -37,6 +37,7 @@ internal fun StudioExportWorkspace(
     onShare: (StudioEditorExport) -> Unit,
     onRaw: () -> Unit,
     onWav: () -> Unit,
+    onClean: () -> Unit,
     translationActions: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -121,6 +122,10 @@ internal fun StudioExportWorkspace(
                 Text(if (hasRaw) "Recognizer pass 1, before cleanup, merging, or edits."
                     else "Transcribe on a current build to capture raw Japanese.", color = StudioMuted,
                     style = MaterialTheme.typography.bodySmall)
+                EditorButton("Save Cleaned Japanese SRT", EditorIcon.EXPORT, Modifier.fillMaxWidth().heightIn(min = 43.dp),
+                    enabled = enabled && hasRaw, onClick = onClean)
+                Text("Applies the offline WhisperJAV Balanced cleanup to the raw track. Keeps the source and your edits.",
+                    color = StudioMuted, style = MaterialTheme.typography.bodySmall)
                 EditorButton("Save recovered WAV", EditorIcon.EXPORT, Modifier.fillMaxWidth().heightIn(min = 43.dp),
                     enabled = enabled && hasAudio, onClick = onWav)
                 if (!hasAudio) Text("Extract audio first to enable WAV export.", color = StudioMuted,
