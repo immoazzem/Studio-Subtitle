@@ -54,5 +54,10 @@ class VerificationTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("anchor 2", r.stderr)
 
+    def test_rejects_scene_local_cue_number_reset(self):
+        r = self.run_check("1\n00:00:02,750 --> 00:00:06,748\nこんにちは。\n\n1\n00:01:26,550 --> 00:01:30,108\nそれではまた。\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("cue 2 has invalid sequence number", r.stderr)
+
 if __name__ == "__main__":
     unittest.main()

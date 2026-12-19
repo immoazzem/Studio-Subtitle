@@ -21,6 +21,8 @@ def read_cues(path, duration):
         lines = block.splitlines()
         if len(lines) < 3 or not re.fullmatch(r"[0-9]+", lines[0].strip()):
             raise ValueError(f"invalid cue {i}")
+        if lines[0].strip() != str(i):
+            raise ValueError(f"cue {i} has invalid sequence number")
         timing = RANGE.fullmatch(lines[1].strip())
         if not timing or not any(line.strip() for line in lines[2:]):
             raise ValueError(f"invalid cue {i} timing or empty text")
