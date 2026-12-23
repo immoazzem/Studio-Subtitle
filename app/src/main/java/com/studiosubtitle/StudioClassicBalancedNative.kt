@@ -1,0 +1,36 @@
+package com.studiosubtitle
+
+import java.io.File
+
+/** Opt-in QA decode stage; no Studio job, preset, preview or subtitle export invokes this.
+ * The caller supplies the app-private immutable directory from prepareBalancedForQa.
+ */
+internal object StudioClassicBalancedNative {
+    fun decodeVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicLongTrial.Packet =
+        decodeVerifiedWith(directory, pcm, checkCancelled) { path, samples, cancel ->
+            check(StudioClassicCt2.available) { "Classic Balanced is unavailable in this APK." }
+            nativeDecode(path, samples, StudioClassicCt2.Control(cancel))
+        }
+
+    // This seam can replace only the decoder in host logic tests; the real pinned
+    // manifest verification is mandatory even for an injected dispatch.
+    internal fun decodeVerifiedWith(directory: File, pcm: FloatArray, checkCancelled: () -> Unit,
+        dispatch: (String, FloatArray, () -> Unit) -> ByteArray): StudioClassicLongTrial.Packet {
+        checkCancelled()
+        require(pcm.size in 16..480_000) { "Classic Balanced PCM must fit one 30-second window." }
+        val snapshot = pcm.copyOf()
+        snapshot.forEachIndexed { i, sample ->
+            if (i and 4095 == 0) checkCancelled()
+            require(sample.isFinite() && sample in -1f..1f) { "Invalid normalized Classic Balanced PCM." }
+        }
+        StudioClassicBalancedModel.verify(directory, checkCancelled)
+        checkCancelled()
+        val payload = dispatch(directory.absolutePath, snapshot, checkCancelled)
+        checkCancelled()
+        val packet = StudioClassicLongTrial.parsePacket(payload)
+        check(!packet.noSpeech) { "Classic Balanced has no skip policy in this decode stage." }
+        return packet
+    }
+
+    private external fun nativeDecode(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
+}
