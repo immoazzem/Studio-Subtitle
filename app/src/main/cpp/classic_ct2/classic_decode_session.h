@@ -2,6 +2,7 @@
 
 #include <ctranslate2/models/whisper.h>
 #include "classic_balanced_alignment.h"
+#include "classic_balanced_committed.h"
 #include <optional>
 #include <atomic>
 #include <cmath>
@@ -16,6 +17,8 @@ struct BalancedAlignedResult {
     ctranslate2::models::WhisperGenerationResult generated;
     // Only populated for an uncapped nonempty text sequence with sufficient real frames.
     std::optional<ctranslate2::models::WhisperAlignmentResult> alignment;
+    // Present only on the opt-in committed-window route, for uncapped real windows.
+    std::optional<BalancedCommittedWindow> committed=std::nullopt;
 };
 namespace detail {
 enum class DecodeProfile { Tiny, BalancedLargeV2 };
@@ -61,7 +64,7 @@ public:
     }
 
     BalancedAlignedResult decode_aligned(const std::vector<float>& mel, const std::vector<size_t>& prompt,
-        const ctranslate2::models::WhisperOptions& options, size_t real_frames, const Check& check) {
+        const ctranslate2::models::WhisperOptions& options, size_t real_frames, const Check& check, bool committed_only=false) {
         Gate gate(busy_);
         if (!gate.held()) throw std::logic_error("Classic CT2 session is busy.");
         if (!engine_) throw std::logic_error("Classic CT2 session is closed.");
@@ -78,9 +81,14 @@ public:
         if(result.sequences_ids.size()!=1 || result.scores.size()!=1)
             throw std::invalid_argument("Invalid Classic Balanced hypothesis count.");
         const auto& generated = result.sequences_ids.front();
-        const auto text = balanced_text_tokens(generated);
+        auto text = balanced_text_tokens(generated);
         const bool capped=generated.size()+4 >= options.max_length;
-        BalancedAlignedResult out{std::move(result), std::nullopt};
+        std::optional<BalancedCommittedWindow> committed;
+        if(committed_only && !capped && real_frames>=2) {
+            committed=balanced_committed_window(generated,real_frames,check);
+            text=committed->text;
+        }
+        BalancedAlignedResult out{std::move(result), std::nullopt,std::move(committed)};
         // Raw scores remain available; no-speech skip policy is intentionally not inferred here.
         if (capped || text.empty() || real_frames<2) return out;
         auto alignment=engine_->align(encoded, prompt, {text}, {real_frames}, 7).at(0).get();
@@ -153,6 +161,10 @@ public:
     BalancedAlignedResult decode_aligned(const std::vector<float>& mel,size_t real_frames,const Check& check) {
         return ClassicDecodeSession::decode_aligned(mel, {50258,50266,50359}, options(), real_frames, check);
     }
+    // Long-window QA seam only: no existing CTA1/JNI or app route calls this.
+    BalancedAlignedResult decode_committed_aligned(const std::vector<float>& mel,size_t real_frames,const Check& check) {
+        return ClassicDecodeSession::decode_aligned(mel, {50258,50266,50359}, options(), real_frames, check,true);
+    }
     using detail::ClassicDecodeSession::try_close;
 private:
     static ctranslate2::models::WhisperOptions options() {
@@ -173,3 +185,4 @@ private:
     }
 };
 } // namespace studio::classic
+
