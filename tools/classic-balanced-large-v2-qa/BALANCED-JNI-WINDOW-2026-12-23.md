@@ -1,0 +1,16 @@
+# Balanced one-window JNI stage — host verification, Dec 23
+
+Isolated source integration only. The new internal StudioClassicBalancedNative.decodeVerified accepts a bounded normalized 16 kHz clip and an immutable app-private pinned model directory prepared by the Balanced cache; it snapshots PCM, verifies the exact large-v2 manifest, checks cancellation, invokes a separate private JNI method, and parses the existing CTL1 token/score/no-speech packet. No default/UI/preset/job calls it. No fabricated skip decision, subtitle or full pipeline is returned. Caller must not mutate model files after verification.
+
+Native code checks input again and serializes Balanced requests with a nonblocking one-shot mutex. It zero-pads the **audio** before actual native Mel extraction, then runs the explicit BalancedDecodeSession with the pinned first-pass configuration. The real decoder result must have one hypothesis and one finite score; CTL1 validates count/token IDs/probability and conservatively flags the token cap. Cross-engine scheduling, temperature/seek policy, word alignment, subtitle generation/export, and device resource behavior still need integration.
+
+## Verification
+- Red native shim used prior Tiny unpadded Mel, lax packet selection and no cap: 4 of 12 checks failed (max abs diff 0.716177, short input, cap, multiple hypotheses).
+- Green 12/12 against actual native Mel code and previously pinned neutral 9s Japanese fixture/host reference. Max abs diff 1.19209e-7. Includes finite/range bounds, cancellation, CTL1 metadata, invalid result/score/probability/token. This is feature/packet testing, not ASR.
+- Red Kotlin shim omitted manifest/input guard: two of three host JUnit tests failed; green all three passed on Kotlin 2.0.21/JDK21 (missing and corrupt bundle never dispatch; invalid PCM and cancellation).
+- Actual x86-64 shared JNI library built and linked all three prior JNI routes plus new Balanced against installed CTranslate2 4.8.3 using headers pinned to 8d91aa08225004755360daa43deb62b35b1ed65d and OpenJDK21+35 JNI headers. Six exported symbols exactly matched updated Android build script's whitelist; shell syntax passed. Real JVM loads library and invokes new native method only to verify malformed arrays, callback exception preservation, missing model and mutex release after failure. All four JUnit tests passed combined. No actual model inference (weight unavailable), Android ABI or signed APK. Host CT2 emitted unrelated nonfatal UCX VFS permission warning.
+- Original Tiny native symbols/default dispatch unchanged. No production release. Next: native alignment/long seek and verified end-to-end app path, then actual Android arm64 build, neutral input inference/export, signing and update QA.
+
+Test files: tools/classic-balanced-large-v2-qa/test_balanced_window.cpp (arguments exact previous neutral .f32 PCM and 80x3000 reference .mel.f32), app/src/test/java/com/studiosubtitle/StudioClassicBalancedNativeTest.kt, tools/classic-balanced-large-v2-qa/StudioClassicBalancedHostJniTest.kt (not an Android test).
+
+Source checkpoint `efb40699d70c542686825dc66e214bc66ca4bb88`; all nine committed files match local tested source. Fresh rerun 12 native + 4 JVM checks, export whitelist matched. Host library SHA-256 c496eac3a63f3afea4935edae430f624cf6f4dfb855a271cafb6be3abc633a51.
