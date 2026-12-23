@@ -23,6 +23,7 @@ out="$generated/arm64-v8a/libstudiosubtitle_classic_ct2.so"
 "$tools/llvm-readelf" -lW "$out" | awk '/^[[:space:]]*LOAD / { n++; if ($NF != "0x4000") bad=1 } END { exit !(n && !bad) }'
 actual="$("$tools/llvm-readelf" --dyn-syms -W "$out" | awk '$5 == "GLOBAL" && $7 != "UND" && $7 != "ABS" { print $8 }' | LC_ALL=C sort)"
 expected="$(cat <<'EXPORTS'
+Java_com_studiosubtitle_StudioClassicBalancedNative_nativeDecode
 Java_com_studiosubtitle_StudioClassicCt2_nativeTranscribe
 Java_com_studiosubtitle_StudioClassicLongNative_close
 Java_com_studiosubtitle_StudioClassicLongNative_decode
@@ -31,3 +32,4 @@ Java_com_studiosubtitle_StudioClassicLongNative_text
 EXPORTS
 )"
 test "$actual" = "$expected"
+
