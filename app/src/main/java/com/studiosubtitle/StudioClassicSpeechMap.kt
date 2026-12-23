@@ -42,7 +42,23 @@ internal class StudioClassicSpeechMap(spans: List<Span>, sourceSamples: Long) {
     fun upstreamSeconds(seconds: Double, isEnd: Boolean): Double {
         require(ranges.isNotEmpty() && seconds.isFinite() && seconds >= 0 && seconds <= samples / 16000.0)
         val sample = (seconds * 16000.0).toLong()
-        val raw = silence[chunk(sample, isEnd)] / 16000.0 + seconds
+        return originalSecondsAtChunk(seconds, chunk(sample, isEnd))
+    }
+
+    /** Pinned restore_speech_timestamps word policy: both endpoints use the midpoint chunk.
+     * A word straddling a compacted silence boundary must not absorb that silence.
+     * This preserves the desktop timing rule; callers must separately validate source bounds.
+     */
+    fun upstreamWordSeconds(startSeconds: Double, endSeconds: Double): Pair<Double, Double> {
+        require(ranges.isNotEmpty() && startSeconds.isFinite() && endSeconds.isFinite() &&
+            startSeconds >= 0 && endSeconds >= startSeconds && endSeconds <= samples / 16000.0)
+        val midpoint = (startSeconds + endSeconds) / 2
+        val index = chunk((midpoint * 16000.0).toLong(), false)
+        return originalSecondsAtChunk(startSeconds, index) to originalSecondsAtChunk(endSeconds, index)
+    }
+
+    private fun originalSecondsAtChunk(seconds: Double, index: Int): Double {
+        val raw = silence[index] / 16000.0 + seconds
         return BigDecimal(raw).setScale(2, RoundingMode.HALF_EVEN).toDouble()
     }
 
@@ -77,3 +93,4 @@ internal class StudioClassicSpeechMap(spans: List<Span>, sourceSamples: Long) {
         return result
     }
 }
+
