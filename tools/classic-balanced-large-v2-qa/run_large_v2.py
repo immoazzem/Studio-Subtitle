@@ -57,7 +57,11 @@ def parse_args(argv=None):
         parser.add_argument(positional, type=Path)
     parser.add_argument("--options-only", action="store_true")
     parser.add_argument("--compute-type", choices=("float32", "int8_float32"), default="float32")
-    return parser.parse_args(argv)
+    parser.add_argument("--word-mapper", type=Path)
+    args = parser.parse_args(argv)
+    if args.options_only and args.word_mapper:
+        parser.error("--word-mapper requires actual inference")
+    return args
 
 def open_whisper(bundle, compute_type):
     whisper = ctranslate2.models.Whisper(str(bundle), device="cpu", compute_type=compute_type, intra_threads=4)
@@ -112,6 +116,8 @@ def main():
             assert pairs and pairs == sorted(pairs)
             assert all(0 <= t <= len(text) and 0 <= f <= frames//2 for t, f in pairs)
             self.pair_count = len(pairs)
+            self.pairs = pairs
+            self.probs = list(probs)
             return [res]
 
     audited = AuditedAlign()
@@ -122,6 +128,10 @@ def main():
     assert words and [t for w in words for t in w["tokens"]] == text
     assert all(0 <= w["start"] <= w["end"] <= len(x)/16000 for w in words)
     assert [w["start"] for w in words] == sorted(w["start"] for w in words)
+    if args.word_mapper:
+        from word_mapper_parity import verify_word_mapper
+        matched = verify_word_mapper(args.word_mapper, audited.pairs, audited.probs, words, text)
+        print(f"BALANCED_LARGE_V2_WORD_PARITY_PASS words={matched}", flush=True)
     print(f"BALANCED_LARGE_V2_HOST_SMOKE_PASS revision={MODEL_REVISION} compute_type={whisper.compute_type} "
         f"tokens={len(text)} timestamps={len(timestamps)} align_pairs={audited.pair_count} words={len(words)} duration_ms={len(x)//16} "
         f"host_peak_rss_kib={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss} no_speech={result.no_speech_prob:.6f} seconds={time.monotonic()-before:.1f}", flush=True)
