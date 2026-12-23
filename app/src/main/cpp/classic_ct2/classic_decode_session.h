@@ -1,6 +1,8 @@
 #pragma once
 
 #include <ctranslate2/models/whisper.h>
+#include "classic_balanced_alignment.h"
+#include <optional>
 #include <atomic>
 #include <cmath>
 #include <functional>
@@ -10,6 +12,11 @@
 #include <vector>
 
 namespace studio::classic {
+struct BalancedAlignedResult {
+    ctranslate2::models::WhisperGenerationResult generated;
+    // Only populated for an uncapped nonempty text sequence with sufficient real frames.
+    std::optional<ctranslate2::models::WhisperAlignmentResult> alignment;
+};
 namespace detail {
 enum class DecodeProfile { Tiny, BalancedLargeV2 };
 // In-process owner object, not an opaque JNI handle. A multithreaded caller must
@@ -45,21 +52,42 @@ public:
         if (!gate.held()) throw std::logic_error("Classic CT2 session is busy.");
         if (!engine_) throw std::logic_error("Classic CT2 session is closed.");
         checkpoint(check);
-        if (mel.size() != 80 * 3000 || prompt.empty() || prompt.size() > 448 || options.max_length > 448 ||
-            options.max_length == 0) throw std::invalid_argument("Invalid Classic CT2 decode input.");
-        for (const auto id : prompt) {
-            if (id > 51864) throw std::invalid_argument("Invalid Classic CT2 prompt token.");
-        }
-        // Model input uses finite normalized log-Mel values, never control/storage sentinels.
-        for (size_t i = 0; i < mel.size(); ++i) {
-            if ((i & 4095) == 0) checkpoint(check);
-            if (!std::isfinite(mel[i])) throw std::invalid_argument("Invalid Classic CT2 features.");
-        }
+        validate(mel, prompt, options, check);
         ctranslate2::StorageView features({1, 80, 3000}, mel);
         checkpoint(check);
         auto result = engine_->generate(features, std::vector<std::vector<size_t>>{prompt}, options).at(0).get();
         checkpoint(check);
         return result;
+    }
+
+    BalancedAlignedResult decode_aligned(const std::vector<float>& mel, const std::vector<size_t>& prompt,
+        const ctranslate2::models::WhisperOptions& options, size_t real_frames, const Check& check) {
+        Gate gate(busy_);
+        if (!gate.held()) throw std::logic_error("Classic CT2 session is busy.");
+        if (!engine_) throw std::logic_error("Classic CT2 session is closed.");
+        checkpoint(check);
+        if (real_frames > 3000) throw std::invalid_argument("Invalid Classic Balanced frame extent.");
+        validate(mel, prompt, options, check);
+        ctranslate2::StorageView features({1, 80, 3000}, mel);
+        checkpoint(check);
+        // Match the desktop: encode once and reuse the same activation for both stages.
+        auto encoded = engine_->encode(features, false).get();
+        checkpoint(check);
+        auto result = engine_->generate(encoded, std::vector<std::vector<size_t>>{prompt}, options).at(0).get();
+        checkpoint(check);
+        if(result.sequences_ids.size()!=1 || result.scores.size()!=1)
+            throw std::invalid_argument("Invalid Classic Balanced hypothesis count.");
+        const auto& generated = result.sequences_ids.front();
+        const auto text = balanced_text_tokens(generated);
+        const bool capped=generated.size()+4 >= options.max_length;
+        BalancedAlignedResult out{std::move(result), std::nullopt};
+        // Raw scores remain available; no-speech skip policy is intentionally not inferred here.
+        if (capped || text.empty() || real_frames<2) return out;
+        auto alignment=engine_->align(encoded, prompt, {text}, {real_frames}, 7).at(0).get();
+        checkpoint(check);
+        require_balanced_alignment(alignment.alignments,alignment.text_token_probs,text.size(),real_frames);
+        out.alignment=std::move(alignment);
+        return out;
     }
 
     // Idempotent when idle. False means the model was not touched and remains open.
@@ -71,6 +99,19 @@ public:
     }
 
 private:
+    static void validate(const std::vector<float>& mel,const std::vector<size_t>& prompt,
+            const ctranslate2::models::WhisperOptions& options,const Check& check) {
+        if (mel.size() != 80 * 3000 || prompt.empty() || prompt.size() > 448 || options.max_length > 448 ||
+            options.max_length == 0) throw std::invalid_argument("Invalid Classic CT2 decode input.");
+        for (const auto id : prompt) {
+            if (id > 51864) throw std::invalid_argument("Invalid Classic CT2 prompt token.");
+        }
+        // Model input uses finite normalized log-Mel values, never control/storage sentinels.
+        for (size_t i = 0; i < mel.size(); ++i) {
+            if ((i & 4095) == 0) checkpoint(check);
+            if (!std::isfinite(mel[i])) throw std::invalid_argument("Invalid Classic CT2 features.");
+        }
+    }
     class Gate final {
     public:
         explicit Gate(std::atomic_flag& state) noexcept : state_(state), held_(!state_.test_and_set(std::memory_order_acquire)) {}
@@ -107,6 +148,14 @@ public:
     BalancedDecodeSession(const std::string& model, const Check& check)
         : ClassicDecodeSession(model, check, detail::DecodeProfile::BalancedLargeV2) {}
     ctranslate2::models::WhisperGenerationResult decode(const std::vector<float>& mel, const Check& check) {
+        return ClassicDecodeSession::decode(mel, {50258, 50266, 50359}, options(), check);
+    }
+    BalancedAlignedResult decode_aligned(const std::vector<float>& mel,size_t real_frames,const Check& check) {
+        return ClassicDecodeSession::decode_aligned(mel, {50258,50266,50359}, options(), real_frames, check);
+    }
+    using detail::ClassicDecodeSession::try_close;
+private:
+    static ctranslate2::models::WhisperOptions options() {
         ctranslate2::models::WhisperOptions opt;
         opt.beam_size = 2;
         opt.patience = 1.2f;
@@ -120,8 +169,7 @@ public:
         opt.max_initial_timestamp_index = 50;
         // Verified pinned large-v2 config default equals the desktop 88-ID set.
         opt.suppress_tokens = {-1};
-        return ClassicDecodeSession::decode(mel, {50258, 50266, 50359}, opt, check);
+        return opt;
     }
-    using detail::ClassicDecodeSession::try_close;
 };
 } // namespace studio::classic
