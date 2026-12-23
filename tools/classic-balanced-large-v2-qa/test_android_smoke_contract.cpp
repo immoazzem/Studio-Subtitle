@@ -15,5 +15,6 @@ int main() {
   if (valid_alignment<int64_t>({{0,0},{1,1}}, {0.1f},2)) return 9;
   if (valid_alignment<int64_t>({{0,0},{1,1}}, {0.1f,std::numeric_limits<float>::quiet_NaN()},2)) return 10;
   if (valid_alignment<int64_t>({{0,0},{1,-1}}, {0.1f,0.9f},2)) return 11;
+  if (valid_alignment<int64_t>({{0,40},{1,10}}, {0.1f,0.9f},2)) return 12;
   return 0;
 }
