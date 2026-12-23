@@ -7,14 +7,20 @@ from pathlib import Path
 
 import numpy as np
 from run_large_v2 import inputs, pinned_ast, PCM_SHA256
-from large_v2_contract import verify_files
+from large_v2_contract import verify_files, SIDECARS
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for arg in ("model","upstream","fixture","output"):
         p.add_argument(arg,type=Path)
+    p.add_argument("--sidecars-only",action="store_true",
+        help="Precompute neutral features without weights; verify full model separately before inference")
     a=p.parse_args()
-    verify_files(a.model)
+    if a.sidecars_only:
+        verify_files(a.model,SIDECARS)
+        print("WEIGHTS_NOT_VERIFIED: verify the full pinned model before any inference",flush=True)
+    else:
+        verify_files(a.model)
     tok,suppression,prompt=inputs(a.model,a.upstream)
     if prompt != [50258,50266,50359] or tok.eot!=50257 or tok.timestamp_begin!=50364:
         raise ValueError("unexpected tokenizer contract")
