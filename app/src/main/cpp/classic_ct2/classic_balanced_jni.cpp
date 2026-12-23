@@ -7,9 +7,7 @@
 #include <vector>
 namespace {
 std::mutex balanced_gate;
-}
-extern "C" JNIEXPORT jbyteArray JNICALL Java_com_studiosubtitle_StudioClassicBalancedNative_nativeDecode(
-        JNIEnv* env,jobject,jstring path,jfloatArray pcm,jobject ctrl) {
+jbyteArray decode_window(JNIEnv* env,jstring path,jfloatArray pcm,jobject ctrl,bool aligned) {
     try {
         const auto n=pcm?env->GetArrayLength(pcm):0;
         if(!path||!ctrl||n<16||static_cast<std::size_t>(n)>studio::classic::balanced_max_samples)
@@ -38,8 +36,22 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_studiosubtitle_StudioClassicBal
         check();
         // Kotlin verifies the pinned complete model before calling this private JNI entry.
         studio::classic::BalancedDecodeSession decoder(model,check);
-        auto result=decoder.decode(mel,check);
-        auto encoded=studio::classic::encode_balanced_window(result.sequences_ids,result.scores,result.no_speech_prob);
+        std::vector<std::uint8_t> encoded;
+        if(aligned) {
+            auto r=decoder.decode_aligned(mel,input.size()/160,check);
+            const auto& gen=r.generated;
+            auto ctl=studio::classic::encode_balanced_window(gen.sequences_ids,gen.scores,gen.no_speech_prob);
+            const auto& ids=gen.sequences_ids.front();
+            const auto nText=studio::classic::balanced_text_tokens(ids).size();
+            const bool capped=ids.size()+4>=studio::classic::trial::max_tokens;
+            using Pair=std::pair<ctranslate2::dim_t,ctranslate2::dim_t>;
+            encoded=studio::classic::encode_balanced_aligned_packet(ctl,
+                r.alignment?r.alignment->alignments:std::vector<Pair>{},
+                r.alignment?r.alignment->text_token_probs:std::vector<float>{}, nText,input.size()/160,capped);
+        } else {
+            auto r=decoder.decode(mel,check);
+            encoded=studio::classic::encode_balanced_window(r.sequences_ids,r.scores,r.no_speech_prob);
+        }
         check();
         auto bytes=env->NewByteArray(static_cast<jsize>(encoded.size()));
         if(bytes) env->SetByteArrayRegion(bytes,0,static_cast<jsize>(encoded.size()),reinterpret_cast<const jbyte*>(encoded.data()));
@@ -49,4 +61,13 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_studiosubtitle_StudioClassicBal
             if(auto cls=env->FindClass("java/lang/IllegalStateException")) env->ThrowNew(cls,e.what());
         return nullptr;
     }
+}
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_studiosubtitle_StudioClassicBalancedNative_nativeDecode(
+        JNIEnv* env,jobject,jstring path,jfloatArray pcm,jobject ctrl) {
+    return decode_window(env,path,pcm,ctrl,false);
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_studiosubtitle_StudioClassicBalancedNative_nativeDecodeAligned(
+        JNIEnv* env,jobject,jstring path,jfloatArray pcm,jobject ctrl) {
+    return decode_window(env,path,pcm,ctrl,true);
 }
