@@ -16,6 +16,23 @@ internal object StudioClassicBalancedNative {
     // manifest verification is mandatory even for an injected dispatch.
     internal fun decodeVerifiedWith(directory: File, pcm: FloatArray, checkCancelled: () -> Unit,
         dispatch: (String, FloatArray, () -> Unit) -> ByteArray): StudioClassicLongTrial.Packet {
+        val snapshot=verifiedPcm(directory,pcm,checkCancelled)
+        val payload = dispatch(directory.absolutePath, snapshot, checkCancelled)
+        checkCancelled()
+        val packet = StudioClassicLongTrial.parsePacket(payload)
+        check(!packet.noSpeech) { "Classic Balanced has no skip policy in this decode stage." }
+        return packet
+    }
+    
+    fun decodeAlignedVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedAlignment.Result {
+        val snapshot=verifiedPcm(directory,pcm,checkCancelled)
+        check(StudioClassicCt2.available) { "Classic Balanced is unavailable in this APK." }
+        val payload=nativeDecodeAligned(directory.absolutePath,snapshot,StudioClassicCt2.Control(checkCancelled))
+        checkCancelled()
+        return StudioClassicBalancedAlignment.parse(payload,snapshot.size/160)
+    }
+
+    private fun verifiedPcm(directory: File,pcm: FloatArray,checkCancelled: ()->Unit): FloatArray {
         checkCancelled()
         require(pcm.size in 16..480_000) { "Classic Balanced PCM must fit one 30-second window." }
         val snapshot = pcm.copyOf()
@@ -25,12 +42,9 @@ internal object StudioClassicBalancedNative {
         }
         StudioClassicBalancedModel.verify(directory, checkCancelled)
         checkCancelled()
-        val payload = dispatch(directory.absolutePath, snapshot, checkCancelled)
-        checkCancelled()
-        val packet = StudioClassicLongTrial.parsePacket(payload)
-        check(!packet.noSpeech) { "Classic Balanced has no skip policy in this decode stage." }
-        return packet
+        return snapshot
     }
 
+    private external fun nativeDecodeAligned(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
     private external fun nativeDecode(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
 }
