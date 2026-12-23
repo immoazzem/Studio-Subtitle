@@ -28,6 +28,9 @@ bool valid_alignment(const std::vector<std::pair<Index, Index>>& pairs,
         if (p.first<0 || p.second<0 || static_cast<size_t>(p.first)>text_count
             || static_cast<size_t>(p.second)>frame_count/2) return false;
     }
+    for (size_t i=1; i<pairs.size(); ++i) {
+        if (pairs[i].second<pairs[i-1].second) return false;
+    }
     return true;
 }
 }
