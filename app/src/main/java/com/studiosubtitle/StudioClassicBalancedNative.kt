@@ -32,6 +32,12 @@ internal object StudioClassicBalancedNative {
         return StudioClassicBalancedAlignment.parse(payload,snapshot.size/160)
     }
 
+    // QA-only native generation + measured words; no job or preset uses this entry.
+    fun decodeWordsVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedWords.Result {
+        val aligned=decodeAlignedVerified(directory,pcm,checkCancelled)
+        return StudioClassicBalancedWords.mapVerifiedVocabulary(directory,aligned,checkCancelled)
+    }
+
     private fun verifiedPcm(directory: File,pcm: FloatArray,checkCancelled: ()->Unit): FloatArray {
         checkCancelled()
         require(pcm.size in 16..480_000) { "Classic Balanced PCM must fit one 30-second window." }
@@ -48,3 +54,4 @@ internal object StudioClassicBalancedNative {
     private external fun nativeDecodeAligned(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
     private external fun nativeDecode(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
 }
+
