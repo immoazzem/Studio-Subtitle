@@ -1,5 +1,6 @@
 {
   global:
+    Java_com_studiosubtitle_StudioClassicBalancedNative_nativeDecode;
     Java_com_studiosubtitle_StudioClassicCt2_nativeTranscribe;
     Java_com_studiosubtitle_StudioClassicLongNative_close;
     Java_com_studiosubtitle_StudioClassicLongNative_decode;
@@ -7,3 +8,4 @@
     Java_com_studiosubtitle_StudioClassicLongNative_text;
   local: *;
 };
+
