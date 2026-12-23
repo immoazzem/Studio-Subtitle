@@ -1,0 +1,134 @@
+package com.studiosubtitle
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.security.MessageDigest
+
+/** Pinned Japanese Faster-Whisper Unicode grouping and measured DTW boundaries.
+ * These words are not final subtitle cues: punctuation merge, seek and cue policy are separate.
+ */
+internal object StudioClassicBalancedWords {
+    data class Word(val ids: List<Int>, val text: String, val startMs: Int, val endMs: Int, val confidence: Double)
+    data class Result(val raw: StudioClassicBalancedAlignment.Result, val words: List<Word>)
+    private const val eot = 50257
+    private const val replacement = 0xFFFD
+
+    // Rust tokenizer's UTF8 lossiness consumes only a valid prefix on malformed input.
+    // Java String(bytes, UTF_8) differs for e.g. ED A0 80. Offsets are Unicode code points.
+    internal fun lossy(bytes: ByteArray): IntArray {
+        val out = ArrayList<Int>()
+        var i = 0
+        while (i < bytes.size) {
+            val a = bytes[i].toInt() and 255
+            if (a < 128) { out += a; i++; continue }
+            val n = when(a) { in 0xC2..0xDF -> 2; in 0xE0..0xEF -> 3; in 0xF0..0xF4 -> 4; else -> 0 }
+            if (n == 0) { out += replacement; i++; continue }
+            var cp = a and (0x7F shr n)
+            var j = 1
+            while (j < n && i+j < bytes.size) {
+                val b = bytes[i+j].toInt() and 255
+                val low = if(j==1&&a==0xE0) 0xA0 else if(j==1&&a==0xF0) 0x90 else 0x80
+                val high = if(j==1&&a==0xED) 0x9F else if(j==1&&a==0xF4) 0x8F else 0xBF
+                if(b !in low..high) break
+                cp = (cp shl 6) or (b and 63)
+                j++
+            }
+            out += if(j==n) cp else replacement
+            i+=j
+        }
+        return out.toIntArray()
+    }
+
+    // Independently verify the exact bytes read, without a second 3GB weight hash.
+    // The caller's prior native entry verifies the entire immutable model manifest.
+    internal fun loadVocabulary(file: File, checkCancelled: () -> Unit = {}): (Int) -> ByteArray {
+        checkCancelled()
+        val asset=StudioClassicBalancedModel.assets.single { it.name=="vocabulary.txt" }
+        val path=file.toPath()
+        require(Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)&&Files.size(path)==asset.bytes) {"Invalid Balanced vocabulary."}
+        val bytes=ByteArray(asset.bytes.toInt())
+        Files.newInputStream(path,LinkOption.NOFOLLOW_LINKS).use { input ->
+            var offset=0
+            while(offset<bytes.size) {
+                checkCancelled()
+                val n=input.read(bytes,offset,bytes.size-offset)
+                require(n>0) {"Incomplete Balanced vocabulary."}
+                offset+=n
+            }
+            require(input.read()==-1) {"Oversized Balanced vocabulary."}
+        }
+        require(MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") {"%02x".format(it.toInt() and 255)}==asset.sha256) {"Invalid Balanced vocabulary integrity."}
+        val lines=Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().split('\n')
+        require(lines.size==51866 && lines.last().isEmpty()) {"Invalid Balanced vocabulary format."}
+        val reversed=IntArray(324){-1}
+        var next=256
+        for(b in 0..255) reversed[if(b in 33..126||b in 161..172||b>=174)b else next++]=b
+        return { id ->
+            checkCancelled()
+            require(id in 0 until eot) {"Invalid Balanced text token."}
+            val encoded=lines[id]
+            ByteArray(encoded.length) { j ->
+                val ch=encoded[j].code
+                require(ch in reversed.indices&&reversed[ch]>=0) {"Invalid Balanced ByteLevel vocabulary."}
+                reversed[ch].toByte()
+            }
+        }
+    }
+
+    /** Map only complete genuine text token coverage; EOT is a timing boundary, never emitted.
+     * If the desktop Unicode grouping would omit trailing invalid tokens, reject rather than lose text.
+     */
+    internal fun map(result: StudioClassicBalancedAlignment.Result, checkCancelled: () -> Unit = {},
+                     token: (Int) -> ByteArray): List<Word> {
+        checkCancelled()
+        if(result.path.isEmpty()) return emptyList()
+        val ids = result.generation.ids.filter { it < eot }
+        require(!result.generation.capped&&!result.generation.noSpeech&&ids.isNotEmpty()&&ids.size<=443&&
+            ids.all{it>=0}&&result.probabilities.size==ids.size&&result.probabilities.all{it.isFinite()&&it in 0f..1f})
+        val jumps=IntArray(ids.size+1){-1}
+        var row=-1;var col=-1
+        for((r,c) in result.path) {
+            checkCancelled()
+            require(r in 0..ids.size && c in 0..1499 &&
+                if(row<0) r==0&&c==0 else r-row in 0..1&&c-col in 0..1&&(r!=row||c!=col))
+            if(r!=row) jumps[r]=c*20
+            row=r;col=c
+        }
+        require(jumps.all{it>=0})
+        val tokenBytes=ids.map{checkCancelled();token(it)}
+        val all=ByteArrayOutputStream()
+        tokenBytes.forEach{all.write(it)}
+        val full=lossy(all.toByteArray())
+        val words=mutableListOf<Word>()
+        val pending=ByteArrayOutputStream()
+        var start=0;var offset=0
+        for(i in ids.indices) {
+            checkCancelled()
+            pending.write(tokenBytes[i])
+            val decoded=lossy(pending.toByteArray())
+            val replacementAt=decoded.indexOf(replacement)
+            if(replacementAt<0||(offset+replacementAt<full.size&&full[offset+replacementAt]==replacement)) {
+                val end=i+1
+                val group=result.probabilities.subList(start,end)
+                val text=String(decoded,0,decoded.size)
+                words+=Word(ids.subList(start,end).toList(),text,jumps[start],jumps[end],group.map{it.toDouble()}.average())
+                pending.reset();start=end;offset+=decoded.size
+            }
+        }
+        require(start==ids.size && offset==full.size &&
+            words.joinToString(""){it.text}==String(full,0,full.size)) {"Incomplete Balanced Unicode token grouping."}
+        return words
+    }
+
+    fun mapVerifiedVocabulary(directory: File,result: StudioClassicBalancedAlignment.Result,
+                              checkCancelled: () -> Unit = {}): Result {
+        checkCancelled()
+        if(result.path.isEmpty()) return Result(result,emptyList())
+        val lookup=loadVocabulary(File(directory,"vocabulary.txt"),checkCancelled)
+        return Result(result,map(result,checkCancelled,lookup))
+    }
+}
