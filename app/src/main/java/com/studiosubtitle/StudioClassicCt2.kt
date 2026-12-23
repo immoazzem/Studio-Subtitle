@@ -3,9 +3,6 @@ package com.studiosubtitle
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.file.Files
-import java.nio.file.LinkOption
-import java.security.MessageDigest
 
 /** Build-specific bounded prototype; no existing Studio recipe is redirected here. */
 internal object StudioClassicCt2 {
@@ -81,34 +78,7 @@ internal object StudioClassicCt2Model {
         Asset("vocabulary.txt", 459_861, "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"),
     )
 
-    fun verify(directory: File, checkCancelled: () -> Unit = {}) {
-        checkCancelled()
-        require(Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS) &&
-            directory.list()?.toSet() == assets.map { it.name }.toSet()) {
-            "Classic CT2 Tiny model download is incomplete."
-        }
-        val scratch = ByteArray(64 * 1024)
-        for (asset in assets) {
-            checkCancelled()
-            val path = File(directory, asset.name).toPath()
-            require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && Files.size(path) == asset.bytes) {
-                "Classic CT2 Tiny model file is incomplete; download it again."
-            }
-            val digest = MessageDigest.getInstance("SHA-256")
-            Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
-                var read = 0L
-                while (true) {
-                    checkCancelled()
-                    val n = input.read(scratch)
-                    if (n < 0) break
-                    read += n
-                    require(read <= asset.bytes) { "Classic CT2 Tiny model file changed during verification." }
-                    digest.update(scratch, 0, n)
-                }
-                require(read == asset.bytes) { "Classic CT2 Tiny model file is incomplete; download it again." }
-            }
-            val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-            require(actual == asset.sha256) { "Classic CT2 Tiny model file failed integrity verification; download it again." }
-        }
-    }
+    fun verify(directory: File, checkCancelled: () -> Unit = {}) =
+        StudioClassicBundleContract.verify(directory, assets.map { StudioClassicBundleContract.Asset(it.name, it.bytes, it.sha256) },
+            "Classic CT2 Tiny", checkCancelled)
 }
