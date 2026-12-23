@@ -11,9 +11,17 @@ import org.junit.Test
  * Never invoke the private method from application code.
  */
 class StudioClassicBalancedHostJniTest {
+    @Test fun nativeProducedSyntheticPacketRoundTrips() {
+        val fixture=File(requireNotNull(System.getProperty("studio.qa.cta1")))
+        val r=StudioClassicBalancedAlignment.parse(fixture.readBytes(),8)
+        assertEquals(listOf(50364,10,11,50370),r.generation.ids)
+        assertEquals(listOf(.5f,.9f),r.probabilities)
+        assertEquals(listOf(0 to 0,0 to 1,1 to 1,2 to 2,2 to 3),r.path)
+    }
     @Test fun actualJniRejectsMalformedPcmAndPreservesCancellationAndMissingModel() {
         assertTrue("Actual host shared library must load", StudioClassicCt2.available)
-        val m=StudioClassicBalancedNative.javaClass.getDeclaredMethod("nativeDecode",String::class.java,
+        for(method in listOf("nativeDecode","nativeDecodeAligned")) {
+        val m=StudioClassicBalancedNative.javaClass.getDeclaredMethod(method,String::class.java,
             FloatArray::class.java, StudioClassicCt2.Control::class.java)
         m.isAccessible=true
         val nonexistent = File("missing-test-checkpoint").absoluteFile
@@ -30,5 +38,6 @@ class StudioClassicBalancedHostJniTest {
         assertTrue(failure(FloatArray(16)).message.orEmpty().contains("model.bin"))
         // Repeating a cancelled or failed request must release the one-shot mutex.
         assertTrue(failure(FloatArray(16)).message.orEmpty().contains("model.bin"))
+        }
     }
 }
