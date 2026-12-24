@@ -1,4 +1,4 @@
-name: Faster corrected ARM64 cached-model raw batch parity
+name: Faster ARM64 cached-model batched DTW and word timing parity
 on:
   push:
     branches: ['qa/balanced-host-long-run']
@@ -19,6 +19,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
       - name: Verify standard ARM64 runner architecture, RAM and disk
         run: |
           set -euo pipefail
@@ -41,10 +45,10 @@ jobs:
       - name: Check out exact separate Faster source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: '2f3f0554f6c12ff84c26cc19bb4d854708d34f67'
+          ref: '1d34f519ff6cbb59f02f7086d4b6e2abbf297142'
           path: faster-source
           persist-credentials: false
       - name: Verify Faster source commit
-        run: test "$(git -C faster-source rev-parse HEAD)" = '2f3f0554f6c12ff84c26cc19bb4d854708d34f67'
-      - name: Run genuine native batched generation, compare pinned Python raw IDs
+        run: test "$(git -C faster-source rev-parse HEAD)" = '1d34f519ff6cbb59f02f7086d4b6e2abbf297142'
+      - name: Run actual native batched DTW and Kotlin words vs pinned Python forward
         run: bash tools/classic-faster-cached-qa/ci-faster-host.sh
