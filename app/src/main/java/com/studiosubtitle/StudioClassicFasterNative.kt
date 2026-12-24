@@ -1,6 +1,9 @@
 package com.studiosubtitle
 
 import java.io.File
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 
 /**
  * Opt-in QA-only native Faster entry. No production job, preset, preview,
@@ -11,8 +14,10 @@ import java.io.File
  */
 internal object StudioClassicFasterNative {
     data class Prepared(val geometry:StudioClassicFasterPacket.Geometry,val pcm:FloatArray)
+    data class RawHypothesis(val bytes:ByteArray,val utf8Text:String?)
     data class RawQa(val packet:StudioClassicFasterPacket.Batch,
-                     val compacted:List<StudioClassicFasterWordTiming.Segment>)
+                     val compacted:List<StudioClassicFasterWordTiming.Segment>,
+                     val hypotheses:List<RawHypothesis> = emptyList())
     fun decodeVerified(directory:File,inputs:List<Prepared>,checkCancelled:()->Unit={}):RawQa =
         decodeVerifiedWith(directory,inputs,checkCancelled){path,offsets,audio,cancel->
             check(StudioClassicCt2.available){"Native Faster QA unavailable in this APK."}
@@ -51,10 +56,30 @@ internal object StudioClassicFasterNative {
             val packet=StudioClassicFasterPacket.parse(payload,geometry,checkCancelled)
             checkCancelled()
             val lookup=StudioClassicBalancedWords.loadVocabulary(File(directory,"vocabulary.txt"),checkCancelled)
+            val hypotheses=rawHypotheses(packet,lookup,checkCancelled)
             val words=timed(packet,lookup,checkCancelled)
             checkCancelled()
-            RawQa(packet,words)
+            RawQa(packet,words,hypotheses)
         }
+
+    /** Exact existing vocabulary bytes for all generated text IDs, including
+     * deferred IDs. Incomplete UTF-8 is represented explicitly, never replaced
+     * with inferred characters; byte/token diagnostics survive in the QA record.
+     */
+    internal fun rawHypotheses(packet:StudioClassicFasterPacket.Batch,lookup:(Int)->ByteArray,
+                               checkCancelled:()->Unit={}):List<RawHypothesis> = packet.rows.map{row->
+        checkCancelled()
+        val out=ByteArrayOutputStream()
+        for(id in row.rawIds.filter{it<50257}){
+            checkCancelled();val b=lookup(id)
+            require(b.size<=65536-out.size()){"Raw Faster token bytes exceed the bounded diagnostic."}
+            out.write(b)
+        }
+        val bytes=out.toByteArray()
+        val text=try{Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()}
+            catch(_:CharacterCodingException){null}
+        RawHypothesis(bytes,text)
+    }
 
     /** Host QA seam; no unverified model inference or file access. */
     internal fun timed(packet:StudioClassicFasterPacket.Batch,lookup:(Int)->ByteArray,checkCancelled:()->Unit={}):

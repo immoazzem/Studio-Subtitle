@@ -55,8 +55,11 @@ internal object StudioClassicFasterQa {
     }
 
     fun finishSourceQa(source:SourceQa,secondSilero:File,checkCancelled:()->Unit={}):Diagnostic =
+        finishSourceQa(source,{secondSilero},checkCancelled)
+    /** Do not prepare/download the second detector on an empty/deferred raw hypothesis. */
+    fun finishSourceQa(source:SourceQa,secondSilero:()->File,checkCancelled:()->Unit={}):Diagnostic =
         finishIndependent(source,{
-            StudioStableSileroOrt.scan(secondSilero,source.sourceSamples,source::read,checkCancelled)
+            StudioStableSileroOrt.scan(secondSilero(),source.sourceSamples,source::read,checkCancelled)
         },checkCancelled)
 
     /** For QA tests only, accepts diagnostics from the preceding verified batch. */

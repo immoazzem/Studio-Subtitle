@@ -43,6 +43,15 @@ class StudioClassicFasterNativeQaTest {
             listOf(StudioSileroV6Spans.Span(x.offsetSamples,x.offsetSamples+x.sampleCount)))
     },g.sumOf{it.sampleCount.toLong()})
 
+    @Test fun generatedRawHypothesesKeepDeferredBytesWithoutReplacement(){
+        val p=packet()
+        val h=StudioClassicFasterNative.rawHypotheses(p,{i->when(i){
+            10->"庭".toByteArray();20->"空".toByteArray();21->byteArrayOf(0xe3.toByte());else->error("unexpected")
+        }})
+        assertEquals("庭",h[0].utf8Text);assertNull(h[1].utf8Text)
+        assertArrayEquals("空".toByteArray()+byteArrayOf(0xe3.toByte()),h[1].bytes)
+        assertEquals("",h[2].utf8Text)
+    }
     @Test fun deferredTextBlocksLaterModelAndNoSpeechStaysSilent(){
         val p=packet()
         val words=StudioClassicFasterNative.timed(p,{i-> when(i){10->"庭";20->"空";else->error("unexpected token")}.toByteArray()})
