@@ -43,3 +43,20 @@ tools/classic-ct2-qa/neutral-ja.f32. No user media.
 Android compile/full app-unit gate runs on the existing standard public
 qa/balanced-app-job-entry workflow. No main, release, signer, paid runner,
 or physical-device claim.
+
+## Completed gates (exact source c8aa1c24ae9ee46c882ca977a2a64f95314e7128)
+
+- The neutral host regression actually ran and passed JUnit **1/1** (three
+  exact/selected PCM cases); fixture SHA verified before execution. The host
+  Job suite passed **11/11** after the exact old-source red **2/11 failures**.
+- Standard public Android [CI run 51573960050](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51573960050)
+  completed **SUCCESS**, job 159399232635. Raw logs confirm actual
+  `:app:compileDebugKotlin`, `:app:compileDebugUnitTestKotlin`,
+  `:app:testDebugUnitTest`, `:app:assembleDebug`, and `:app:lintDebug`;
+  Gradle BUILD SUCCESSFUL in 9m31s. ARM64 -O3 native verification,
+  isolated 16 KiB translator JNI, WhisperSeg ARM64 16 KiB/no weights,
+  and exactly one ARM64 Classic CT2 bridge/no CT2 or Silero weights
+  all passed. This is compile/unit/package proof, not Android inference,
+  physical Samsung runtime or a stable update. No artifact published.
+- All six geometry source/test/evidence files fetched back and byte-matched
+  prior to the doc-only update. No new full-weight fetch occurred.
