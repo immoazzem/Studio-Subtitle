@@ -1,4 +1,4 @@
-name: Corrected Balanced long native host QA
+name: Corrected Balanced long native ARM64 host QA
 on:
   push:
     branches: ['qa/balanced-host-long-run']
@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   actual-long:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -20,11 +20,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Verify standard runner RAM and disk
+      - name: Verify standard ARM64 runner architecture, RAM and disk
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = x86_64
+          test "$(uname -m)" = aarch64
+          uname -m
+          python3.12 --version
           available=$(awk '$1=="MemAvailable:"{print $2*1024}' /proc/meminfo)
           disk=$(df -PB1 "$GITHUB_WORKSPACE" | awk 'NR==2{print $4}')
           printf 'Runner memory bytes=%s; available disk bytes=%s\n' "$available" "$disk"

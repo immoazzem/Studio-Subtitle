@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Standard Linux x64 hosted QA only, no Android/release claim.
+# Standard Linux native host QA only, no Android/release claim.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 qa="$root/tools/classic-balanced-large-v2-qa"
@@ -36,12 +36,30 @@ git init -q ct2
 git -C ct2 fetch -q --depth=1 https://github.com/OpenNMT/CTranslate2.git "$ct2_pin"
 git -C ct2 checkout -q FETCH_HEAD
 test "$(git -C ct2 rev-parse HEAD)" = "$ct2_pin"
-python3 -m venv venv
-venv/bin/python -m pip install --disable-pip-version-check --only-binary=:all: 'ctranslate2==4.8.3' 'numpy==2.2.6' 'tokenizers==0.21.4'
+# Use the official Linux AArch64 cp312 wheel; lock both wheel and native ELF hashes.
+arch="$(uname -m)"
+case "$arch" in
+    aarch64)
+        python3.12 -m venv venv
+        wheel=ctranslate2-4.8.3-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl
+        fetch "https://files.pythonhosted.org/packages/68/99/e08d28c28d45102c589fec3780a4410fe57d9e59a0839ad7f79dbc508cfb/$wheel" "$wheel"
+        echo "1b9ff80ed67ce7974cb0eafdf7ad79407678b5bea70db934c0d20aaa9db57964  $wheel" | sha256sum -c -
+        venv/bin/python -m pip install --disable-pip-version-check --only-binary=:all: "./$wheel" 'numpy==2.2.6' 'tokenizers==0.21.4'
+        libhash=4794f77eb2b98a81628f58706ed0b173118ab9b804e28e2110023007c5ba5f87
+        ;;
+    x86_64)
+        python3 -m venv venv
+        venv/bin/python -m pip install --disable-pip-version-check --only-binary=:all: 'ctranslate2==4.8.3' 'numpy==2.2.6' 'tokenizers==0.21.4'
+        libhash=9a28d257e726d2a3db337fa5e10f31cd190975955f6b3a9bb01801eb2f1e6975
+        ;;
+    *) echo "Unsupported Linux native host architecture: $arch" >&2; exit 1 ;;
+esac
 library="$(find "$work/venv/lib" -iname 'libctranslate2*.so*' -type f -print -quit)"
 test -n "$library"
 printf 'Pinned CT2 native wheel library: %s\n' "$(basename "$library")"
-echo "9a28d257e726d2a3db337fa5e10f31cd190975955f6b3a9bb01801eb2f1e6975  $library" | sha256sum -c -
+echo "$libhash  $library" | sha256sum -c -
+readelf -h "$library" | grep Machine:
+if [[ "$arch" == aarch64 ]]; then readelf -h "$library" | grep -q "Machine:.*AArch64"; fi
 libdir="$(dirname "$library")"
 export LD_LIBRARY_PATH="$libdir"
 export UCX_LOG_LEVEL=error
@@ -51,6 +69,8 @@ g++ -std=c++17 -O2 -shared -fPIC -fvisibility=hidden -ffp-contract=off -pthread 
     "$native/classic_long_jni.cpp" "$native/classic_balanced_jni.cpp" \
     "$library" -Wl,--version-script="$native/exports.map" -Wl,--no-undefined \
     -Wl,-rpath,"$libdir" -Wl,-rpath-link,"$libdir" -o libstudiosubtitle_classic_ct2.so
+readelf -h libstudiosubtitle_classic_ct2.so | grep Machine:
+if [[ "$arch" == aarch64 ]]; then readelf -h libstudiosubtitle_classic_ct2.so | grep -q "Machine:.*AArch64"; fi
 nm -D --defined-only libstudiosubtitle_classic_ct2.so | awk '{print $3}' | grep '^Java_' | sort > actual.exports
 sed -n 's/^[[:space:]]*\(Java_[^;]*\);[[:space:]]*$/\1/p' "$native/exports.map" | sort > expected.exports
 diff -u expected.exports actual.exports
