@@ -37,7 +37,10 @@ internal object FidelityTinyActualCli {
         val decFile=File(root,"decoder.onnx");val decSha=File(root,"decoder.sha").readText().trim()
         check(runCatching { StudioFidelityTinyDecoder.graphBytes(encFile,encSha,128) }.isFailure)
         check(runCatching { StudioFidelityTinyDecoder.graphBytes(File(root,"encoder.sha"),"0".repeat(64),512) }.isFailure)
-        StudioFidelityTinyDecoder.use(encFile,encSha,decFile,decSha) { model ->
+        // Compare independent fresh-export hashes and fixed app pins; do not trust a sibling checksum file as authority.
+        check(StudioFidelityTinyDecoder.encoderSha==encSha && StudioFidelityTinyDecoder.decoderSha==decSha)
+        check(runCatching { StudioFidelityTinyDecoder.use(File(root,"encoder.sha"),decFile) { } }.isFailure)
+        StudioFidelityTinyDecoder.use(encFile,decFile) { model ->
             check(runCatching { model.encode(floatArrayOf(0f)) }.isFailure)
             for (case in listOf("speech","quiet-prompt")) {
                 val d=File(root,case); val info=File(d,"initial.tsv").readText().trim().split('\t')

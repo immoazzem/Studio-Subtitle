@@ -16,10 +16,12 @@ import java.security.MessageDigest
  * Debug-only CPU verifier for two self-contained graphs deterministically derived from
  * the official multilingual Whisper *tiny* checkpoint. Not the Fidelity large-v2
  * model, a model picker, an app download path, a full beam decoder or an export path.
- * Hashes must come from the trusted QA conversion, never from a user-selected model.
+ * Trusted output hashes match independent ARM64 and x86_64 exports; no caller-selected digest.
  */
 internal object StudioFidelityTinyDecoder {
     const val checkpointSha = "65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9"
+    const val encoderSha = "e1053e92e243db88384c46ac0bea9b3300a6d73639e0095896df51acca64ed7d"
+    const val decoderSha = "b8e1f1ae9e1ff7aa926575974fda547e14b7384596266f896c6cae2df8973a4c"
     const val vocabulary = 51865
     const val samplesPerMel = 80 * 3000
     const val encodedSize = 1500 * 384
@@ -91,7 +93,7 @@ internal object StudioFidelityTinyDecoder {
             }
         }
     }
-    fun <T> use(encoder: File, encoderSha: String, decoder: File, decoderSha: String, block: (Graphs)->T): T {
+    fun <T> use(encoder: File, decoder: File, block: (Graphs)->T): T {
         return OrtSession.SessionOptions().use { opts ->
             opts.setIntraOpNumThreads(1); opts.setInterOpNumThreads(1); opts.setCPUArenaAllocator(false)
             env.createSession(graphBytes(encoder, encoderSha, 64*1024*1024),opts).use { enc ->
