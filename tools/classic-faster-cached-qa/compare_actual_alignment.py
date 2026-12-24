@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -69,7 +70,10 @@ else:
 paths=[Path(f"speech-window-{i}.f32").resolve() for i in range(len(packed))]
 for x,path in zip(packed,paths):x.astype("<f4").tofile(path)
 # Real native batch generation and DTW, followed by Kotlin grouping/timing.
-result=subprocess.run([str(native.resolve()),str(model.resolve()),*map(str,paths)],check=True,text=True,capture_output=True,timeout=600)
+packet_path=Path("native-faster-fst1.bin").resolve()
+env=os.environ.copy();env["STUDIO_FASTER_PACKET"]=str(packet_path)
+result=subprocess.run([str(native.resolve()),str(model.resolve()),*map(str,paths)],check=True,text=True,capture_output=True,timeout=600,env=env)
+assert packet_path.is_file() and 16<=packet_path.stat().st_size<=262144
 native_rows=[json.loads(l) for l in result.stdout.splitlines() if l.startswith("{")]
 assert len(native_rows)==len(packed)
 tree=ast.parse(tr.read_bytes())
@@ -218,6 +222,41 @@ np.testing.assert_allclose(records[-1]["last"],batched.last_speech_timestamp,ato
 print(f"FASTER_ACTUAL_BATCHED_WORD_TIMING_{'DISTINCT' if distinct else 'REPEATED'}: "
       f"{len(packed)} windows, {total_ids} exact generated IDs, {total_pairs} exact DTW pairs, "
       f"{total_words} exact words/compacted timings. Stable-ts and source restore not run.",flush=True)
+
+# Parse the actual C++ FST1 wire used by the Android JNI bridge, using the
+# independent validated Kotlin packet parser, source geometry and pinned vocabulary.
+# The prior native JSON path above remains an independent strict acoustic oracle.
+q=subprocess.run(["java","-cp",str(kotlin_jar.resolve())+":"+str(kotlin_stdlib.resolve()),
+    "com.studiosubtitle.FasterPacketActualCli",str(model.resolve()),str(packet_path),*map(str,paths)],
+    check=True,text=True,capture_output=True,timeout=180)
+parsed=[];timed=[];row=None;seg=None;complete=None
+def ints(t):return [int(x) for x in t.split(",") if x]
+for line in q.stdout.splitlines():
+    a=line.split("\t");key=a[0]
+    if key=="R":
+        row=dict(offset=int(a[1]),samples=int(a[2]),score=float(a[3]),avg_logprob=float(a[4]),no_speech_prob=float(a[5]),seek=int(a[6]),frames=int(a[7]),segments=[]);parsed.append(row)
+    elif key=="I":row["tokens"]=ints(a[1])
+    elif key=="C":row["text"]=ints(a[1])
+    elif key=="U":row["deferred_text"]=ints(a[1])
+    elif key=="S":row["segments"].append(dict(start=float(a[1]),end=float(a[2]),tokens=ints(a[3])))
+    elif key=="P":row["probabilities"]=[float(v) for v in a[1].split(",") if v]
+    elif key=="A":row["path"]=[ints(v) for v in a[1].split(";") if v]
+    elif key=="Y":
+        seg=dict(start=float(a[1]),end=float(a[2]),words=[]);timed.append(seg)
+    elif key=="D":
+        seg["words"].append(dict(word=base64.b64decode(a[1]).decode(),start=float(a[2]),end=float(a[3]),probability=float(a[4]),ids=ints(a[5])))
+    elif key=="F":complete=a[1]=="true"
+    else:assert key in ("E","Z"),key
+assert len(parsed)==len(native_rows)
+for a,b in zip(parsed,native_rows):
+    for key in ("offset","samples","seek","frames","tokens","text","deferred_text","segments","path"):
+        assert a[key]==b[key],key
+    for key in ("score","avg_logprob","no_speech_prob","probabilities"):
+        assert np.array_equal(np.asarray(a[key],np.float32),np.asarray(b[key],np.float32)),key
+assert timed==[s for win in records for s in win["segments"]]
+assert complete==(not any(n["deferred_text"] for n in native_rows))
+assert complete
+print(f"FASTER_ACTUAL_NATIVE_PACKET_FST1: {packet_path.stat().st_size} bytes, {len(parsed)} windows, all raw IDs/metadata/DTW and Kotlin word slots exact.",flush=True)
 
 # Export only after all previous actual-model, raw ID, DTW and Kotlin word assertions pass.
 # The composed timing oracle consumes the original source, not packed/stitched PCM.

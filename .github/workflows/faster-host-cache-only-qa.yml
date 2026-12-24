@@ -1,4 +1,4 @@
-name: Faster ARM64 cached CT2/DTW + source silence and stable-ts regroup
+name: Faster ARM64 cached actual FST1 wire and original-time stable-ts parity
 on:
   push:
     branches: ['qa/balanced-host-long-run']
@@ -45,10 +45,10 @@ jobs:
       - name: Check out exact separate Faster source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 'a56953f3bf6035edc866b44ba3e040a3909951f5'
+          ref: '19a54bdb176183b78a4f103c298d8fb4d957af27'
           path: faster-source
           persist-credentials: false
       - name: Verify Faster source commit
-        run: test "$(git -C faster-source rev-parse HEAD)" = 'a56953f3bf6035edc866b44ba3e040a3909951f5'
-      - name: Run native batched DTW, original-time stable-ts JIT vs Java detector and default regroup
+        run: test "$(git -C faster-source rev-parse HEAD)" = '19a54bdb176183b78a4f103c298d8fb4d957af27'
+      - name: Run actual native FST1 wire, independent Kotlin packet/word timing and original-time stable-ts
         run: bash tools/classic-faster-cached-qa/ci-faster-host.sh
