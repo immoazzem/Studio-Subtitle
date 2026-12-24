@@ -8,3 +8,6 @@ Exact stable-ts fix fork `db1358dcc5f4ef7b252a64cdfa7f885e4d60d999`, `stable_whi
 - The repeated real Faster source was earlier shown to match upstream timings but fail source boundaries; this formatter must continue to reject that unsafe source and any incomplete text. Do not infer final subtitle eligibility from a successful standalone string-format oracle.
 
 The remaining default-mode integration, unresolved genuine upstream Japanese merge-index incompatibility, protected raw-track persistence, model/preset selection, real Android inference, and stable signing/install-over remain separate gates. The strict offline post-SRT sanitation oracle is proven independently on synthetic SRT inputs but is not a composed final Faster export. No release claim.
+
+## Executed proof (2026-12-24 UTC)
+Exact source `25c7bab63c049d04e9f4c2676e0223d558cf9b87` passed both jobs [51603968726](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51603968726): actual pinned ARM64 [159499360324](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51603968726/job/159499360324) regenerated 120 cases, compared exact SRT bytes and passed both tests; Android full app Kotlin unit/lint [159499359668](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51603968726/job/159499359668) passed. No user output written or default Faster enabled.
