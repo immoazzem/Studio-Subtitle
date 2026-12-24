@@ -757,6 +757,46 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Actual Faster input planning only. Do not dispatch this to a Balanced/Tiny transcriber. */
+    internal fun startClassicFasterInputPlan() {
+        if ((ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return
+        val p = _state.value.active?.takeIf { it.mode == StudioMode.AUDIO || it.mode == StudioMode.VIDEO } ?: return
+        runWork("Preparing Classic Faster audio", background = true, pausable = true) { check ->
+            val wav = store.audioFile(p)
+            if (!validAudio(p)) {
+                val uri = Uri.parse(p.uri)
+                check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again." }
+                StudioMedia.prepare(ctx, uri, p.track, wav, { progress("Extracting Faster input audio", it) }, check)
+            }
+            check()
+            val samples = StudioMedia.wavSampleCount(wav)
+            val sizeBefore = wav.length()
+            val modifiedBefore = wav.lastModified()
+            _state.update { if (it.active == p) it.copy(hasAudio = samples > 0) else it }
+            val plan = StudioClassicFasterPlan.scan(samples, { consume ->
+                progress("Verifying Faster speech detector", null)
+                val silero = StudioClassicSileroAssets.prepare(ctx.filesDir, check) {
+                    progress("Downloading Faster speech detector", it)
+                }
+                progress("Preparing Faster decoder windows", null)
+                StudioSileroV6Ort.scan(silero, samples,
+                    read = { at,count -> check(); StudioMedia.readWavWindow(wav, at, count) },
+                    checkCancelled = check, consume = consume)
+            }, check) { fraction -> progress("Preparing Faster decoder windows", fraction) }
+            check()
+            check(wav.isFile && wav.length() == sizeBefore && wav.lastModified() == modifiedBefore) {
+                "The audio changed during Faster input planning. Run the check again."
+            }
+            val seconds = String.format(java.util.Locale.ROOT, "%.2f", plan.retainedSamples / 16_000.0)
+            fun counted(n: Int, noun: String, plural: String) = "$n " + if (n == 1) noun else plural
+            val summary = if (plan.windows.isEmpty()) "No speech detected. No decoder windows."
+                else "${seconds}s retained · " + counted(plan.windows.size, "decoder window", "decoder windows") +
+                    " · " + counted(plan.batches.size, "batch", "batches") + "."
+            val message = "Classic Faster input check: $summary No transcription ran; subtitles were not changed."
+            _state.update { if (it.active == p) it.copy(info = message) else it }
+        }
+    }
+
     /** Separate explicitly confirmed experimental routes. They do not change presets or batch jobs. */
     internal fun startClassicLongPreview() = startClassicSpeechPreview(balanced = false)
 

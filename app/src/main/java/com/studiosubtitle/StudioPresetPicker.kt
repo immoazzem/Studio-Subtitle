@@ -251,6 +251,10 @@ internal fun StudioPipelineWorkspace(
                 PresetStage("DESKTOP FEATURES / NOT AVAILABLE ON ANDROID")
                 Text("ChronosJAV TEN, semantic scene detection and Whisper timestamp-model timing; classic Balanced/Fidelity/Fast/Faster, Transformers, and other GGUF engines.",
                     style = MaterialTheme.typography.bodySmall)
+                val appContext = androidx.compose.ui.platform.LocalContext.current
+                if ((appContext.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+                    Text("For a Faster input check, open an audio or video project in Studio. It plans the whole recording in batches; the desktop stable-ts decoder and Japanese regrouping are not yet available here.",
+                        style = MaterialTheme.typography.bodySmall)
                 Text("These Android recipes use fixed analysis windows instead of the original desktop semantic scenes.",
                     style = MaterialTheme.typography.bodySmall)
             }

@@ -383,6 +383,13 @@ fun StudioApp(vm: StudioViewModel) {
                                     maybeAskForJobNotifications()
                                 }) else null)
                             }
+                            if ((context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
+                                (project.mode == StudioMode.VIDEO || project.mode == StudioMode.AUDIO)) {
+                                StudioClassicFasterInputCard(enabled = available, onConfirm = {
+                                    vm.startClassicFasterInputPlan()
+                                    maybeAskForJobNotifications()
+                                })
+                            }
                             val savedWav = s.savedExtractedWav
                             if (project.mode == StudioMode.EXTRACT && savedWav != null) {
                                 Text("Music / Studio Subtitle / " + savedWav, style = MaterialTheme.typography.bodySmall)
