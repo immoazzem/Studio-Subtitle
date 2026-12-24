@@ -19,8 +19,16 @@ internal object FidelityTinyAlignmentCli {
     }
     @JvmStatic fun main(args:Array<String>){
         val root=File(args.single());var trials=0;var qks=0;var cells=0;var pairs=0;var words=0;var texts=0
-        var maxQk=0.0;var maxM=0.0;var maxProb=0.0;var maxNoFusion=0.0;var maxFrozen=0.0
-        StudioFidelityTinyDecoder.use(File(root,"encoder.onnx"),File(root,"decoder.onnx"),true){plain->
+        var maxQk=0.0;var maxM=0.0;var maxProb=0.0;var maxFrozen=0.0
+        val backend=File(root,"align-cpu.txt").readText().trim()
+        val arch=System.getProperty("os.arch").lowercase()
+        val lanes=when(backend){
+            "aarch64 DEFAULT"->4.also{check(arch=="aarch64")}
+            "aarch64 SVE256"->8.also{check(arch=="aarch64")}
+            "x86_64 AVX2"->8.also{check(arch=="amd64"||arch=="x86_64")}
+            "x86_64 AVX512"->16.also{check(arch=="amd64"||arch=="x86_64")}
+            else->error("Unsupported pinned PyTorch backend.")
+        }
         StudioFidelityTinyDecoder.use(File(root,"encoder.onnx"),File(root,"decoder.onnx")){m->
             StudioFidelityTinyAligner.use(File(root,"alignment.onnx"),File(root,"multilingual.tiktoken")){a->
                 for(case in listOf("speech","quiet-prompt")){
@@ -32,7 +40,7 @@ internal object FidelityTinyAlignmentCli {
                         val recog=StudioFidelityTinyBeam2.recognize(m,features,prompt,if(case=="speech")1.0 else 1.2,null){ }
                         check(recog.natural && recog.result.padded==0)
                         val tokens=recog.result.candidates[recog.result.winner].ids.filter{it<50257}.toIntArray()
-                        val trace=a.align(m,features,tokens,window.framesRead)
+                        val trace=a.align(m,features,tokens,window.framesRead,lanes)
                         val dq=maxError(trace.qk,floats(File(d,"align-qk.f32")))
                         val dm=maxError(trace.matrix,floats(File(d,"align-matrix.f32")))
                         check(dq<=0.01 && dm<=0.001){"QK/matrix comparison failed: "+listOf(case,which,dq,dm)}
@@ -52,7 +60,7 @@ internal object FidelityTinyAlignmentCli {
                         // The diagnostics below do not feed the reporting path above.
                         val query=StudioFidelityTinyPolicy.initial(intArrayOf())+intArrayOf(50363)+tokens+intArrayOf(50257)
                         fun confidence(logits:FloatArray):Double{
-                            val probs=StudioFidelityTinyAlignment.tokenProbs(logits,tokens)
+                            val probs=StudioFidelityTinyAlignment.tokenProbs(logits,tokens,lanes=lanes)
                             var k=0
                             return trace.words.mapIndexed{i,w->
                                 val split=(k until k+w.ids.size).map{probs[it].toDouble()};k+=w.ids.size
@@ -62,11 +70,9 @@ internal object FidelityTinyAlignmentCli {
                         val frozen=confidence(floats(File(d,"align-logits.f32")))
                         val refFeatures=floats(File(d,"align-encoded.f32"))
                         val sameFeatures=confidence(m.logits(refFeatures,query))
-                        val noFusionCanonical=confidence(plain.logits(refFeatures,query))
-                        val noFusion=confidence(plain.logits(plain.encode(mel),query))
                         check(frozen<=1.0e-6){"Frozen official logits must reconstruct official probability: "+frozen}
-                        maxNoFusion=maxOf(maxNoFusion,noFusion);maxFrozen=maxOf(maxFrozen,frozen)
-                        println("SUPERVISED_PROBABILITY_ISOLATION "+listOf(case,which,dp,frozen,sameFeatures,noFusionCanonical,noFusion))
+                        maxFrozen=maxOf(maxFrozen,frozen)
+                        println("SUPERVISED_PROBABILITY_ISOLATION "+listOf(backend,case,which,dp,frozen,sameFeatures))
                         maxQk=maxOf(maxQk,dq);maxM=maxOf(maxM,dm);maxProb=maxOf(maxProb,dp)
                         trials++;qks+=trace.qk.size;cells+=trace.matrix.size;pairs+=path.size;words+=expected.size;texts+=tokens.size
                         println("TINY_ALIGNMENT "+listOf(case,which,tokens.size,path.size,expected.size,dq,dm,dp))
@@ -74,10 +80,9 @@ internal object FidelityTinyAlignmentCli {
                 }
             }
         }
-        }
         check(trials==4)
         println("VERIFIED_NAMED_TINY_RAW_WORD_TIMES trials="+trials+" rawQKs="+qks+" matrixCells="+cells+
-            " dtwPairs="+pairs+" wordRecords="+words+" textIDs="+texts+" maxRawQk="+maxQk+" maxMatrix="+maxM+" maxWordProbability="+maxProb+" noFusionProbability="+maxNoFusion+" frozenLogitsProbability="+maxFrozen)
+            " dtwPairs="+pairs+" wordRecords="+words+" textIDs="+texts+" maxRawQk="+maxQk+" maxMatrix="+maxM+" maxWordProbability="+maxProb+" frozenLogitsProbability="+maxFrozen)
         check(maxProb<=0.0001){"End-to-end confidence not verified at 0.0001; no full candidate. max="+maxProb}
     }
 }

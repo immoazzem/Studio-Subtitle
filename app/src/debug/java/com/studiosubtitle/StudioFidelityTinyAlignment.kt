@@ -11,16 +11,31 @@ import java.io.ByteArrayOutputStream
  * Upstream source: OpenAI Whisper 5f86d1d (MIT, included in assets/notices). */
 internal object StudioFidelityTinyAlignment {
     data class Word(val text:String,val ids:List<Int>,val startTick:Int,val endTick:Int,val probability:Double)
-    internal fun tokenProbs(logits:FloatArray,text:IntArray,vocab:Int=51865,eot:Int=50257):FloatArray {
+    internal fun tokenProbs(logits:FloatArray,text:IntArray,vocab:Int=51865,eot:Int=50257,lanes:Int=4):FloatArray {
         require(vocab in 2..51865 && eot in 1 until vocab && text.size in 1..91 && text.all{it in 0 until eot})
+        require(lanes==4||lanes==8||lanes==16)
         require(logits.size==(text.size+5)*vocab && logits.all{it.isFinite()})
         return FloatArray(text.size){i->
             val offset=(3+i)*vocab
             var m=Float.NEGATIVE_INFINITY
             for(j in 0 until eot)m=maxOf(m,logits[offset+j])
-            var sum=0.0
-            for(j in 0 until eot)sum+=exp((logits[offset+j]-m).toDouble())
-            (exp((logits[offset+text[i]]-m).toDouble())/sum).toFloat()
+            // Pinned ATen CPU SoftMaxKernel / vec::reduce_all use architecture-width
+            // independent FP32 accumulators, then a shuffle-tree reduction and 1/sum.
+            // A Double denominator is more accurate but *not* that probability.
+            val parts=FloatArray(lanes);var chosen=0f
+            for(j in 0 until eot){
+                val v=exp((logits[offset+j]-m).toDouble()).toFloat()
+                parts[j and (lanes-1)]+=v
+                if(j==text[i])chosen=v
+            }
+            val sum=if(eot<lanes){
+                var a=parts[0];for(j in 1 until eot)a+=parts[j];a
+            }else{
+                var step=lanes/2
+                while(step>0){for(j in 0 until step)parts[j]+=parts[j+step];step/=2}
+                parts[0]
+            }
+            chosen*(1f/sum)
         }
     }
     /** Output includes EOT boundary row: [number of text tokens + 1, melFrames / 2]. */

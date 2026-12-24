@@ -31,13 +31,13 @@ internal object StudioFidelityTinyAligner{
             }
             require(lookup.all{it!=null})
         }
-        fun align(m:StudioFidelityTinyDecoder.Graphs,features:FloatArray,text:IntArray,melFrames:Int):Trace {
+        fun align(m:StudioFidelityTinyDecoder.Graphs,features:FloatArray,text:IntArray,melFrames:Int,probabilityLanes:Int=4):Trace {
             require(text.size in 1..91 && text.all{it in 0 until 50257} && melFrames in 2..3000)
             require(features.size==StudioFidelityTinyDecoder.encodedSize && features.all{it.isFinite()})
             // Never reuse decoder prompt, timestamps, or <|startofprev|> for supervised alignment.
             val ids=StudioFidelityTinyPolicy.initial(intArrayOf())+intArrayOf(50363)+text+intArrayOf(50257)
             val n=ids.size
-            val probs=StudioFidelityTinyAlignment.tokenProbs(m.logits(features,ids),text)
+            val probs=StudioFidelityTinyAlignment.tokenProbs(m.logits(features,ids),text,lanes=probabilityLanes)
             val input=LongArray(n){ids[it].toLong()}
             val qk=OnnxTensor.createTensor(env,LongBuffer.wrap(input),longArrayOf(1,n.toLong())).use{t->
                 OnnxTensor.createTensor(env,FloatBuffer.wrap(features),longArrayOf(1,1500,384)).use{f->

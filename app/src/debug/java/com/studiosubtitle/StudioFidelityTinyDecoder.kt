@@ -93,9 +93,8 @@ internal object StudioFidelityTinyDecoder {
             }
         }
     }
-    fun <T> use(encoder: File, decoder: File, disableFusionForComparison:Boolean=false, block: (Graphs)->T): T {
+    fun <T> use(encoder: File, decoder: File, block: (Graphs)->T): T {
         return OrtSession.SessionOptions().use { opts ->
-            if(disableFusionForComparison)opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT)
             opts.setIntraOpNumThreads(1); opts.setInterOpNumThreads(1); opts.setCPUArenaAllocator(false)
             env.createSession(graphBytes(encoder, encoderSha, 64*1024*1024),opts).use { enc ->
                 env.createSession(graphBytes(decoder, decoderSha, 192*1024*1024),opts).use { dec ->

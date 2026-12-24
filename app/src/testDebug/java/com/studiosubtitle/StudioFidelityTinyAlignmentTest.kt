@@ -34,6 +34,16 @@ class StudioFidelityTinyAlignmentTest {
         assertArrayEquals(floatArrayOf(0.5f,2f/3),a.tokenProbs(logits,intArrayOf(1,2),5,3),1e-6f)
     }
 
+    @Test fun ordinaryVocabularyProbabilityUsesTargetFp32ReductionNotDouble() {
+        val v=8193;val a=FloatArray(6*v){-18f}
+        a[3*v]=0f
+        // One dominant logit and thousands of small exponentials expose FP32 lost-low-bit order.
+        // PyTorch's four-lane NEON reduction; exact-double denominator gives 0.99987527, not this.
+        assertEquals(0.9999064207f,this.a.tokenProbs(a,intArrayOf(0),v,8192)[0],2e-7f)
+        assertEquals(0.9998908043f,this.a.tokenProbs(a,intArrayOf(0),v,8192,8)[0],2e-7f)
+        assertThrows(IllegalArgumentException::class.java){this.a.tokenProbs(a,intArrayOf(0),v,8192,3)}
+    }
+
     @Test fun degenerateAttentionAndMissingColumnsCannotCreateTimings() {
         assertThrows(IllegalArgumentException::class.java){a.matrix(FloatArray(6*4),1,6,4,8)}
         assertThrows(IllegalArgumentException::class.java){a.matrix(FloatArray(6*4),1,6,4,1)}

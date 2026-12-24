@@ -49,6 +49,22 @@ Run the full reference and actual Kotlin comparison on Linux ARM64 with
 `bash tools/classic-fidelity-decoder-qa/run_host.sh NEW_TEMP_DIR`.
 No release/main merge, signed APK, large-v2 weight transfer or handset claim.
 
+## Why word confidence uses FP32 lanes
+
+The pinned [PyTorch CPU softmax](https://github.com/pytorch/pytorch/blob/70d99e998b4955e0049d13a98d77ae1b14db1f45/aten/src/ATen/native/cpu/SoftMaxKernel.cpp#L61-L91)
+reduces float exponentials in [architecture-width lanes](https://github.com/pytorch/pytorch/blob/70d99e998b4955e0049d13a98d77ae1b14db1f45/aten/src/ATen/cpu/vec/functional_base.h),
+followed by a horizontal float sum and float reciprocal. A Double denominator
+is a closer approximation to real arithmetic but **not** to the named
+reference's supervised confidence. Before the fix, freezing the original
+supervised logits still missed the ARM64 probability by 0.000114679.
+No change of ONNX graph or relaxation of the 0.0001 end-to-end bound fixes
+that arithmetic mismatch. The ARM target uses the NEON four-lane case;
+CPU QA records and explicitly checks the actual reference ISA. A separate
+frozen-logit test limits arithmetic-only probability error to 0.000001.
+The reference-encoder/logit seams are diagnostics only; accepted full
+word results still come from native or reference MEL through the whole
+independently executed Kotlin recognition/alignment pipeline.
+
 ## What remains
 
 These are not the final segment-level times produced by upstream

@@ -42,6 +42,13 @@ def compare_named(checkpoint, dest,source):
     from whisper import timing
     from whisper.tokenizer import get_tokenizer
     # Use the *official named loader*, not the bare constructor/local-file loader.
+    import platform
+    capability=torch.backends.cpu.get_cpu_capability()
+    machine=platform.machine().lower()
+    assert (machine,capability) in {('aarch64','DEFAULT'),('aarch64','SVE256'),('x86_64','AVX2'),('x86_64','AVX512')}
+    (dest/'align-cpu.txt').write_text(machine+' '+capability+'\n')
+    print('PINNED_ATEN_CONFIDENCE_CPU',machine,capability,torch.version.git_version,flush=True)
+    assert torch.version.git_version=='70d99e998b4955e0049d13a98d77ae1b14db1f45'
     model=whisper.load_model('tiny',device='cpu',download_root=str(checkpoint.parent)).float().eval()
     tok=get_tokenizer(True,language='ja',task='transcribe',num_languages=model.num_languages)
     export_alignment(model,dest)
