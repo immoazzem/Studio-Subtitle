@@ -32,5 +32,16 @@ model execution and Android build. No new multi-gigabyte model transfer.
 
 Local host JVM verification: 5 packet/word/source gate tests, 3 history/
 cancellation tests, 2 second-detector cache tests with the exact 2,204,103-byte
-SHA-verified small ONNX fixture present: 10 passed. Hosted Android build
-and tests pending at source publication; no APK artifact published.
+SHA-verified small ONNX fixture present: 10 passed. Hosted full Android CI passed on exact source `6e63192ce9fb4f7eaae314f70cff5d47bc2eef02`:
+[run 51610234195 / job 159520400363](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51610234195/job/159520400363).
+Logs show native C++ contract checks including exact 1,160-byte fixture
+(three windows, 14 negative controls), SHA-256 OK on the exact small
+ONNX detector, the Gradle test JVM picked up the fixture property,
+`classic_faster_jni.cpp` actually compiled, and
+`:app:testDebugUnitTest :app:assembleDebug :app:lintDebug` completed
+(BUILD SUCCESSFUL, 8m46s). The exact JNI allowlist with the separate
+Faster FST1 symbol and 16 KiB ELF alignment passed, as did APK native
+optimization, translator, WhisperSeg, and the exactly-one ARM64
+Classic CT2 bridge/no bundled CT2 or Silero weights check.
+No APK artifact published. This is actual native/Android build and
+host regression evidence, not a device-run project workflow result.
