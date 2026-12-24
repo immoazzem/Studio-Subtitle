@@ -47,7 +47,7 @@ internal object StudioClassicCommittedTiming {
         }
         require(consumed==selected.size)
         val end=seek+a.frames
-        val step=StudioClassicSeek.advance(seek,end,a.generation.ids,false,checkCancelled)
+        val step=StudioClassicSeek.advanceCommitted(seek,end,a.generation.ids,checkCancelled)
         require(step.nextFrame==seek+plan.nextFrame&&
             step.segments.flatMap{s->s.tokens.filter{it<50257}}==selected)
         val alloc=StudioClassicBalancedAllocation.allocate(raw.words,step.segments,checkCancelled)
@@ -76,3 +76,4 @@ internal object StudioClassicCommittedTiming {
         return Result(raw,smoothed,next,last,plan.pending)
     }
 }
+
