@@ -1,0 +1,79 @@
+name: Corrected Balanced long native host QA
+on:
+  push:
+    branches: ['qa/balanced-host-long-run']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: studio-balanced-long-host
+  cancel-in-progress: false
+jobs:
+  actual-long:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify standard runner RAM and disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          available=$(awk '$1=="MemAvailable:"{print $2*1024}' /proc/meminfo)
+          disk=$(df -PB1 "$GITHUB_WORKSPACE" | awk 'NR==2{print $4}')
+          printf 'Runner memory bytes=%s; available disk bytes=%s\n' "$available" "$disk"
+          awk -v a="$available" 'BEGIN{exit !(a >= 6442450944)}'
+          test "$disk" -ge 7516192768
+      - name: Restore exact public model cache (no credentials or audio)
+        id: model-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: tools/classic-balanced-large-v2-qa/large-v2-f0fe81560cb8b68660e564f55dd99207059c092e
+          key: studio-balanced-public-model-f0fe8156-bf2a9746382e1aa7
+      - name: Transfer or verify pinned public model
+        shell: bash
+        run: |
+          set -euo pipefail
+          qa=tools/classic-balanced-large-v2-qa
+          model="$qa/large-v2-f0fe81560cb8b68660e564f55dd99207059c092e"
+          # Bounded resumes preserve partial bytes within this single runner.
+          for attempt in 1 2 3; do
+            if bash "$qa/resume-model.sh" 420; then break; fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+          done
+          test "$(stat -c %s "$model/model.bin")" = 3086912962
+          diff -u <(printf '%s\n' config.json model.bin tokenizer.json vocabulary.txt | sort) <(find "$model" -maxdepth 1 -type f -printf '%f\n' | sort)
+          test "$(find "$model" -mindepth 1 -maxdepth 1 | wc -l)" = 4
+      - name: Check default cache headroom before saving
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        id: room
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Do not raise storage limits, evict caches ourselves or buy storage.
+          # If usage cannot be confirmed, run once without saving a new cache.
+          if usage=$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" --jq '.active_caches_size_in_bytes' 2>/dev/null) &&
+             [[ "$usage" =~ ^[0-9]+$ ]] && (( usage + 3500000000 <= 10000000000 )); then
+            echo "Confirmed cache usage bytes=$usage; saving exact verified model within default 10 GB"
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Cache capacity could not be verified within the default limit. No new cache will be saved."
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save complete checksum-verified public model before inference
+        if: steps.model-cache.outputs.cache-hit != 'true' && steps.room.outputs.save == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: tools/classic-balanced-large-v2-qa/large-v2-f0fe81560cb8b68660e564f55dd99207059c092e
+          key: studio-balanced-public-model-f0fe8156-bf2a9746382e1aa7
+      - name: Compile actual corrected native JNI and run long neutral fixture with oracle
+        shell: bash
+        run: bash tools/classic-balanced-large-v2-qa/ci-balanced-host.sh
