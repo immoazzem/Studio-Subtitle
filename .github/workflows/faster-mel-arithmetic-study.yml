@@ -1,0 +1,40 @@
+name: Faster ARM64 exact feature arithmetic study (no model)
+on:
+  push:
+    branches: ['qa/faster-mel-arithmetic-study']
+permissions:
+  contents: read
+jobs:
+  arithmetic-diagnostic:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Confirm standard Linux ARM64 host and official NumPy runtime
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          python3.12 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --only-binary=:all: numpy==2.2.6
+      - name: Obtain exact pinned reference and its pocketfft submodule (diagnostic only)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 -o feature_extractor.py https://raw.githubusercontent.com/SYSTRAN/faster-whisper/ed9a06cd89a93e47838f564998a6c09b655d7f43/faster_whisper/feature_extractor.py
+          curl -fLsS --retry 3 -o pocketfft_hdronly.h https://raw.githubusercontent.com/mreineck/pocketfft/33ae5dc94c9cdc7f1c78346504a85de87cadaa12/pocketfft_hdronly.h
+          curl -fLsS --retry 3 -o neutral-ja.f32 https://raw.githubusercontent.com/immoazzem/Studio-Subtitle/01dd5115cc319bd027660a73f8174894aa9998aa/tools/classic-ct2-qa/neutral-ja.f32
+          sha256sum -c <<'PIN'
+          e403966dbc592a53695eea2aea24fa60bab50ef6755e0076b311f907be7a397c  feature_extractor.py
+          50f4ddbe60432325f560c706b6f1c49f9e0949fc7f20ae6499f2299e37d9790c  pocketfft_hdronly.h
+          826a0088803dc1b4d095c5e804921d9778864540ffffd83fb3f2f3e7a38f7ebd  neutral-ja.f32
+          PIN
+      - name: Compare actual native arithmetic and exact pocketfft replacement candidate
+        run: |
+          set -euo pipefail
+          g++ -shared -fPIC -O2 -ffp-contract=off -std=c++17 -pthread \
+            -Iapp/src/main/cpp/classic_ct2 -I"$RUNNER_TEMP" \
+            tools/classic-faster-qa/ArithProbe.cpp -o "$RUNNER_TEMP/arith-probe.so"
+          "$RUNNER_TEMP/venv/bin/python" tools/classic-faster-qa/compare_arithmetic.py \
+            "$RUNNER_TEMP/arith-probe.so" "$RUNNER_TEMP/feature_extractor.py" "$RUNNER_TEMP/neutral-ja.f32"
