@@ -15,50 +15,52 @@ internal object StudioClassicBalancedNative {
     // This seam can replace only the decoder in host logic tests; the real pinned
     // manifest verification is mandatory even for an injected dispatch.
     internal fun decodeVerifiedWith(directory: File, pcm: FloatArray, checkCancelled: () -> Unit,
-        dispatch: (String, FloatArray, () -> Unit) -> ByteArray): StudioClassicLongTrial.Packet {
+        dispatch: (String, FloatArray, () -> Unit) -> ByteArray): StudioClassicLongTrial.Packet =
+        StudioClassicCacheLease.read(directory,checkCancelled) {
         val snapshot=verifiedPcm(directory,pcm,checkCancelled)
         val payload = dispatch(directory.absolutePath, snapshot, checkCancelled)
         checkCancelled()
         val packet = StudioClassicLongTrial.parsePacket(payload)
         check(!packet.noSpeech) { "Classic Balanced has no skip policy in this decode stage." }
-        return packet
+        packet
     }
     
-    fun decodeAlignedVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedAlignment.Result {
+    fun decodeAlignedVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedAlignment.Result = StudioClassicCacheLease.read(directory,checkCancelled) {
         val snapshot=verifiedPcm(directory,pcm,checkCancelled)
         check(StudioClassicCt2.available) { "Classic Balanced is unavailable in this APK." }
         val payload=nativeDecodeAligned(directory.absolutePath,snapshot,StudioClassicCt2.Control(checkCancelled))
         checkCancelled()
-        return StudioClassicBalancedAlignment.parse(payload,snapshot.size/160)
+        StudioClassicBalancedAlignment.parse(payload,snapshot.size/160)
     }
 
     // Separate CTA2 route, guarded exactly like the single-window entry.
     // QA only: model load/verification is one-shot; no persistent long-job session yet.
-    fun decodeCommittedVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicCommittedAlignment.Result {
+    fun decodeCommittedVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicCommittedAlignment.Result = StudioClassicCacheLease.read(directory,checkCancelled) {
         val snapshot=verifiedPcm(directory,pcm,checkCancelled)
         check(StudioClassicCt2.available) { "Classic Balanced is unavailable in this APK." }
         val payload=nativeDecodeCommitted(directory.absolutePath,snapshot,StudioClassicCt2.Control(checkCancelled))
         checkCancelled()
-        return StudioClassicCommittedAlignment.parse(payload,snapshot.size/160)
+        StudioClassicCommittedAlignment.parse(payload,snapshot.size/160)
     }
 
     // QA-only committed prefix generation and alignment with the full raw hypothesis retained.
-    fun decodeCommittedWordsVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedWords.CommittedResult {
+    fun decodeCommittedWordsVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedWords.CommittedResult = StudioClassicCacheLease.read(directory,checkCancelled) {
         val aligned=decodeCommittedVerified(directory,pcm,checkCancelled)
-        return StudioClassicBalancedWords.mapCommittedVerifiedVocabulary(directory,aligned,checkCancelled)
+        StudioClassicBalancedWords.mapCommittedVerifiedVocabulary(directory,aligned,checkCancelled)
     }
 
-    /** QA-only persistent model session. Caller MUST reserve an app-private immutable
-     * verified cache directory for the entire block, without deletion/replacement.
-     * The scope serializes one owner thread and always closes even on cancellation.
+    /** QA-only persistent model session. Coordinated cache repairs are blocked by
+     * the read lease through model close. Caller must still use app-private storage
+     * and prevent uncoordinated or cross-process mutation/deletion.
      */
     fun <T> withCommittedSessionVerified(directory: File, checkCancelled: () -> Unit = {},
-        block: (StudioClassicBalancedSessionScope.Session) -> T): T {
+        block: (StudioClassicBalancedSessionScope.Session) -> T): T =
+        StudioClassicCacheLease.read(directory,checkCancelled) {
         checkCancelled()
         check(StudioClassicCt2.available) { "Classic Balanced is unavailable in this APK." }
         StudioClassicBalancedModel.verify(directory,checkCancelled)
         val lookup=StudioClassicBalancedWords.loadVocabulary(File(directory,"vocabulary.txt"),checkCancelled)
-        return StudioClassicBalancedSessionScope.use(
+        StudioClassicBalancedSessionScope.use(
             open={nativeOpenCommittedSession(directory.absolutePath,StudioClassicCt2.Control(checkCancelled))},
             decode={id,pcm,cancel->nativeDecodeCommittedSession(id,pcm,StudioClassicCt2.Control(cancel))},
             close={id->check(nativeCloseCommittedSession(id)){"Classic Balanced native session did not close."}},
@@ -66,9 +68,9 @@ internal object StudioClassicBalancedNative {
     }
 
     // QA-only native generation + measured words; no job or preset uses this entry.
-    fun decodeWordsVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedWords.Result {
+    fun decodeWordsVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedWords.Result = StudioClassicCacheLease.read(directory,checkCancelled) {
         val aligned=decodeAlignedVerified(directory,pcm,checkCancelled)
-        return StudioClassicBalancedWords.mapVerifiedVocabulary(directory,aligned,checkCancelled)
+        StudioClassicBalancedWords.mapVerifiedVocabulary(directory,aligned,checkCancelled)
     }
 
     private fun verifiedPcm(directory: File,pcm: FloatArray,checkCancelled: ()->Unit): FloatArray {
@@ -85,5 +87,6 @@ internal object StudioClassicBalancedNative {
     private external fun nativeDecodeAligned(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
     private external fun nativeDecode(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
 }
+
 
 
