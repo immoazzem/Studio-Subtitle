@@ -20,13 +20,13 @@ lib=c.CDLL(str(libpath.resolve()))
 f32=np.ctypeslib.ndpointer(dtype=np.float32,flags="C_CONTIGUOUS")
 for name,args in (
     ("studio_tables",[f32,f32]),("studio_old_fft",[f32,f32,c.c_size_t]),
-    ("studio_pocketfft",[f32,f32,c.c_size_t]),("studio_power",[f32,f32,c.c_size_t]),
-    ("studio_matrix",[f32,f32,f32,c.c_size_t,c.c_bool]),("studio_norm",[f32,f32,c.c_size_t])):
+    ("studio_pocketfft",[f32,f32,c.c_size_t]),("studio_pocketfft_double",[f32,f32,c.c_size_t]),("studio_power",[f32,f32,c.c_size_t]),
+    ("studio_power_numpy",[f32,f32,c.c_size_t]),("studio_matrix",[f32,f32,f32,c.c_size_t,c.c_bool]),("studio_norm",[f32,f32,c.c_size_t])):
     f=getattr(lib,name);f.argtypes=args;f.restype=None
 def diff(name,reference,actual):
     assert reference.shape==actual.shape
     count=int(np.count_nonzero(reference!=actual))
-    maxerr=float(np.max(np.abs(reference-actual)))
+    maxerr=float(np.max(np.abs(reference-actual),initial=0))
     print(f"{name}: mismatched={count}/{reference.size}, max_abs={maxerr:.9g}",flush=True)
     return count
 rwindow=np.hanning(401)[:-1].astype(np.float32)
@@ -49,9 +49,9 @@ def split_frames(x):
 def fft(f,input):
     out=np.empty((input.shape[0],201,2),np.float32);f(input,out,len(input))
     return out.view(np.complex64).reshape(input.shape[0],201)
-def power(fft_values):
+def power(fft_values, power_fn=lib.studio_power):
     src=np.ascontiguousarray(fft_values).view(np.float32)
-    p=np.empty(fft_values.shape,np.float32);lib.studio_power(src,p,len(p));return p
+    p=np.empty(fft_values.shape,np.float32);power_fn(src,p,len(p));return p
 def matrix(w,p,fma=False):
     out=np.empty((80,p.shape[0]),np.float32)
     lib.studio_matrix(w,np.ascontiguousarray(p),out,len(p),fma);return out
@@ -62,7 +62,9 @@ def ref_norm(x):
     y=np.log10(np.clip(x,a_min=1e-10,a_max=None));y=np.maximum(y,y.max()-8.0)
     return (y+4.0)/4.0
 total=0
-for idx,chunk in enumerate(packed):
+rng=np.random.default_rng(3851)
+cases=packed+[rng.uniform(-.5,.5,n).astype(np.float32) for n in (1,159,160,161,319,320,321,997,4781,16000,479999,480000)]
+for idx,chunk in enumerate(cases):
     print(f"--- real packed window {idx}, {len(chunk)} samples ---",flush=True)
     frames=split_frames(chunk)
     rinput=np.ascontiguousarray(frames*rwindow)
@@ -71,9 +73,12 @@ for idx,chunk in enumerate(packed):
     exact_power=np.abs(ref_fft)**2
     # Isolate each candidate stage using identical upstream bytes.
     diff("old FFT, frozen upstream input",ref_fft,fft(lib.studio_old_fft,rinput))
+    diff("NumPy float64-dispatch control",ref_fft,np.fft.rfft(rinput.astype(np.float64),axis=-1).astype(np.complex64))
     candidate=fft(lib.studio_pocketfft,rinput)
-    diff("pinned pocketfft, frozen upstream input",ref_fft,candidate)
+    diff("pinned pocketfft float, frozen upstream input",ref_fft,candidate)
+    diff("pinned pocketfft double, frozen upstream input",ref_fft,fft(lib.studio_pocketfft_double,rinput))
     diff("native hypot/power, frozen upstream spectrum",exact_power,power(ref_fft))
+    diff("NumPy finite SIMD hypot with FMA, frozen upstream spectrum",exact_power,power(ref_fft,lib.studio_power_numpy))
     # Use the actual reference's matrix layouts (power transpose is contiguous in F-order).
     oracle_matrix=rw @ exact_power.T
     diff("native scalar matrix, frozen upstream weights/power",oracle_matrix,matrix(rw.copy(),exact_power))
@@ -84,8 +89,13 @@ for idx,chunk in enumerate(packed):
     old=norm(matrix(nw,power(fft(lib.studio_old_fft,ninput))))[...,:-1]
     pocket=norm(matrix(nw,power(fft(lib.studio_pocketfft,ninput))))[...,:-1]
     diff("existing native arithmetic",expected,old)
-    count=diff("pocketfft replacement candidate",expected,pocket)
+    diff("pocketfft float replacement candidate",expected,pocket)
+    pocket_double=norm(matrix(nw,power(fft(lib.studio_pocketfft_double,ninput))))[...,:-1]
+    diff("pocketfft double replacement candidate",expected,pocket_double)
+    # Same pinned double FFT kernel, NumPy finite SIMD magnitude, FMA matrix then source normalization.
+    full=norm(matrix(nw,power(fft(lib.studio_pocketfft_double,ninput),lib.studio_power_numpy),True))[...,:-1]
+    count=diff("source-grounded ARM candidate",expected,full)
     total+=count
 print(f"EXACT_FEATURE_CANDIDATE={'MATCH' if total==0 else 'MISMATCH'}; mismatched_values={total}",flush=True)
 # This is a diagnostic job: nonzero exit preserves the arithmetic parity gate.
-assert total==0,"Exact pocketfft still leaves feature arithmetic mismatch; no app change."
+assert total==0,"Source-grounded FFT/power/matrix candidate still leaves feature arithmetic mismatch; no app change."

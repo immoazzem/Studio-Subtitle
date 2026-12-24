@@ -27,9 +27,27 @@ extern "C" void studio_pocketfft(const float* in,float* out,size_t rows){
     pocketfft::r2c(shape,si,so,axes,pocketfft::FORWARD,in,spectrum.data(),1.f,1);
     for(size_t i=0;i<spectrum.size();++i){out[2*i]=spectrum[i].real();out[2*i+1]=spectrum[i].imag();}
 }
+extern "C" void studio_pocketfft_double(const float* in,float* out,size_t rows){
+    pocketfft::shape_t shape{rows,400},axes{1};
+    pocketfft::stride_t si{400*8,8},so{201*16,16};
+    std::vector<double> converted(in,in+rows*400);
+    std::vector<std::complex<double>> spectrum(rows*201);
+    pocketfft::r2c(shape,si,so,axes,pocketfft::FORWARD,converted.data(),spectrum.data(),1.,1);
+    for(size_t i=0;i<spectrum.size();++i){out[2*i]=static_cast<float>(spectrum[i].real());out[2*i+1]=static_cast<float>(spectrum[i].imag());}
+}
 extern "C" void studio_power(const float* in,float* out,size_t rows){
     for(size_t i=0;i<rows*201;++i){
         const auto magnitude=std::hypot(in[2*i],in[2*i+1]);
+        out[i]=magnitude*magnitude;
+    }
+}
+extern "C" void studio_power_numpy(const float* in,float* out,size_t rows){
+    // Finite-input branch of NumPy 2.2.6 simd_cabsolute, with FMA as on ARM64 NEON.
+    for(size_t i=0;i<rows*201;++i){
+        const float a=std::abs(in[2*i]),b=std::abs(in[2*i+1]);
+        const float hi=std::max(a,b),lo=std::min(a,b);
+        const float ratio=hi==0.f?0.f:lo/hi;
+        const float magnitude=std::sqrt(std::fma(ratio,ratio,1.f))*hi;
         out[i]=magnitude*magnitude;
     }
 }
