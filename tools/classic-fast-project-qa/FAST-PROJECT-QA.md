@@ -49,13 +49,42 @@ preservation of existing cue and Faster files, same-size/same-mtime source
 replacement, selection change/cancellation after raw, plan geometry mismatch.
 The host-only real native transport compiles against the same job core.
 
-## Hosted gates (pending)
+## Hosted gates (both succeeded)
 
-1. Full Android test/lint/assemble + existing 16 KiB ARM64 ABI/no weights
-   verification on this branch. No new signer or release.
-2. Actual cache-only standard public ARM64 Linux host composition using
-   existing verified 3.09 GB model cache; exact file SHA checks, no weights
-   download/artifact. Same job binding, native FST1 parse/read lease/word timing,
+Exact tested source `7ead687a8ae7fda9db2af6cde487630831b822d2`; cache driver append
+`a25484fac17f50a54a8a6762ca878cfa6a8182ac` to the existing isolated cache branch,
+narrow path trigger only.
+
+1. [Android run 51636159852/job 159607256118](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51636159852/job/159607256118)
+   **SUCCESS**. Full :app:testDebugUnitTest, :app:lintDebug, :app:assembleDebug
+   succeeded in 11m29s. Actual NDK rebuilt `classic_faster_jni.cpp`; exact JNI
+   allowlist verified. One ARM64 CT2 bridge, 16 KiB alignment, no CT2 or Silero
+   weights; native translator and WhisperSeg isolation/alignment checks passed.
+   Debug build only, no handset or signed install-over claim.
+2. [Independent ARM64 cache-only run 51636293832/job 159607715508](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51636293832/job/159607715508)
+   **SUCCESS**. Exact existing 3,086,912,962-byte model cache restored by key;
+   all four model SHA-256 values checked. No new ASR model download/artifact.
+   Actual cached Linux ARM64 CT2 INT8_FLOAT32/4-thread runs, composed with app
+   Kotlin code, exact selected profile and real FST1 packets:
+   
+   | Sensitivity | Scenes | Native windows | IDs | DTW pairs | Result |
+   |---|---:|---:|---:|---:|---|
+   | Conservative | 1 | 2 | 63 | 1708 | original source bounds false, raw retained, no stitch rows |
+   | Balanced | 2 | 2 | 96 | 1692 | exact scene timings/regroup; 2 historical offset rows; Japanese cleanup blocked |
+   | Aggressive | 3 (one silent) | 2 | 96 | 1692 | exact scene timings/regroup; 2 historical offset rows; Japanese cleanup blocked |
+   
+   Totals: independent upstream **5 batches / 6 windows / 255 generated IDs /
+   5,092 exact DTW pairs**; exact packed source and raw word timing, 5,318
+   second source-detector probability rows, 55 exact silence intervals,
+   217 restored/adjusted words. All 7 regroup stages compared in the four
+   eligible scenes, and historical stitching matches actual upstream function.
+   Actual Conservative unsafe output is explicitly retained without clamping;
+   its prior flags [true,false,null,null,null,null] block regroup and export.
+   Every raw-first and final FAS1 checkpoint matched its model-generated raw
+   IDs/bytes; six scenes including silent middle retained. All export flags
+   false. Kotlin/native aggregate wall 2m15.16s / max RSS 3,055,752 KiB and
+   sequential independent Python 1m51.63s / max RSS 3,380,012 KiB, on public
+   ARM64 host only, not a phone benchmark. Same job binding, native FST1 parse/read lease/word timing,
    separate native Java ONNX, all scene-local stages and two FAS1 commits.
    Linux actual CT2 subprocess is the sole test transport substitute for Android
    JNI; no synthetic raw hypothesis. Independent pinned Python generation/DTW,
@@ -63,3 +92,7 @@ The host-only real native transport compiles against the same job core.
    inside temporary independent QA oracle. Neutral licensed 66s repeated
    Google FLEURS fixture; not a universal ASR/acoustic accuracy claim.
    No physical S24 Ultra test or install-over signing claim.
+
+## Next
+
+Debug source integration and ARM64 host composition are now verified, not a full Fast preset. Keep the genuine Conservative source-boundary case and missing Japanese merge phases explicit. Proceed with independently faithful Classic Fidelity (different OpenAI Whisper/FireRedVAD path), pending device and signer validation, not a silent CT2 substitute or new stable APK. The current debug route still needs actual Android on-device QA; no signed release, final SRT or main merge was made.
