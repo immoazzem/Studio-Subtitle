@@ -770,6 +770,42 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Actual Faster input planning only. Do not dispatch this to a Balanced/Tiny transcriber. */
+    /** Debug-only Fast scene input diagnostic; never a normal preset or subtitle writer. */
+    internal fun startClassicFastInputPlan(sensitivity: StudioClassicFastPlan.Sensitivity) {
+        if ((ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return
+        val p = _state.value.active?.takeIf { it.mode == StudioMode.AUDIO || it.mode == StudioMode.VIDEO } ?: return
+        runWork("Preparing Classic Fast audio", background = true, pausable = true) { check ->
+            val wav = store.audioFile(p)
+            if (!validAudio(p)) {
+                val uri = Uri.parse(p.uri)
+                check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again." }
+                StudioMedia.prepare(ctx, uri, p.track, wav, { progress("Extracting Fast input audio", it) }, check)
+            }
+            check()
+            val samples = StudioMedia.wavSampleCount(wav)
+            _state.update { if (it.active == p) it.copy(hasAudio = samples > 0) else it }
+            check(samples in 1..StudioClassicFasterPlan.maxQaSamples) {
+                "Classic Fast input QA accepts up to 2 minutes. Audio was not trimmed."
+            }
+            val sizeBefore = wav.length()
+            val modifiedBefore = wav.lastModified()
+            progress("Verifying Classic Fast speech detector", null)
+            val first = StudioClassicSileroAssets.prepare(ctx.filesDir, check) {
+                progress("Downloading Classic Fast speech detector", it)
+            }
+            progress("Finding Semantic scenes and independent Fast decoder inputs", null)
+            val plan = StudioClassicFastPlan.prepare(samples,
+                read = { at, count -> check(); StudioMedia.readWavWindow(wav, at, count) },
+                firstVad = first, sensitivity = sensitivity, checkCancelled = check)
+            check()
+            check(_state.value.active == p && wav.isFile && wav.length() == sizeBefore &&
+                wav.lastModified() == modifiedBefore) { "The audio changed during Fast input planning. Run the check again." }
+            val seconds = String.format(java.util.Locale.ROOT, "%.2f", plan.retainedSamples / 16000.0)
+            val label = sensitivity.name.lowercase(java.util.Locale.ROOT)
+            _state.update { it.copy(info = "Fast ($label): ${plan.scenes.size} Semantic scenes, ${plan.windowCount} decoder windows, ${plan.batchCount} scene-local batches, $seconds s packed speech including scene overlap. No model inference or subtitles.") }
+        }
+    }
+
     internal fun startClassicFasterInputPlan() {
         if ((ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return
         val p = _state.value.active?.takeIf { it.mode == StudioMode.AUDIO || it.mode == StudioMode.VIDEO } ?: return
