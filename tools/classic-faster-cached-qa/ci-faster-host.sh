@@ -68,5 +68,9 @@ g++ -std=c++17 -O2 -ffp-contract=off -pthread -I"$work/ct2/include" -I"$native" 
     "$native/classic_mel.cpp" "$native/classic_faster_batch.cpp" "$qa/FasterRawBatchCli.cpp" \
     "$library" -Wl,--no-undefined -Wl,-rpath,"$libdir" -Wl,-rpath-link,"$libdir" -o faster-actual
 readelf -h faster-actual | grep -q 'Machine:.*AArch64'
+g++ -std=c++17 -O2 -ffp-contract=off -pthread -I"$work/ct2/include" -I"$native" \
+    "$native/classic_mel.cpp" "$root/tools/classic-faster-cached-qa/FrozenFeatureProbe.cpp" \
+    "$library" -Wl,--no-undefined -Wl,-rpath,"$libdir" -Wl,-rpath-link,"$libdir" -o frozen-probe
+readelf -h frozen-probe | grep -q 'Machine:.*AArch64'
 venv/bin/python "$qa/verify_faster_prompt.py" upstream/tokenizer.py upstream/transcribe.py "$model/config.json" "$model/tokenizer.json" "$native/classic_faster_batch.cpp"
-/usr/bin/time -v timeout 1000s venv/bin/python "$root/tools/classic-faster-cached-qa/compare_actual_raw.py" "$work/faster-actual" "$model" "$work/neutral-ja.f32" "$work/upstream"
+/usr/bin/time -v timeout 1350s venv/bin/python "$root/tools/classic-faster-cached-qa/compare_actual_raw.py" "$work/faster-actual" "$model" "$work/neutral-ja.f32" "$work/upstream" "$work/frozen-probe"
