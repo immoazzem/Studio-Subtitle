@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.22)
+project(studio_fidelity_mel LANGUAGES CXX)
+add_library(studiosubtitle_fidelity_mel SHARED fidelity_mel.cpp fidelity_mel_jni.cpp)
+target_compile_features(studiosubtitle_fidelity_mel PRIVATE cxx_std_17)
+if(NOT ANDROID)
+    find_package(JNI REQUIRED COMPONENTS JVM)
+    target_include_directories(studiosubtitle_fidelity_mel PRIVATE ${JNI_INCLUDE_DIRS})
+endif()
+target_compile_options(studiosubtitle_fidelity_mel PRIVATE -fvisibility=hidden -ffp-contract=off)
+target_link_options(studiosubtitle_fidelity_mel PRIVATE
+    "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map" "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384")
