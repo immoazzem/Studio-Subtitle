@@ -1,0 +1,54 @@
+name: Fast ARM64 cache-only actual selected project composition
+on:
+  push:
+    branches: ['qa/balanced-host-long-run']
+    paths:
+      - '.github/workflows/fast-native-project-cache-only-qa.yml'
+      - 'tools/classic-fast-project-cache-qa/**'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: studio-faster-cache-host
+  cancel-in-progress: false
+jobs:
+  native-fast-project-cached-host:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify standard ARM64 runner architecture, RAM and disk
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          python3.12 --version
+          available=$(awk '$1=="MemAvailable:"{print $2*1024}' /proc/meminfo)
+          disk=$(df -PB1 "$GITHUB_WORKSPACE" | awk 'NR==2{print $4}')
+          awk -v a="$available" 'BEGIN{exit !(a >= 6442450944)}'
+          test "$disk" -ge 7516192768
+      - name: Restore exact existing public model cache
+        id: model-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: tools/classic-balanced-large-v2-qa/large-v2-f0fe81560cb8b68660e564f55dd99207059c092e
+          key: studio-balanced-public-model-f0fe8156-bf2a9746382e1aa7
+      - name: Require exact cache hit (no model download fallback)
+        env:
+          HIT: ${{ steps.model-cache.outputs.cache-hit }}
+        run: test "$HIT" = 'true'
+      - name: Check out exact separate bound Fast project source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: '7ead687a8ae7fda9db2af6cde487630831b822d2'
+          path: project-source
+          persist-credentials: false
+      - name: Verify bound Fast project source commit
+        run: test "$(git -C project-source rev-parse HEAD)" = '7ead687a8ae7fda9db2af6cde487630831b822d2'
+      - name: Run actual native Fast project and independent upstream scene/timing comparisons
+        run: bash tools/classic-fast-project-cache-qa/ci-native-project.sh
