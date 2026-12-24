@@ -14,3 +14,6 @@ The independent pinned oracle executes eleven actual statements from the upstrea
 - Independently verified prefix (passes 1–2) and independent middle (3–5) are **not** silently composed across the unresolved phase 2.5/6 defect.
 - Existing strict offline post-SRT sanitation separately matches the full pinned upstream in 120 synthetic SRT cases, but the stable-ts segment SRT formatter and final Faster export/pipeline wiring still need independent verification.
 - Android phone inference, production model/preset selection, stable signing/install-over remain unverified. No handset or release claim. Any future corrected merge behavior must be separately labeled opt-in and verified against its declared policy, not presented as exact pinned default parity.
+
+## Executed proof (2026-12-24 UTC)
+Exact source `544dd475b5b44133275b6deca1040d969f74f743` passed both jobs [51603098819](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51603098819). ARM actual pinned-source differential [159496469334](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51603098819/job/159496469334) regenerated all 128 fixtures and passed both Kotlin tests; Android full app Kotlin unit/lint [159496469760](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51603098819/job/159496469760) passed. Independent middle only, not composed default, APK, or handset result.
