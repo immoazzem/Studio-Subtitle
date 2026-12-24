@@ -19,7 +19,8 @@ internal object FidelityTinyAlignmentCli {
     }
     @JvmStatic fun main(args:Array<String>){
         val root=File(args.single());var trials=0;var qks=0;var cells=0;var pairs=0;var words=0;var texts=0
-        var maxQk=0.0;var maxM=0.0;var maxProb=0.0
+        var maxQk=0.0;var maxM=0.0;var maxProb=0.0;var maxNoFusion=0.0;var maxFrozen=0.0
+        StudioFidelityTinyDecoder.use(File(root,"encoder.onnx"),File(root,"decoder.onnx"),true){plain->
         StudioFidelityTinyDecoder.use(File(root,"encoder.onnx"),File(root,"decoder.onnx")){m->
             StudioFidelityTinyAligner.use(File(root,"alignment.onnx"),File(root,"multilingual.tiktoken")){a->
                 for(case in listOf("speech","quiet-prompt")){
@@ -40,14 +41,32 @@ internal object FidelityTinyAlignmentCli {
                         check(!b.hasRemaining()&&trace.path==path){"DTW path mismatch: "+listOf(case,which,trace.path.size,path.size)}
                         val expected=File(d,"align-words.tsv").readLines()
                         check(expected.size==trace.words.size)
-                        var dp=0.0
+                        var dp=0.0;val truths=DoubleArray(expected.size);var idx=0
                         expected.zip(trace.words).forEach{(s,w)->
                             val(txt,ids,start,end,prob)=s.split('\t')
                             check(Base64.getDecoder().decode(txt).toString(Charsets.UTF_8)==w.text &&
                                 ids.split(',').map{it.toInt()}==w.ids && start.toInt()==w.startTick && end.toInt()==w.endTick)
-                            dp=maxOf(dp,abs(w.probability-prob.toDouble()))
+                            truths[idx++]=prob.toDouble();dp=maxOf(dp,abs(w.probability-prob.toDouble()))
                         }
-                        check(dp<=0.0001)
+                        // Isolate sources without silently relaxing the end-to-end 1e-4 threshold.
+                        // The diagnostics below do not feed the reporting path above.
+                        val query=StudioFidelityTinyPolicy.initial(intArrayOf())+intArrayOf(50363)+tokens+intArrayOf(50257)
+                        fun confidence(logits:FloatArray):Double{
+                            val probs=StudioFidelityTinyAlignment.tokenProbs(logits,tokens)
+                            var k=0
+                            return trace.words.mapIndexed{i,w->
+                                val split=(k until k+w.ids.size).map{probs[it].toDouble()};k+=w.ids.size
+                                abs(split.average()-truths[i])
+                            }.max()
+                        }
+                        val frozen=confidence(floats(File(d,"align-logits.f32")))
+                        val refFeatures=floats(File(d,"align-encoded.f32"))
+                        val sameFeatures=confidence(m.logits(refFeatures,query))
+                        val noFusionCanonical=confidence(plain.logits(refFeatures,query))
+                        val noFusion=confidence(plain.logits(plain.encode(mel),query))
+                        check(frozen<=1.0e-6){"Frozen official logits must reconstruct official probability: "+frozen}
+                        maxNoFusion=maxOf(maxNoFusion,noFusion);maxFrozen=maxOf(maxFrozen,frozen)
+                        println("SUPERVISED_PROBABILITY_ISOLATION "+listOf(case,which,dp,frozen,sameFeatures,noFusionCanonical,noFusion))
                         maxQk=maxOf(maxQk,dq);maxM=maxOf(maxM,dm);maxProb=maxOf(maxProb,dp)
                         trials++;qks+=trace.qk.size;cells+=trace.matrix.size;pairs+=path.size;words+=expected.size;texts+=tokens.size
                         println("TINY_ALIGNMENT "+listOf(case,which,tokens.size,path.size,expected.size,dq,dm,dp))
@@ -55,8 +74,10 @@ internal object FidelityTinyAlignmentCli {
                 }
             }
         }
+        }
         check(trials==4)
-        println("VERIFIED_NAMED_TINY_FIND_ALIGNMENT trials="+trials+" rawQKs="+qks+" matrixCells="+cells+
-            " dtwPairs="+pairs+" wordRecords="+words+" textIDs="+texts+" maxRawQk="+maxQk+" maxMatrix="+maxM+" maxWordProbability="+maxProb)
+        println("VERIFIED_NAMED_TINY_RAW_WORD_TIMES trials="+trials+" rawQKs="+qks+" matrixCells="+cells+
+            " dtwPairs="+pairs+" wordRecords="+words+" textIDs="+texts+" maxRawQk="+maxQk+" maxMatrix="+maxM+" maxWordProbability="+maxProb+" noFusionProbability="+maxNoFusion+" frozenLogitsProbability="+maxFrozen)
+        check(maxProb<=0.0001){"End-to-end confidence not verified at 0.0001; no full candidate. max="+maxProb}
     }
 }

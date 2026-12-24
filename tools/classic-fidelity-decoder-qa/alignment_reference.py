@@ -57,6 +57,14 @@ def compare_named(checkpoint, dest,source):
         # Observe time indices, matrix, and raw QKs from this exact unmodified call.
         raw={}; hooks=[b.cross_attn.register_forward_hook(lambda _m,_i,o,l=l:raw.__setitem__(l,o[1][0]))
                        for l,b in enumerate(model.decoder.blocks)]
+        # These two reference seams are used only *after* independent full-window recognition
+        # and alignment, to distinguish word-probability arithmetic from model numerics.
+        def capture(path):
+            def hook(_module,_inputs,output):
+                output.detach().contiguous().numpy().astype('<f4').tofile(d/path)
+            return hook
+        hooks.extend([model.encoder.register_forward_hook(capture('align-encoded.f32')),
+                      model.decoder.register_forward_hook(capture('align-logits.f32'))])
         orig=timing.dtw
         def observed(x):
             (-x).contiguous().numpy().astype('<f4').tofile(d/'align-matrix.f32')
