@@ -23,6 +23,11 @@ inline BalancedCommittedWindow balanced_committed_window(const std::vector<size_
         throw std::invalid_argument("Invalid Classic Balanced committed window extent.");
     auto is_time=[](size_t id){return id>=timestamp;};
     auto frame=[](size_t id){return (id-timestamp)*2;};
+    // Real native QA reproduced a terminal timestamp 40ms beyond a short
+    // final window. Keep that raw token, but only this bounded last endpoint;
+    // full real DTW and later measured output must never extend into padding.
+    constexpr size_t terminal_overhang_frames=4;
+    const bool terminal=ids.size()>=2 && !is_time(ids[ids.size()-2]) && is_time(ids.back());
     std::vector<size_t> cuts;
     size_t prev=0;
     bool saw_time=false;
@@ -33,13 +38,13 @@ inline BalancedCommittedWindow balanced_committed_window(const std::vector<size_
             throw std::invalid_argument("Invalid Classic Balanced committed token.");
         if(is_time(id)) {
             const auto f=frame(id);
-            if(f>frames || (saw_time && f<prev))
+            const bool final_overhang=terminal&&i+1==ids.size()&&f>frames&&f-frames<=terminal_overhang_frames;
+            if((f>frames&&!final_overhang) || (saw_time && f<prev))
                 throw std::invalid_argument("Invalid Classic Balanced committed timestamps.");
             saw_time=true;prev=f;
             if(i && is_time(ids[i-1]))cuts.push_back(i);
         }
     }
-    const bool terminal=ids.size()>=2 && !is_time(ids[ids.size()-2]) && is_time(ids.back());
     size_t next=frames, accepted=ids.size();
     if(!cuts.empty()) {
         if(terminal)cuts.push_back(ids.size());
@@ -69,3 +74,4 @@ inline BalancedCommittedWindow balanced_committed_window(const std::vector<size_
     return out;
 }
 }
+
