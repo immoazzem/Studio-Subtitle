@@ -63,8 +63,6 @@ internal object StudioClassicBalancedJob {
         // Never download the large model when this bounded timing algorithm
         // already knows it cannot preserve the full mapped extent.
         if (mapped == 0L) return absent(StudioClassicBalancedMultiTrial.Status.NO_MAPPED_SPEECH)
-        if (mapped % 160L != 0L) return absent(StudioClassicBalancedMultiTrial.Status.INCOMPLETE,
-            StudioClassicBalancedMultiTrial.Reason.UNALIGNED_EXTENT)
         if (mapped < 320L) return absent(StudioClassicBalancedMultiTrial.Status.INCOMPLETE,
             StudioClassicBalancedMultiTrial.Reason.SUBSTRIDE)
 

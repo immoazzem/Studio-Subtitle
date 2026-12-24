@@ -25,7 +25,7 @@ internal object StudioClassicBalancedMultiTrial {
         checkCancelled()
         require(originalSamples in 1..maxSourceSamples&&speech.size<=4096)
         val m=StudioClassicSpeechMap(speech,originalSamples)
-        if(m.samples<320||m.samples%160!=0L)
+        if(m.samples<320)
             return run(originalSamples,speech,source,{error("Unexpected decode in invalid extent.")},checkCancelled,progress)
         return StudioClassicBalancedNative.withCommittedSessionVerified(directory,checkCancelled){session->
             run(originalSamples,speech,source,session::decode,checkCancelled,progress)
@@ -46,14 +46,19 @@ internal object StudioClassicBalancedMultiTrial {
             return Result(Status.INCOMPLETE,reason,emptyList(),"",windows,committed,cursor)
         }
         if(map.samples==0L)return Result(Status.NO_MAPPED_SPEECH,null,emptyList(),"",0,0,0)
-        if(map.samples%160!=0L)return incomplete(Reason.UNALIGNED_EXTENT)
+        // Pinned Faster-Whisper uses floor(samples / hop) content frames.
+        // Keep real PCM separate from the frame count: the fractional tail is
+        // still part of the feature input, never silently dropped or fabricated.
         val total=map.samples/160
+        if(total<2)return incomplete(Reason.SUBSTRIDE)
         while(cursor<total){
             checkCancelled()
             if(windows==maxWindows)return incomplete(Reason.WINDOW_LIMIT)
             val frames=minOf(3000L,total-cursor).toInt()
             if(frames<2)return incomplete(Reason.SUBSTRIDE)
-            val pcm=map.read(cursor*160,frames*160,source,checkCancelled)
+            val remaining=map.samples-cursor*160
+            val count=minOf(480_000L,remaining).toInt()
+            val pcm=map.read(cursor*160,count,source,checkCancelled)
             pcm.forEachIndexed{i,v->
                 if(i and 4095==0)checkCancelled()
                 require(v.isFinite()&&v in -1f..1f){"Invalid normalized Balanced QA source PCM."}
@@ -69,6 +74,11 @@ internal object StudioClassicBalancedMultiTrial {
                 return incomplete(Reason.UNRECOVERED_TAIL)
             val measured=StudioClassicCommittedTiming.measure(raw,cursor,lastSpeech,checkCancelled)
             require(measured.nextFrame in cursor+1..minOf(cursor+frames,total))
+            // A terminal maximum-size window cannot contain an additional
+            // fractional frame. If the measured seek would skip that tail,
+            // fail closed rather than publish a truncated transcript.
+            if(measured.nextFrame==total&&count.toLong()!=remaining)
+                return incomplete(Reason.UNALIGNED_EXTENT)
             val newCues=mutableListOf<Cue>();var newBytes=0
             var originalEnd=cues.lastOrNull()?.endMs?:0L
             val limitMs=originalSamples/16

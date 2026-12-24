@@ -58,10 +58,10 @@ class StudioClassicBalancedMultiTrialTest {
       assertEquals(2,r.windows);assertTrue(r.cues.isEmpty());assertEquals("",r.srt);assertEquals(1,r.committedTokens)
     }
  }
- @Test fun noSpeechMapAndUnalignedOrOneFrameNeverClaimComplete(){
+ @Test fun noSpeechMapAndSubstrideNeverClaimComplete(){
     val absent=StudioClassicBalancedMultiTrial.run(1000,emptyList(),::source,{error("no decode")})
     assertEquals(StudioClassicBalancedMultiTrial.Status.NO_MAPPED_SPEECH,absent.status);assertEquals("",absent.srt)
-    for(n in listOf(321L,160L)){
+    for(n in listOf(159L,160L,319L)){
        val r=StudioClassicBalancedMultiTrial.run(n,listOf(span(0,n)),::source,{error("no decode")})
        assertEquals(StudioClassicBalancedMultiTrial.Status.INCOMPLETE,r.status)
     }

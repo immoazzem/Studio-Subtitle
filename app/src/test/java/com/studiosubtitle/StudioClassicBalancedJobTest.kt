@@ -51,13 +51,71 @@ class StudioClassicBalancedJobTest {
         StudioClassicBalancedJob.requireMemory(four, 0, false)
     }
 
-    @Test fun absentSpeechAndInexactFrameExtentDoNotDownloadTheLargeModel() {
+    @Test fun absentSpeechDoesNotDownloadTheLargeModel() {
         val silent = StudioClassicBalancedJob.run(144000, ::source, scan(144000, 0f), ::noModel, ::noDecode)
         assertEquals(StudioClassicBalancedMultiTrial.Status.NO_MAPPED_SPEECH, silent.status)
         assertTrue(silent.cues.isEmpty())
-        val unaligned = StudioClassicBalancedJob.run(144001, ::source, scan(144001, 1f), ::noModel, ::noDecode)
-        assertEquals(StudioClassicBalancedMultiTrial.Reason.UNALIGNED_EXTENT, unaligned.reason)
-        assertEquals("", unaligned.srt)
+    }
+
+    @Test fun finalFractionalFrameUsesEveryRealSampleAndPreservesTimeline() {
+        // All-speech VAD ends at the real source extent, not a 160-sample boundary.
+        for (n in listOf(144001L, 144159L)) {
+            val reads = mutableListOf<Pair<Long, Int>>()
+            val input = FloatArray(n.toInt()) { (it % 101 - 50) / 50f }
+            val r = StudioClassicBalancedJob.run(n,
+                { at, count -> reads += at to count; input.copyOfRange(at.toInt(), at.toInt()+count) },
+                scan(n, 1f), { File("test") },
+                { _, original, spans, read, cancel, progress ->
+                    assertEquals(listOf(StudioClassicSpeechMap.Span(0, n)), spans)
+                    StudioClassicBalancedMultiTrial.run(original, spans, read, { pcm ->
+                        assertArrayEquals(input, pcm, 0f)
+                        terminal(pcm.size / 160)
+                    }, cancel, progress)
+                })
+            assertEquals(StudioClassicBalancedMultiTrial.Status.COMPLETE, r.status)
+            assertEquals(listOf(0L to n.toInt()), reads)
+            assertEquals(n / 160, r.consumedFrames)
+            assertEquals("日", r.cues.single().text)
+            assertTrue(r.cues.single().endMs <= n / 16)
+        }
+    }
+
+    @Test fun fractionalTailWithCompactedGapReadsOnlyOriginalSpans() {
+        val sourceSamples = 160001L
+        val spans = listOf(StudioClassicSpeechMap.Span(16000, 48003),
+            StudioClassicSpeechMap.Span(64003, 160001))
+        val reads = mutableListOf<Pair<Long, Int>>()
+        val r = StudioClassicBalancedMultiTrial.run(sourceSamples, spans,
+            { at, n -> reads += at to n; FloatArray(n) { ((at + it) % 101 - 50) / 50f } },
+            { pcm ->
+                assertEquals(128001, pcm.size)
+                assertEquals(((48002L % 101 - 50) / 50f), pcm[32002], 0f)
+                assertEquals(((64003L % 101 - 50) / 50f), pcm[32003], 0f)
+                assertEquals(((160000L % 101 - 50) / 50f), pcm.last(), 0f)
+                terminal(pcm.size / 160)
+            })
+        assertEquals(StudioClassicBalancedMultiTrial.Status.COMPLETE, r.status)
+        assertEquals(listOf(16000L to 32003, 64003L to 95998), reads)
+        assertEquals(800L, r.consumedFrames)
+        assertTrue(r.cues.single().startMs >= 1000)
+        assertTrue(r.cues.single().endMs <= sourceSamples / 16)
+    }
+
+    @Test fun terminalFullWindowCannotSilentlyDiscardFractionalTail() {
+        val r = StudioClassicBalancedMultiTrial.run(480001, listOf(StudioClassicSpeechMap.Span(0,480001)),
+            ::source, { terminal(it.size / 160) })
+        assertEquals(StudioClassicBalancedMultiTrial.Status.INCOMPLETE, r.status)
+        assertTrue(r.cues.isEmpty())
+        assertEquals("", r.srt)
+    }
+
+    @Test fun genuinelySubstrideStillNeverClaimsCompletion() {
+        for (n in listOf(159L, 160L, 319L)) {
+            val r = StudioClassicBalancedMultiTrial.run(n, listOf(StudioClassicSpeechMap.Span(0,n)),
+                ::source, { error("No reliable alignment for fewer than two frames") })
+            assertEquals(StudioClassicBalancedMultiTrial.Status.INCOMPLETE, r.status)
+            assertTrue(r.cues.isEmpty())
+        }
     }
 
     @Test fun outOfOrderVadRowsFailBeforeDownload() {
