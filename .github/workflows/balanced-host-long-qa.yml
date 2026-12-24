@@ -2,6 +2,8 @@ name: Balanced ARM64 independent speech coverage QA
 on:
   push:
     branches: ['qa/balanced-host-long-run']
+    # Only rerun this prior coverage workflow for changes to its own sources.
+    paths: ['app/**', 'scripts/**', 'tools/classic-balanced-large-v2-qa/**']
 permissions:
   contents: read
   actions: read
