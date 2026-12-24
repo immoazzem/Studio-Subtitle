@@ -395,7 +395,10 @@ fun StudioApp(vm: StudioViewModel) {
                                 StudioClassicFastInputCard(enabled = available, onConfirm = { sensitivity ->
                                     vm.startClassicFastInputPlan(sensitivity)
                                     maybeAskForJobNotifications()
-                                })
+                                }, onRunQa = { sensitivity ->
+                                    vm.startClassicFastRawQa(sensitivity)
+                                    maybeAskForJobNotifications()
+                                }, qaStatus = s.fastQaStatus, qaRawText = s.fastQaRawText)
                             }
                             val savedWav = s.savedExtractedWav
                             if (project.mode == StudioMode.EXTRACT && savedWav != null) {

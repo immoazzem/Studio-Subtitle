@@ -125,9 +125,11 @@ internal object StudioFastQaHistory {
         }
     internal fun checkpointThenFinishIndependent(root:File,projectId:String,prepared:StudioClassicFastPlan.Prepared,
         raw:List<StudioClassicFastPlan.RawScene<StudioClassicFasterNative.SensitivityRawQa>>,
-        gate:StudioFasterQaHistory.CommitGate,checkCancelled:()->Unit={},finish:()->StudioClassicFastTiming.Result):StudioClassicFastTiming.Result{
+        gate:StudioFasterQaHistory.CommitGate,checkCancelled:()->Unit={},beforeCommit:()->Unit={},
+        onCheckpoint:(Report,Boolean)->Unit={_,_->},finish:()->StudioClassicFastTiming.Result):StudioClassicFastTiming.Result{
         val first=capture(projectId,prepared,raw,checkCancelled)
-        publish(root,first,gate,checkCancelled)
+        publishChecked(root,first,gate,checkCancelled,beforeCommit)
+        onCheckpoint(first,false)
         checkCancelled()
         val result=finish()
         val last=fromResult(projectId,result)
@@ -136,7 +138,8 @@ internal object StudioFastQaHistory {
                 it.copy(phase=Phase.RAW_CAPTURED,timelineCoverage=null,timelineBounds=null,
                     regroupCoverage=null,regroupBounds=null,prefixCoverage=null,prefixBounds=null)
             }){"Fast finished diagnostic differs from its retained raw input."}
-        publish(root,last,gate,checkCancelled)
+        publishChecked(root,last,gate,checkCancelled,beforeCommit)
+        onCheckpoint(last,true)
         return result
     }
 
@@ -193,7 +196,9 @@ internal object StudioFastQaHistory {
         }
     }
     fun file(root:File,id:String):File{require(validId(id));return File(root,"$id.classic-fast-qa")}
-    fun publish(root:File,r:Report,gate:StudioFasterQaHistory.CommitGate,checkCancelled:()->Unit={}){
+    fun publish(root:File,r:Report,gate:StudioFasterQaHistory.CommitGate,checkCancelled:()->Unit={}) =
+        publishChecked(root,r,gate,checkCancelled,{})
+    private fun publishChecked(root:File,r:Report,gate:StudioFasterQaHistory.CommitGate,checkCancelled:()->Unit,beforeCommit:()->Unit){
         checkCancelled()
         val bytes=encode(r);val destination=file(root,r.projectId)
         check(root.isDirectory||root.mkdirs())
@@ -209,6 +214,7 @@ internal object StudioFastQaHistory {
                 out.fd.sync()
             }
             checkCancelled()
+            beforeCommit()
             gate.commit{
                 Files.move(stage.toPath(),destination.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
                 check(destination.readBytes().contentEquals(bytes)){"Fast QA checkpoint could not be verified."}

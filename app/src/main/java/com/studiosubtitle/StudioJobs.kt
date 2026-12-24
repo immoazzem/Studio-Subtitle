@@ -91,6 +91,7 @@ data class StudioState(
     val chronosWhisperTiming: Boolean = false,
     val savedExtractedWav: String? = null,
     val fasterQaStatus: String? = null, val fasterQaRawText: String? = null,
+    val fastQaStatus: String? = null, val fastQaRawText: String? = null,
 )
 
 private fun sha256(input: String): String = MessageDigest.getInstance("SHA-256")
@@ -174,6 +175,9 @@ class StudioStore(private val ctx: Context) {
     internal fun loadFasterQa(id: String) = StudioFasterQaHistory.load(File(root, "faster-qa"), id)
     internal fun saveFasterQa(report: StudioFasterQaHistory.Report, gate: StudioFasterQaHistory.CommitGate, check: () -> Unit) =
         StudioFasterQaHistory.publish(File(root, "faster-qa"), report, gate, check)
+
+    internal fun fastQaRoot() = File(root, "fast-qa")
+    internal fun loadFastQa(id: String) = StudioFastQaHistory.load(fastQaRoot(), id)
 
     private fun rawSrtFile(id: String) = File(projects, id + ".raw-ja.srt")
     fun rawJapaneseSrt(id: String): File? = rawSrtFile(id).takeIf { it.isFile && it.length() > 0 }
@@ -309,6 +313,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val revisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val classicLongPreviewGate = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.atomic.AtomicInteger?>()
     private val fasterQaGate = java.util.concurrent.atomic.AtomicReference<StudioFasterQaHistory.CommitGate?>()
+    private val fastQaGate = java.util.concurrent.atomic.AtomicReference<StudioFasterQaHistory.CommitGate?>()
 
     init {
         viewModelScope.launch(Dispatchers.IO) { backups.cleanInterruptedRestore(); refresh() }
@@ -423,7 +428,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val qa: Result<StudioFasterQaHistory.Report?> = if (!p.mode.subtitleOnly &&
             (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
             runCatching { store.loadFasterQa(p.id) } else Result.success(null)
+        val fastQa: Result<StudioFastQaHistory.Report?> = if ((p.mode == StudioMode.AUDIO || p.mode == StudioMode.VIDEO) &&
+            (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+            runCatching { store.loadFastQa(p.id) } else Result.success(null)
         _state.update { it.copy(active = p, pick = null, cues = cues, savedCues = store.hasCues(p.id),
+            fastQaStatus = fastQa.getOrNull()?.let(StudioClassicFastProjectQa::statusText)
+                ?: if (fastQa.isFailure) "Saved Fast QA diagnostic could not be opened." else null,
+            fastQaRawText = fastQa.getOrNull()?.let(StudioClassicFastProjectQa::rawDisplay),
             fasterQaStatus = qa.getOrNull()?.statusText ?: if (qa.isFailure) "Saved Faster QA diagnostic could not be opened." else null,
             fasterQaRawText = qa.getOrNull()?.rawDisplay,
             hasAudio = !p.mode.subtitleOnly && validAudio(p), hasRawJapanese = store.rawJapaneseSrt(p.id) != null,
@@ -434,7 +445,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
     fun open(p: StudioProject) = runWork("Opening project") { showProject(p) }
     fun home() { if (!_state.value.running && !_state.value.savingSubtitleCue) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false, hasRawJapanese = false,
-        englishTrack = null, englishStale = false, fasterQaStatus = null, fasterQaRawText = null) } }
+        englishTrack = null, englishStale = false, fasterQaStatus = null, fasterQaRawText = null, fastQaStatus = null, fastQaRawText = null) } }
     fun setPreset(preset: StudioPreset) {
         if (_state.value.running || _state.value.downloading) return
         engineSettings.edit().putString("preset", preset.name).apply()
@@ -803,6 +814,92 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             val seconds = String.format(java.util.Locale.ROOT, "%.2f", plan.retainedSamples / 16000.0)
             val label = sensitivity.name.lowercase(java.util.Locale.ROOT)
             _state.update { it.copy(info = "Fast ($label): ${plan.scenes.size} Semantic scenes, ${plan.windowCount} decoder windows, ${plan.batchCount} scene-local batches, $seconds s packed speech including scene overlap. No model inference or subtitles.") }
+        }
+    }
+
+    /** Explicit debug-only Fast raw diagnostic for the selected project and profile.
+     * Uses existing verified large-v2 only. FAS1 raw history is committed before
+     * separate silence/timeline processing. No normal cue or SRT writer. */
+    internal fun startClassicFastRawQa(sensitivity: StudioClassicFastPlan.Sensitivity) {
+        if ((ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return
+        val p = _state.value.active?.takeIf { it.mode == StudioMode.AUDIO || it.mode == StudioMode.VIDEO } ?: return
+        val gate = StudioFasterQaHistory.CommitGate()
+        runWork("Preparing Classic Fast raw QA", background = true, pausable = true) { check ->
+            check(fastQaGate.compareAndSet(null, gate))
+            try {
+                check()
+                check(StudioClassicCt2.available) { "Native Fast QA is not included in this build." }
+                val identity = StudioClassicFastProjectQa.Identity(p.id, p.fingerprint, p.track, p.mode.name)
+                StudioClassicFastProjectQa.validateIdentity(identity)
+                val uri = Uri.parse(p.uri)
+                fun projectUnchanged() {
+                    check()
+                    check(_state.value.active == p && store.fingerprint(uri) == p.fingerprint) {
+                        "The selected file changed. Keep the previous Fast diagnostic; import the file again."
+                    }
+                }
+                fun resources() {
+                    val manager = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                    val memory = ActivityManager.MemoryInfo()
+                    manager.getMemoryInfo(memory)
+                    check(!memory.lowMemory && memory.availMem >= maxOf(memory.threshold, 4L * 1024 * 1024 * 1024)) {
+                        "Not enough available memory for raw Fast QA. No large download was started."
+                    }
+                }
+                projectUnchanged(); resources()
+                val model = File(ctx.filesDir, "classic-preview-models/${StudioClassicBalancedModel.directoryName}")
+                check(model.isDirectory && StudioClassicBalancedModel.assets.all {
+                    val f = File(model, it.name); f.isFile && f.length() == it.bytes
+                }) {
+                    "Raw Fast QA needs the existing shared large-v2 cache. No large model download was started."
+                }
+                val wav = store.audioFile(p)
+                if (!validAudio(p)) {
+                    StudioMedia.prepare(ctx, uri, p.track, wav, { progress("Extracting Fast QA audio", it) }, check)
+                }
+                check()
+                val samples = StudioMedia.wavSampleCount(wav)
+                _state.update { if (it.active == p) it.copy(hasAudio = samples > 0) else it }
+                check(samples in 1..StudioClassicFasterPlan.maxQaSamples) {
+                    "Raw Fast QA accepts clips up to two minutes. Audio was not trimmed."
+                }
+                var secondDetector: File? = null
+                val result = StudioClassicFastProjectQa.run(store.fastQaRoot(), identity, wav, samples, sensitivity,
+                    read = { at, count -> check(); StudioMedia.readWavWindow(wav, at, count) },
+                    firstVad = {
+                        progress("Verifying Fast decoder-input speech detector", null)
+                        val first = StudioClassicSileroAssets.prepare(ctx.filesDir, check) {
+                            progress("Downloading Fast decoder-input speech detector", it)
+                        }
+                        progress("Finding Fast Semantic scenes and scene-local speech windows", null)
+                        first
+                    }, largeV2 = model, secondSilero = {
+                        secondDetector ?: run {
+                            progress("Verifying separate Stable-ts silence model", null)
+                            val modelFile = StudioStableSileroAssets.prepare(ctx.filesDir, check) {
+                                progress("Downloading separate Stable-ts silence model", it)
+                            }
+                            secondDetector = modelFile
+                            progress("Fast raw QA · scene-local silence and regroup", null)
+                            modelFile
+                        }
+                    }, gate = gate, currentProject = ::projectUnchanged, checkCancelled = check,
+                    onScene = { index, count ->
+                        check(); resources()
+                        progress("Fast raw QA · native scene ${index + 1} of $count", null)
+                    }, onCheckpoint = { report, final ->
+                        val status = StudioClassicFastProjectQa.statusText(report)
+                        _state.update { current ->
+                            if (current.active == p) current.copy(fastQaStatus = status,
+                                fastQaRawText = StudioClassicFastProjectQa.rawDisplay(report),
+                                info = if (final) status else current.info) else current
+                        }
+                        if (!final) progress("Raw Fast checkpoint saved · timing pending (not subtitles)", null)
+                    })
+                check(!result.subtitleExportAllowed)
+            } finally {
+                fastQaGate.compareAndSet(gate, null)
+            }
         }
     }
 
@@ -1347,6 +1444,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun cancel() {
         classicLongPreviewGate.get()?.compareAndSet(0, 1)
         fasterQaGate.get()?.cancel()
+        fastQaGate.get()?.cancel()
         pauseGate.stop { work?.cancel() }
     }
     fun saveSubtitleCue(
