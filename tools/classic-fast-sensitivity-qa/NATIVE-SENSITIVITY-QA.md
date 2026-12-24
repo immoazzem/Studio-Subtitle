@@ -68,5 +68,20 @@ separate aggressive speech-scene invocations offset zero. Reuses exact
 existing model cache via separate ordinary public ARM64 cache scope;
 requires cache hit and every model file SHA, never fetches model.bin.
 No protected media or user audio. No actual source-time Fast silence/
-regroup/Japanese cleanup or SRT claims. Actual host run pending; new
-sensitivity routes remain unexposed even if transport checks pass.
+regroup/Japanese cleanup or SRT claims. ## Executed proof
+
+Exact source `ed502a65cce06353144caaea7edb7c4e085b7feb` [Android run 51621644507/job 159558698309](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51621644507/job/159558698309): 24 new, 27 existing batch and 17 alignment transport checks, native Android ARM64 compile, full unit tests/lint/debug assembly (BUILD SUCCESSFUL 11m58s), exact existing JNI allowlist and 16 KiB alignment, one ARM64 bridge/no CT2 or Silero weights. No APK published.
+
+[Actual cache-only ARM64 run 51621766546/job 159559116962](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51621766546/job/159559116962), cache branch commit `83f4c618a3d2d335eac1b26aa420f211f60179fd`, verified exact source checkout and exact cache restore/full SHA manifest (3,086,912,962-byte model.bin; no download fallback). All seven actual model batches, strict native-vs-pinned-Python generation, token IDs, score/no-speech, segment/deferred IDs, DTW paths and probabilities:
+
+| Actual input / profile | Windows | Exact raw IDs | Exact DTW pairs | FST1 bytes |
+|---|---:|---:|---:|---:|
+| Faster repeated balanced regression | 2 | 214 | 2649 | 24776 |
+| Faster repeated conservative | 2 | 163 | 2600 | 23564 |
+| Faster repeated aggressive | 2 | 265 | 2698 | 25988 |
+| Faster distinct conservative | 1 | 146 | 1537 | 14716 |
+| Faster distinct aggressive | 1 | 146 | 1537 | 14716 |
+| Fast Semantic scene #0 aggressive | 1 | 48 | 846 | 7620 |
+| Fast Semantic scene #2 aggressive | 1 | 48 | 846 | 7620 |
+
+Totals **7 independent batches, 10 windows, 1,030 generated IDs, 12,713 DTW pairs exact**. Actual Fast middle silence scene had zero windows, no ASR call. No feature freezing, no alternate profile or precision; wall 10m57.81s / maximum RSS 3,982,168 KiB (full sequential cache-only host process, not S24 latency/RSS). Actual raw FST1 generation/alignment on this selected input is proven. Still no new JNI/profile dispatch enabled, no physical Android inference, scene-local complete timing/stitching, Japanese cleanup or subtitle publication.
