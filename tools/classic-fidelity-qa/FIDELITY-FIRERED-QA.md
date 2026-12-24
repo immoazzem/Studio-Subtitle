@@ -90,13 +90,62 @@ Compressed fixture SHA256 `3505674e3f5115edd845004dcf4c2b4cae7435d01acb9a2a98981
 Additional tests verify immutable overlapping scene input, frame count
 invalid-probability/cancellation gates, exact graph SHA and feature geometry.
 
-## Hosted proof pending
+## Hosted verified proof
 
-Standard public ARM64 native Java ORT run will safely export the small official
-model in temporary space, require reproducible graph bytes, compare actual
-Torch and Python ORT probabilities, then native Java ORT on host-prepared
-official Kaldi+CMVN features and exact Fidelity source decision/group data.
-Compare actual pinned Semantic vendor/adapter on licensed neutral Google
-FLEURS speech with long silence, quiet speech, silence and small edge inputs.
-Full Android debug test/lint/assemble + ARM64 native ABI, no weights.
-No handset test, production signing or actual OpenAI ASR claim.
+Exact tested app source `4c7c9f57dd788331cdd33d83c29addd53288cf55`.
+[Android job 159640607627](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51646190497/job/159640607627)
+**SUCCESS**, full `:app:testDebugUnitTest :app:lintDebug :app:assembleDebug`
+in 12m49s. NDK rebuilt existing native CT2 bridge, exact JNI allowlist,
+16 KiB ARM64 alignment and no bundled CT2/Silero weights; isolated translator
+and WhisperSeg loader checks passed also. Initial combined workflow ARM-only
+job failed before source work because Adoptium API was offline for a security
+incident. No API retry. Separate host-only branch changed only infrastructure:
+runner JDK, then official Ubuntu libsndfile1 after exact locked ARM SoundFile
+0.12.1 reported missing system library. Both original failures retained.
+The final independent [ARM64 host job 159642325277](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51646708412/job/159642325277)
+**SUCCESS** at `ec21814ff62eeee5a879045019354824af13672f` (same exact app/code/fixture,
+workflow-only host provisioning repairs; no duplicate Android build).
+
+- Locked official FireRed wheel/ARM Kaldi fbank wheel and both small model
+  files passed SHA256 verification. Strict safely loaded Torch DFSMN dims
+  **D=80, R=8, M=1, H=256, P=128, N1=20, S1=1, N2=20, S2=1, dropout=.05,
+  output=1**, FP32. Offline lookahead is genuine.
+- Two same-run ONNX opset17 exports were identical byte-for-byte, exact
+  candidate SHA256 **`4b28743468c1b93e3ec4877b1b04000bbc4038d05021ea6bc21585880be58047`**
+  (**2,406,205 bytes**, hosted temporary derived graph only). Native Java
+  ORT actual tensor ABI checked. No model artifact uploaded or included in APK.
+- Byte-identical independently regenerated 120-case fixture from locked
+  NumPy 2.5.2 on ARM64, 5 tests passed. Local extra boundary cross-check
+  of 371,293 possible five-frame sequences from 13 representative finite
+  Float32 probabilities yielded **zero** threshold decision differences vs
+  NumPy 2.5.2 convolution at .3/.4/.5 (not universal proof).
+- On licensed FLEURS neutral Japanese, quiet neutral, 66s repeated source
+  with long silence, actual silence, two-frame and fractional-tail cases:
+  8,801 unique official Kaldi+CMVN feature frames; actual Torch vs independent
+  Python ONNX and native Java ORT max absolute probability delta
+  **3.5762786865234375e-7**. All 18 profile/cases exactly matched
+  official frame decisions, raw/padded source times, sample bounds,
+  grouping and complete contiguous group PCM CRC: 45 segments, 38 groups.
+  No speech on true silence and two-frame test. Exact pinned Semantic
+  vendor/adapter geometry for each three real scene inputs, including 66s
+  source one scene (0.0–66.05 historical end, 0–1,056,000 physical samples).
+  Java candidate + Kotlin planning wall 1.78s, max RSS 308,020 KiB on ARM
+  hosted runner **excluding** upstream feature extraction/model export,
+  not Android or combined transcription performance.
+- Host uses original package features (PCM16 Kaldi 80 bins + CMVN); Android
+  Kaldi audio frontend/JNI not yet implemented. Candidate receives exact
+  host feature tensor with check-summed graph only, not an enabled app
+  engine. No Whisper large-v2.pt load, numeric Whisper MEL/ASR/timestamp
+  implication or subtitle output. Existing model/preset jobs untouched.
+
+
+## Next
+
+Port actual pinned Kaldi native-fbank 1.22.3 (official Apache-2.0 C++ library)
+and exact CMVN matrix conversion to Android-compatible source frontend;
+compare PCM16 features, graph probabilities and final group CRC against the
+same independent official reference. Then compose real Fidelity source
+segmenter, still gate the distinct OpenAI Whisper/PyTorch large-v2 decoder
+and numeric MEL/word timing, not CT2 substitution. Final Japanese cleanup,
+device and owner signing remain separate blockers. Stop this pass at the
+verified candidate and group input planning, no app UI/default/release.
