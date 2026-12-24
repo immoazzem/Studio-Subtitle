@@ -1,4 +1,4 @@
-name: Faster ARM64 cached-model batched DTW and word timing parity
+name: Faster ARM64 cached CT2/DTW + source silence and stable-ts regroup
 on:
   push:
     branches: ['qa/balanced-host-long-run']
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   faster-cached-host:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 28
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -45,10 +45,10 @@ jobs:
       - name: Check out exact separate Faster source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: '1d34f519ff6cbb59f02f7086d4b6e2abbf297142'
+          ref: 'a56953f3bf6035edc866b44ba3e040a3909951f5'
           path: faster-source
           persist-credentials: false
       - name: Verify Faster source commit
-        run: test "$(git -C faster-source rev-parse HEAD)" = '1d34f519ff6cbb59f02f7086d4b6e2abbf297142'
-      - name: Run actual native batched DTW and Kotlin words vs pinned Python forward
+        run: test "$(git -C faster-source rev-parse HEAD)" = 'a56953f3bf6035edc866b44ba3e040a3909951f5'
+      - name: Run native batched DTW, original-time stable-ts JIT vs Java detector and default regroup
         run: bash tools/classic-faster-cached-qa/ci-faster-host.sh

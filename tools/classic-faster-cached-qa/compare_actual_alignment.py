@@ -201,3 +201,17 @@ np.testing.assert_allclose(records[-1]["last"],batched.last_speech_timestamp,ato
 print(f"FASTER_ACTUAL_BATCHED_WORD_TIMING_{'DISTINCT' if distinct else 'REPEATED'}: "
       f"{len(packed)} windows, {total_ids} exact generated IDs, {total_pairs} exact DTW pairs, "
       f"{total_words} exact words/compacted timings. Stable-ts and source restore not run.",flush=True)
+
+# Export only after all previous actual-model, raw ID, DTW and Kotlin word assertions pass.
+# The composed timing oracle consumes the original source, not packed/stitched PCM.
+assert not any(n["deferred_text"] for n in native_rows),"Uncommitted text must not reach stable-ts regroup."
+src=pcm if distinct else original
+src.astype("<f4").tofile("prepared-speech-source.f32")
+span_pairs=[(s["start"],s["end"]) for s in spans] if distinct else spans
+Path("prepared-spans.tsv").write_text("\n".join(f"{a}\t{b}" for a,b in span_pairs)+"\n")
+def scalar(x):
+    if isinstance(x,np.generic):return x.item()
+    raise TypeError(type(x))
+Path("prepared-words.json").write_text(json.dumps(
+    {"native":records,"reference":reference,"raw":[n["segments"] for n in native_rows]},
+    ensure_ascii=False,allow_nan=False,default=scalar))
