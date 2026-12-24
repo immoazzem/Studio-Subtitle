@@ -65,6 +65,15 @@ The reference-encoder/logit seams are diagnostics only; accepted full
 word results still come from native or reference MEL through the whole
 independently executed Kotlin recognition/alignment pipeline.
 
+## Verification on this branch
+
+Tested source: [`0a5eba80510c9f0cec54fa83bbc4088198fbb364`](https://github.com/immoazzem/Studio-Subtitle/commit/0a5eba80510c9f0cec54fa83bbc4088198fbb364), [public run 51688729957](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51688729957). Both jobs passed.
+
+- [Native Linux ARM64 job 159781639113](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51688729957/job/159781639113): 15 JUnit tests passed. The 9-second neutral Japanese window aligned 47 text tokens into 42 raw words (497 DTW pairs); the 1-second prompted silence diagnostic aligned six tokens into six words (56 pairs). Both cases ran twice: real JNI MEL from PCM and reference MEL. Across all four paths, **1,106 DTW pairs, 96 word/token/time records and 106 input text IDs matched**. These are repeated-path counts, not 96 independent examples. All 1,134,000 selected raw QKs and 43,900 DTW input cells were compared. Worst absolute differences: QK 0.004031659, normalized matrix 0.000042916, word confidence 0.000014127. The frozen official-logit seam differed by at most 0.000000030. All within the original bounds.
+- Local x86-64 AVX2: same discrete decisions and 15 tests passed; maximum raw-QK difference 0.000808239, matrix 0.000019789, full word confidence 0.000005484, frozen-logit confidence 0.000000060. The temporary alignment-graph digest matched across independent local and ARM64 exports.
+- [Android job 159781639387](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51688729957/job/159781639387): app unit tests, lint and debug APK assembly passed. Packaging checks verified all five diagnostic bytecode classes and ARM64 ELF LOAD alignment of at least 16 KiB for ORT / ORT JNI / native log-MEL, with no tiny graph or checkpoint in the APK. No Android device inference in this job.
+- Red → green: the [first ARM64 run](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51687482738/job/159777479133) rejected a confidence beyond the original 0.0001 limit. [Isolation run](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51688185887/job/159779844850) reproduced a 0.000114679 error even with frozen official logits. A synthetic one-dominant-logit regression also failed before the FP32-lane fix (0.99987525, expected ARM64 0.99990642). No tolerance was widened. The full native timing results above use no frozen logits, word labels or reference path as inputs.
+
 ## What remains
 
 These are not the final segment-level times produced by upstream
