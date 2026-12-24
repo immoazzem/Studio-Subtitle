@@ -1,0 +1,73 @@
+name: Faster existing strict SRT composed pinned-source oracle
+on:
+  push:
+    branches: ['qa/classic-faster-strict-srt-oracle']
+permissions:
+  contents: read
+jobs:
+  strict-srt-oracle-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Actual pinned CPU-lock sanitizer and exact existing offline app data
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          root="$GITHUB_WORKSPACE"
+          cd "$RUNNER_TEMP"
+          python3.12 -m venv venv
+          venv/bin/pip install --disable-pip-version-check 'numpy==2.5.2' 'pysrt==1.1.2' 'regex==2026.7.19' 'requests==2.34.2' 'chardet==7.6.0' 'certifi==2026.10.23' 'charset-normalizer==3.5.1' 'idna==3.19' 'urllib3==2.7.0'
+          fetch() { curl -fLsS --retry 3 --connect-timeout 15 --max-time 180 "$1" -o "$2"; }
+          src=https://raw.githubusercontent.com/meizhong986/WhisperJAV/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c
+          mkdir -p sanitation-source
+          while read -r file; do
+            mkdir -p "sanitation-source/$(dirname "$file")"
+            fetch "$src/$file" "sanitation-source/$file"
+          done <<'UPSTREAM'
+          whisperjav/config/sanitization_config.py
+          whisperjav/config/sanitization_constants.py
+          whisperjav/data/hallucination_filters/filter_list_v08.json
+          whisperjav/data/hallucination_filters/regexp_v09.json
+          whisperjav/modules/cross_subtitle_processor.py
+          whisperjav/modules/hallucination_remover.py
+          whisperjav/modules/repetition_cleaner.py
+          whisperjav/modules/subs_sanitization_gate.py
+          whisperjav/modules/subtitle_pipeline/cleaners/nonlinguistic_utterance_filter.py
+          whisperjav/modules/subtitle_sanitizer.py
+          whisperjav/modules/timing_adjuster.py
+          UPSTREAM
+          # Logger is the only test harness shim; it records warnings/errors, no cleaning logic.
+          mkdir -p sanitation-source/whisperjav/utils
+          printf 'import logging\nlogger=logging.getLogger("studio-pinned-whisperjav-reference")\n' > sanitation-source/whisperjav/utils/logger.py
+          PYTHONHASHSEED=0 venv/bin/python "$root/tools/classic-faster-qa/generate_strict_srt_cases.py" sanitation-source "$root/app/src/main/assets/whisperjav-cleanup" sanitation-cases
+          echo "cc2e7516b05488a0ced8ab1206f38c823e77927004e0f6e73bbd9d7dd7c23da4  sanitation-cases/strict-srt-cases.tsv" | sha256sum -c -
+          echo "bc80b75f79c298a474b90a5a3a1b466ced4a7b63cba149dd46ad7f1ffcd9268e  sanitation-cases/strict-srt-assets.tsv" | sha256sum -c -
+          mkdir compiler
+          while read -r sha group artifact version; do
+              name="$artifact-$version.jar"
+              test -f "compiler/$name" || fetch "https://repo.maven.apache.org/maven2/${group//.//}/$artifact/$version/$name" "compiler/$name"
+              echo "$sha  compiler/$name" | sha256sum -c -
+          done <<'DEPS'
+          9fa8cdd1de0dccffe154c997d423ec6b5f53cd6d9177e3a77a9b0de03fb1bc81 org.jetbrains.kotlin kotlin-compiler-embeddable 2.0.21
+          f31cc53f105a7e48c093683bbd5437561d1233920513774b470805641bedbc09 org.jetbrains.kotlin kotlin-stdlib 2.0.21
+          9c111f8d08ade455566272d561921adc2b2cb6b7a4ccee38d9829c5e3a1ca6a3 org.jetbrains.kotlin kotlin-script-runtime 2.0.21
+          3277ac102ae17aad10a55abec75ff5696c8d109790396434b496e75087854203 org.jetbrains.kotlin kotlin-reflect 1.6.10
+          b1a0a73c5022f8dd05a638c6b76b2bd7361818a1f3860ff2644133b1dd2bdb03 org.jetbrains.kotlin kotlin-daemon-embeddable 2.0.21
+          c5fd725bffab51846bf3c77db1383c60aaaebfe1b7fe2f00d23fe1b7df0a439d org.jetbrains.intellij.deps trove4j 1.0.20200330
+          c24c8bb27bb320c4a93871501a7e5e0c61607638907b197aef675513d4c820be org.jetbrains.kotlinx kotlinx-coroutines-core-jvm 1.6.4
+          ace2a10dc8e2d5fd34925ecac03e4988b2c0f851650c94b8cef49ba1bd111478 org.jetbrains annotations 13.0
+          DEPS
+          ks="$root/app/src/main/java/com/studiosubtitle"
+          sources=(ClassicCleanupStages.kt ClassicCpsStage.kt ClassicCuratedRepetition.kt ClassicGateTables.kt
+            ClassicHallucination.kt ClassicNonlinguisticGate.kt ClassicRepetitionTail.kt ClassicTimingStage.kt)
+          args=();for f in "${sources[@]}"; do args+=("$ks/$f"); done
+          java -cp 'compiler/*' org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
+            -classpath compiler/kotlin-stdlib-2.0.21.jar -d strict-srt-cli.jar "${args[@]}" "$root/tools/classic-faster-qa/StrictSrtCleanupCli.kt"
+          java -cp "strict-srt-cli.jar:compiler/kotlin-stdlib-2.0.21.jar" com.studiosubtitle.StrictSrtCleanupCli sanitation-cases/strict-srt-assets.tsv sanitation-cases/strict-srt-cases.tsv
