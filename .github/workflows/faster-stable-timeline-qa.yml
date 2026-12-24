@@ -1,0 +1,69 @@
+name: Faster stable-ts source timeline / separate detector QA
+on:
+  push:
+    branches: ['qa/classic-faster-stable-timeline']
+permissions:
+  contents: read
+jobs:
+  android-pure-timeline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Install Android compile SDK
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(command -v sdkmanager || true)"
+          if [[ -z "$manager" ]]; then manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          test -x "$manager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+      - name: Pure Kotlin timeline and full app Kotlin unit/lint (existing native source unchanged)
+        run: bash ./gradlew -PskipNative :app:testDebugUnitTest :app:lintDebug --stacktrace
+  stable-ts-detector-candidate-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Setup pinned official CPU reference runtimes only (no speech checkpoint)
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          python3.12 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu 'torch==2.11.0+cpu'
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --only-binary=:all: 'numpy==2.2.6' 'onnxruntime==1.32.0' 'tqdm==4.70.2'
+      - name: Verify pinned-source pure oracle fixture and compare official JIT / ONNX candidate masks
+        run: |
+          set -euo pipefail
+          root="$GITHUB_WORKSPACE"
+          cd "$RUNNER_TEMP"
+          fetch() { curl -fLsS --retry 3 --connect-timeout 15 --max-time 180 "$1" -o "$2"; }
+          st=https://raw.githubusercontent.com/meizhong986/stable-ts-fix-setup/db1358dcc5f4ef7b252a64cdfa7f885e4d60d999/stable_whisper
+          fw=https://raw.githubusercontent.com/SYSTRAN/faster-whisper/ed9a06cd89a93e47838f564998a6c09b655d7f43/faster_whisper
+          sv=https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad
+          fetch "$st/result.py" result.py
+          fetch "$st/stabilization/__init__.py" stabilization.py
+          fetch "$st/stabilization/utils.py" utils.py
+          fetch "$st/default.py" default.py
+          fetch "$fw/transcribe.py" transcribe.py
+          fetch "$fw/vad.py" vad.py
+          "$RUNNER_TEMP/venv/bin/python" "$root/tools/classic-faster-qa/generate_stable_timeline_cases.py" . regenerated.tsv
+          gzip -dc "$root/app/src/test/resources/stable-timeline-cases.tsv.gz" | cmp - regenerated.tsv
+          fetch "$st/stabilization/silero_vad.py" stable_silero_vad.py
+          fetch "$sv/utils_vad.py" silero_utils.py
+          fetch "$sv/data/silero_vad.jit" stable-silero.jit
+          fetch "$sv/data/silero_vad.onnx" stable-silero.onnx
+          fetch https://raw.githubusercontent.com/immoazzem/Studio-Subtitle/01dd5115cc319bd027660a73f8174894aa9998aa/tools/classic-ct2-qa/neutral-ja.f32 neutral-ja.f32
+          fetch https://raw.githubusercontent.com/immoazzem/Studio-Subtitle/f29c2de62424ed92a01d53005acafe6ba9823c9f/tools/classic-balanced-large-v2-qa/prepare_distinct_fleurs.py prepare_distinct_fleurs.py
+          "$RUNNER_TEMP/venv/bin/python" prepare_distinct_fleurs.py
+          "$RUNNER_TEMP/venv/bin/python" "$root/tools/classic-faster-qa/compare_stable_silero.py" "$RUNNER_TEMP"
