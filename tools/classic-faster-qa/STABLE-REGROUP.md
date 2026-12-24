@@ -17,3 +17,28 @@ MIT source notices are retained beside this file; no detector model or protected
 
 ## Real composed oracle (next gate)
 The `compare_actual_stable_timeline.py` / `StableTimelineCli` tools are for a cache-only standard ARM64 replay of the earlier real CT2 aligned word verification, followed by actual separate Java ONNX silence detector versus exact pinned stable-ts JIT, Faster-Whisper timestamp map, stable-ts force order, silence suppression, and seven default regroup stages. Source flags and any omitted text must match independently. No fresh speech-model transfer; no app selection, release or completeness claim until those checks run.
+
+## Executed evidence (2026-12-24 UTC, exact source a56953f3bf6035edc866b44ba3e040a3909951f5)
+
+- [Android unit/lint and ARM64 native detector/regroup run 51597347602](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51597347602) both successful. ARM64 job [159477263781](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51597347602/job/159477263781) ran 6 focused JUnit tests, all 160 default regroup differential fixtures, verified 128 earlier timeline fixtures bytewise, and compared 24 input / 4,036 actual native Java ORT probability windows to independent official Python ONNX (bit exact, maximum delta 0) and Torch JIT (all .35/.25/.1 masks exact). Android Kotlin application compile, tests + lint passed; not handset inference.
+- First real composition run [51597610681](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51597610681) reproduced the earlier repeated raw/DTW/Kotlin compacted-word parity then **failed the new oracle harness**, because Faster-Whisper emits no per-word token IDs in forward word dictionaries. It made no composed-stage claim.
+- Corrected cache-only run [51598513862 / 159481153588](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51598513862/job/159481153588), cache branch commit `a79d77c5cf33363e6a38e4247ec91a9c03ba862c`, separately checked out exact QA source `a56953f3bf6035edc866b44ba3e040a3909951f5`. Observed the actual upstream merge_punctuations output before its per-word token metadata is discarded by add_word_timestamps. Those independently observed groups exactly matched native/Kotlin word IDs and text. No reconstructing missing output. Existing SHA-verified large-v2 cache hit; no new ASR-model download.
+
+| Actual licensed FLEURS test | Repeated source | Four distinct utterances |
+|---|---:|---:|
+| Original samples | 908,000 | 688,800 |
+| Exact generated IDs / DTW pairs | 214 / 2,649 | 146 / 1,537 |
+| Actual Java second-detector source windows | 1,774 | 1,346 |
+| Max absolute Java-vs-Torch JIT probability gap | 7.74860382e-7 | 1.04308128e-6 |
+| Differing JIT mask rows at .35/.25/.1 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Exact original-time nonspeech intervals | 23 | 13 |
+| Exact restored, force-ordered, silence-adjusted words | 178 | 120 |
+| Exact stable-ts default regroup final cues | 7 | 4 |
+| Exact regroup stage snapshots | 7/7 | 7/7 |
+| Timeline text covered / source bounds / regroup text covered / bounds | true / **false** / true / **false** | true / true / true / true |
+
+The repeated source matches upstream even though source-boundary validation fails: that diagnostic **must not be exported** and is not a safe subtitle result. The four independent utterances have all four gates true in this bounded test. These Linux ARM64 source tests still do not establish full transcription accuracy, general model parity, device inference or app integration.
+
+## Remaining pinned WhisperJAV stages
+
+WhisperJAV v1.10.4 peeled tag `18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c` invokes JapanesePostProcessor default seven-pass word-aware dialogue processing, then segment-only stable-ts SRT export and separate SRTPostProcessor CJK sanitation. These aren't included above. Preserve the unmodified raw Japanese track and characterize each later operation separately rather than calling the current diagnostic output a final preset or subtitle.
