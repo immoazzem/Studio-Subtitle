@@ -757,8 +757,16 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Separate explicitly confirmed experimental route. It does not change any preset or queue choice. */
-    internal fun startClassicLongPreview() {
+    /** Separate explicitly confirmed experimental routes. They do not change presets or batch jobs. */
+    internal fun startClassicLongPreview() = startClassicSpeechPreview(balanced = false)
+
+    /** QA branch only. Never offer the unverified large-v2 route in a release build. */
+    internal fun startClassicBalancedPreview() {
+        if ((ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return
+        startClassicSpeechPreview(balanced = true)
+    }
+
+    private fun startClassicSpeechPreview(balanced: Boolean) {
         val selected = _state.value
         val p = selected.active?.takeIf { it.mode == StudioMode.VIDEO || it.mode == StudioMode.AUDIO } ?: return
         val rev = synchronized(store) {
@@ -766,7 +774,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             revisions[p.id] ?: 0L
         }
         val gate = java.util.concurrent.atomic.AtomicInteger(0) // pending=0, cancelled=1, committing=2
-        runWork("Preparing Classic long preview audio", background = true, pausable = true) { check ->
+        val title = if (balanced) "Classic Balanced QA" else "Classic long preview"
+        runWork("Preparing $title audio", background = true, pausable = true) { check ->
             check(classicLongPreviewGate.compareAndSet(null, gate))
             try {
                 check()
@@ -779,22 +788,64 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val samples = StudioMedia.wavSampleCount(wav)
                 _state.update { if (it.active == p) it.copy(hasAudio = samples > 0) else it }
-                check(samples in 480_001L..1_920_000L) {
-                    "Classic long preview needs a Japanese clip over 30 seconds and no longer than 2 minutes. Your audio was not trimmed."
+                check(if (balanced) samples in 1L..1_920_000L else samples in 480_001L..1_920_000L) {
+                    if (balanced) "Classic Balanced QA accepts Japanese clips up to 2 minutes. Your audio was not trimmed."
+                    else "Classic long preview needs a Japanese clip over 30 seconds and no longer than 2 minutes. Your audio was not trimmed."
                 }
                 val sizeBefore = wav.length()
                 val modifiedBefore = wav.lastModified()
-                progress("Verifying Classic Tiny model", null)
-                val tiny = StudioClassicPreviewAssets.prepare(ctx.filesDir, check) {
-                    progress("Downloading Classic Tiny model", it)
+                val cues = if (balanced) {
+                    val read: (Long, Int) -> FloatArray = { at, count ->
+                        check()
+                        StudioMedia.readWavWindow(wav, at, count)
+                    }
+                    val result = StudioClassicBalancedJob.run(samples, read,
+                        scan = { consume ->
+                            progress("Verifying Classic speech detection model", null)
+                            val silero = StudioClassicSileroAssets.prepare(ctx.filesDir, check) {
+                                progress("Downloading Classic speech detection model", it)
+                            }
+                            progress("Detecting speech · Silero", null)
+                            StudioSileroV6Ort.scan(silero, samples, read, checkCancelled = check, consume = consume)
+                        },
+                        prepareBalanced = {
+                            StudioClassicPreviewAssets.prepareBalancedForQa(ctx.filesDir, check) {
+                                progress("Downloading Classic Balanced large-v2 model", it)
+                            }
+                        },
+                        checkResources = {
+                            val manager = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                            val memory = ActivityManager.MemoryInfo()
+                            manager.getMemoryInfo(memory)
+                            StudioClassicBalancedJob.requireMemory(memory.availMem, memory.threshold, memory.lowMemory)
+                        },
+                        checkCancelled = check, onStage = ::progress)
+                    if (result.status != StudioClassicBalancedMultiTrial.Status.COMPLETE) {
+                        val message = when {
+                            result.status == StudioClassicBalancedMultiTrial.Status.NO_MAPPED_SPEECH ->
+                                "No speech was detected by this QA route. Your audio was kept."
+                            result.reason == StudioClassicBalancedMultiTrial.Reason.UNALIGNED_EXTENT ||
+                                result.reason == StudioClassicBalancedMultiTrial.Reason.SUBSTRIDE ->
+                                "Balanced QA cannot preserve this exact speech extent yet. Audio kept; no subtitles saved."
+                            else -> "Classic Balanced QA stopped with incomplete timing. Audio kept; no subtitles saved."
+                        }
+                        _state.update { if (it.active == p) it.copy(info = message) else it }
+                        return@runWork
+                    }
+                    result.cues
+                } else {
+                    progress("Verifying Classic Tiny model", null)
+                    val tiny = StudioClassicPreviewAssets.prepare(ctx.filesDir, check) {
+                        progress("Downloading Classic Tiny model", it)
+                    }
+                    progress("Verifying Classic speech detection model", null)
+                    val silero = StudioClassicSileroAssets.prepare(ctx.filesDir, check) {
+                        progress("Downloading Classic speech detection model", it)
+                    }
+                    check()
+                    progress("Transcribing Japanese · Classic long preview", null)
+                    StudioClassicLongEngine.recognize(wav, tiny, silero, check) { label, fraction -> progress(label, fraction) }
                 }
-                progress("Verifying Classic speech detection model", null)
-                val silero = StudioClassicSileroAssets.prepare(ctx.filesDir, check) {
-                    progress("Downloading Classic speech detection model", it)
-                }
-                check()
-                progress("Transcribing Japanese · Classic long preview", null)
-                val cues = StudioClassicLongEngine.recognize(wav, tiny, silero, check) { label, fraction -> progress(label, fraction) }
                 check()
                 if (cues.isEmpty()) {
                     _state.update { if (it.active == p) it.copy(info = "No complete timed Japanese cues were returned. Your audio was kept.") else it }
@@ -803,7 +854,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 check(StudioClassicPreviewAssets.validCues(cues, samples)) {
                     "Classic long preview returned invalid cue boundaries. No subtitles were saved."
                 }
-                progress("Saving Classic long preview subtitles", null)
+                progress("Saving $title subtitles", null)
                 synchronized(store) {
                     check(_state.value.active == p && (revisions[p.id] ?: 0L) == rev && !store.hasCues(p.id)) {
                         "The project or its subtitles changed. Existing subtitles were kept."
@@ -816,7 +867,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { current ->
                         if (current.active == p) current.copy(cues = cues, savedCues = true, hasRawJapanese = false,
                             englishStale = current.englishTrack?.matches(cues) == false,
-                            info = "${cues.size} Classic long preview subtitles ready.") else current
+                            info = "${cues.size} $title subtitles ready.") else current
                     }
                 }
             } finally {

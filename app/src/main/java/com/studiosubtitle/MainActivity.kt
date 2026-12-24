@@ -377,7 +377,11 @@ fun StudioApp(vm: StudioViewModel) {
                                 }, onRunLong = {
                                     vm.startClassicLongPreview()
                                     maybeAskForJobNotifications()
-                                })
+                                }, onRunBalanced = if ((context.applicationInfo.flags and
+                                    android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) ({
+                                    vm.startClassicBalancedPreview()
+                                    maybeAskForJobNotifications()
+                                }) else null)
                             }
                             val savedWav = s.savedExtractedWav
                             if (project.mode == StudioMode.EXTRACT && savedWav != null) {
