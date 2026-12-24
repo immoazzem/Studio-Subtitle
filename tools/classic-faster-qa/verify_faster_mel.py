@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Run actual native MEL vs pinned Faster-Whisper BatchedInferencePipeline feature input.
 Usage: python verify_faster_mel.py pinned-feature-extractor.py native-mel-cli [normalized-fleurs.f32]
-No model weights, no speech synthesis, no ASR.
+No model weights, no speech synthesis, no ASR.\nSet STUDIO_EXACT_ARM=1 to require byte-exact final features on the ARM64 runner.
 """
 from pathlib import Path
 import hashlib
+import os
+import platform
 import importlib.util
 import subprocess
 import sys
@@ -26,6 +28,15 @@ if len(sys.argv)>3:
     packed=np.concatenate([original[a:b] for a,b in ((22784,88832),(88832,106240),(106240,144000))])
     assert len(packed)==121216
     cases.extend([("actual-retained-ja",packed),("actual-fractional-edge",packed[:-17])])
+    original_long=np.concatenate([part for i in range(6) for part in (original,np.zeros(5000+i*1900 if i<5 else 0,dtype=np.float32))])
+    spans=[(22784,88832),(88832,106240),(106240,150784),(172288,237568),(237568,254976),(254976,299776),
+           (322816,389376),(389376,406016),(406016,450304),(475904,541184),(541184,558848),(558848,603392),
+           (630528,696832),(696832,713472),(713472,758016),(787200,852480),(852480,870144),(870144,908000)]
+    cases.extend([("actual-first-packed-window",np.concatenate([original_long[a:b] for a,b in spans[:11]])),
+                  ("actual-second-packed-window",np.concatenate([original_long[a:b] for a,b in spans[11:]]))])
+strict=os.environ.get("STUDIO_EXACT_ARM")=="1"
+if strict:
+    assert platform.machine()=="aarch64" and np.__version__=="2.2.6"
 with tempfile.TemporaryDirectory() as folder:
     source=Path(folder)/"pcm.f32";dest=Path(folder)/"mel.bin"
     total=0;max_error=0
@@ -38,7 +49,7 @@ with tempfile.TemporaryDirectory() as folder:
         expected=np.pad(feat,((0,0),(0,3000-feat.shape[-1])))
         error=float(np.max(np.abs(actual-expected)))
         assert np.isfinite(actual).all() and np.max(np.abs(actual[:,len(pcm)//160:]),initial=0)==0
-        np.testing.assert_allclose(actual,expected,atol=3e-6,rtol=0)
+        np.testing.assert_allclose(actual,expected,atol=0 if strict else 3e-6,rtol=0)
         max_error=max(max_error,error);total+=actual.size
         print(f"{name}: {len(pcm)} samples, {feat.shape[-1]} frames, max_abs_error={error:.9g}")
     print(f"{len(cases)} cases, {total} values, max_abs_error={max_error:.9g}")

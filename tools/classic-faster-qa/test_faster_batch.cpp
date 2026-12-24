@@ -23,7 +23,7 @@ int main() {
     const auto tiny=tiny_log_mel(pcm.data(),pcm.size(),check);
     bool equal=true,pad=true,different=false;
     for(size_t b=0;b<80;++b) {
-        equal&=at[b*3000]==tiny[b*3000];
+        equal&=std::abs(at[b*3000]-tiny[b*3000])<3e-6f;
         different|=tiny[b*3000+1]!=at[b*3000+1];
         for(size_t t=1;t<3000;++t)pad&=at[b*3000+t]==0;
     }

@@ -1,5 +1,4 @@
 #include "classic_faster_batch.h"
-#include "classic_mel.h"
 #include <ctranslate2/models/whisper.h>
 
 #include <algorithm>
@@ -49,19 +48,6 @@ ctranslate2::models::WhisperOptions faster_options() {
         49870,50254,50258,50358,50359,50360,50361,50362};
     return o;
 }
-}
-
-std::vector<float> faster_input_mel(const std::vector<float>& pcm,const Check& c) {
-    check(c);
-    // Upstream FeatureExtractor(chunk)[..., :-1] computes one extra column that participates
-    // in the peak, then discards it. pad_or_trim() pads SPEECH FEATURES, not PCM.
-    auto mel=tiny_log_mel(pcm.data(),pcm.size(),c);
-    const auto keep=pcm.size()/hop;
-    for (std::size_t b=0;b<bands;++b) {
-        check(c);
-        std::fill(mel.begin()+b*frames+keep,mel.begin()+(b+1)*frames,0.f);
-    }
-    return mel;
 }
 
 class FasterDecodeSession::Impl {
