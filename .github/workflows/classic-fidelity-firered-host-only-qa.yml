@@ -1,0 +1,26 @@
+name: Fidelity exact official FireRedVAD ARM64 host-only QA (runner JDK)
+on:
+  push:
+    branches: ['qa/classic-fidelity-firered-host-qa']
+permissions:
+  contents: read
+jobs:
+  actual-firered-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Use existing runner Java (no Adoptium network API)
+        run: |
+          set -euo pipefail
+          if ! command -v java >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless
+          fi
+          java -version
+          version="$(java -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $NF}')"
+          test "$version" -ge 17
+      - name: Exact official FireRed reference + native Java ORT candidate and Fidelity source groups
+        run: bash tools/classic-fidelity-qa/run_host_qa.sh "$RUNNER_TEMP/fidelity-firered"
