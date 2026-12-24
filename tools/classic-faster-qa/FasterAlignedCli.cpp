@@ -1,4 +1,6 @@
 #include "classic_faster_batch.h"
+#include "classic_faster_packet.h"
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -27,6 +29,12 @@ int main(int argc,char** argv) {
         }
         studio::classic::FasterDecodeSession session(argv[1]);
         const auto rows=session.generate_aligned(windows);
+        if(const char* packet_path=std::getenv("STUDIO_FASTER_PACKET")){
+            const auto wire=studio::classic::encode_faster_packet(rows);
+            std::ofstream packet(packet_path,std::ios::binary);
+            if(!packet.write(reinterpret_cast<const char*>(wire.data()),wire.size()))
+                throw std::runtime_error("Actual Faster FST1 write failed.");
+        }
         std::cout<<std::setprecision(std::numeric_limits<double>::max_digits10);
         for(const auto& w:rows) {
             const auto& r=w.raw;const auto& p=w.plan;

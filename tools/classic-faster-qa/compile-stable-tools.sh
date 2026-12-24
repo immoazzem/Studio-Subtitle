@@ -32,9 +32,12 @@ files=(Subtitle.kt StudioClassicSpeechMap.kt StudioClassicSeek.kt StudioClassicL
        StudioClassicBalancedAlignment.kt StudioClassicCommittedAlignment.kt StudioClassicBundleContract.kt
        StudioClassicBalancedWords.kt StudioClassicBalancedDuration.kt StudioClassicBalancedPunctuation.kt
        StudioClassicBalancedAllocation.kt StudioClassicBalancedSmoothing.kt StudioClassicFasterWordTiming.kt
-       StudioClassicFasterStableTimeline.kt StudioStableSileroOrt.kt StudioClassicFasterRegroup.kt)
+       StudioClassicFasterStableTimeline.kt StudioStableSileroOrt.kt StudioClassicFasterRegroup.kt
+       StudioClassicCacheLease.kt StudioClassicCt2.kt StudioClassicFasterPacket.kt StudioClassicFasterNative.kt
+       StudioClassicFasterPlan.kt StudioSileroV6Frames.kt StudioSileroV6Ort.kt StudioSileroV6Spans.kt
+       StudioClassicFasterJapaneseDialogue.kt StudioClassicFasterQa.kt)
 ksources=();for f in "${files[@]}"; do ksources+=("$ks/$f"); done
 java -cp 'compiler/*' org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
     -classpath "compiler/kotlin-stdlib-2.0.21.jar:compiler/junit-4.13.2.jar:$ort" -d stable-tools.jar \
-    "${ksources[@]}" "$qa/FasterWordTimingCli.kt" "$qa/StableSileroCli.kt" "$qa/StableTimelineCli.kt" \
+    "${ksources[@]}" "$qa/FasterWordTimingCli.kt" "$qa/StableSileroCli.kt" "$qa/StableTimelineCli.kt" "$qa/FasterPacketActualCli.kt" \
     "$tests/StudioStableSileroOrtTest.kt" "$tests/StudioClassicFasterRegroupTest.kt"

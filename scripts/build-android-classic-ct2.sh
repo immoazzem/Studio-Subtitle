@@ -30,6 +30,7 @@ Java_com_studiosubtitle_StudioClassicBalancedNative_nativeDecodeCommitted
 Java_com_studiosubtitle_StudioClassicBalancedNative_nativeDecodeCommittedSession
 Java_com_studiosubtitle_StudioClassicBalancedNative_nativeOpenCommittedSession
 Java_com_studiosubtitle_StudioClassicCt2_nativeTranscribe
+Java_com_studiosubtitle_StudioClassicFasterNative_nativeDecodeAligned
 Java_com_studiosubtitle_StudioClassicLongNative_close
 Java_com_studiosubtitle_StudioClassicLongNative_decode
 Java_com_studiosubtitle_StudioClassicLongNative_open
@@ -37,5 +38,6 @@ Java_com_studiosubtitle_StudioClassicLongNative_text
 EXPORTS
 )"
 test "$actual" = "$expected"
+echo "Classic CT2 ABI: 16 KiB load alignment, exact JNI export allowlist including separate Faster FST1."
 
 
