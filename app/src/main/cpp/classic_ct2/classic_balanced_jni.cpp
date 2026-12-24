@@ -1,13 +1,15 @@
 #include <jni.h>
 #include "classic_balanced_window.h"
 #include "classic_decode_session.h"
+#include "classic_balanced_committed_packet.h"
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
 namespace {
 std::mutex balanced_gate;
-jbyteArray decode_window(JNIEnv* env,jstring path,jfloatArray pcm,jobject ctrl,bool aligned) {
+enum class Mode { RAW, FULL, COMMITTED };
+jbyteArray decode_window(JNIEnv* env,jstring path,jfloatArray pcm,jobject ctrl,Mode mode) {
     try {
         const auto n=pcm?env->GetArrayLength(pcm):0;
         if(!path||!ctrl||n<16||static_cast<std::size_t>(n)>studio::classic::balanced_max_samples)
@@ -37,7 +39,15 @@ jbyteArray decode_window(JNIEnv* env,jstring path,jfloatArray pcm,jobject ctrl,b
         // Kotlin verifies the pinned complete model before calling this private JNI entry.
         studio::classic::BalancedDecodeSession decoder(model,check);
         std::vector<std::uint8_t> encoded;
-        if(aligned) {
+        if(mode==Mode::COMMITTED) {
+            auto r=decoder.decode_committed_aligned(mel,input.size()/160,check);
+            using Pair=std::pair<ctranslate2::dim_t,ctranslate2::dim_t>;
+            encoded=studio::classic::encode_balanced_committed_packet(
+                r.generated.sequences_ids.at(0),r.generated.scores.at(0),r.generated.no_speech_prob,
+                input.size()/160,r.committed,
+                r.alignment?r.alignment->alignments:std::vector<Pair>{},
+                r.alignment?r.alignment->text_token_probs:std::vector<float>{});
+        } else if(mode==Mode::FULL) {
             auto r=decoder.decode_aligned(mel,input.size()/160,check);
             const auto& gen=r.generated;
             auto ctl=studio::classic::encode_balanced_window(gen.sequences_ids,gen.scores,gen.no_speech_prob);
@@ -65,9 +75,14 @@ jbyteArray decode_window(JNIEnv* env,jstring path,jfloatArray pcm,jobject ctrl,b
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_studiosubtitle_StudioClassicBalancedNative_nativeDecode(
         JNIEnv* env,jobject,jstring path,jfloatArray pcm,jobject ctrl) {
-    return decode_window(env,path,pcm,ctrl,false);
+    return decode_window(env,path,pcm,ctrl,Mode::RAW);
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_studiosubtitle_StudioClassicBalancedNative_nativeDecodeAligned(
         JNIEnv* env,jobject,jstring path,jfloatArray pcm,jobject ctrl) {
-    return decode_window(env,path,pcm,ctrl,true);
+    return decode_window(env,path,pcm,ctrl,Mode::FULL);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_studiosubtitle_StudioClassicBalancedNative_nativeDecodeCommitted(
+        JNIEnv* env,jobject,jstring path,jfloatArray pcm,jobject ctrl) {
+    return decode_window(env,path,pcm,ctrl,Mode::COMMITTED);
 }
