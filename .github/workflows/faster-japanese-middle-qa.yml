@@ -1,0 +1,93 @@
+name: Faster independent pinned Japanese dialogue middle QA
+on:
+  push:
+    branches: ['qa/classic-faster-japanese-middle']
+permissions:
+  contents: read
+jobs:
+  android-pure-timeline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Install Android compile SDK
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(command -v sdkmanager || true)"
+          if [[ -z "$manager" ]]; then manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          test -x "$manager"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+      - name: Pure Kotlin Japanese-middle and full app Kotlin unit/lint (existing native source unchanged)
+        run: bash ./gradlew -PskipNative :app:testDebugUnitTest :app:lintDebug --stacktrace
+  pinned-japanese-middle-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Execute actual pinned Japanese and stable-ts source differential oracle
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          root="$GITHUB_WORKSPACE"
+          cd "$RUNNER_TEMP"
+          python3.12 -m venv venv
+          venv/bin/pip install --disable-pip-version-check --only-binary=:all: 'numpy==2.2.6'
+          fetch() { curl -fLsS --retry 3 --connect-timeout 15 --max-time 180 "$1" -o "$2"; }
+          st=https://raw.githubusercontent.com/meizhong986/stable-ts-fix-setup/db1358dcc5f4ef7b252a64cdfa7f885e4d60d999/stable_whisper
+          fw=https://raw.githubusercontent.com/SYSTRAN/faster-whisper/ed9a06cd89a93e47838f564998a6c09b655d7f43/faster_whisper
+          wj=https://raw.githubusercontent.com/meizhong986/WhisperJAV/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c/whisperjav
+          fetch "$st/result.py" result.py
+          fetch "$st/stabilization/__init__.py" stabilization.py
+          fetch "$st/stabilization/utils.py" utils.py
+          fetch "$st/default.py" default.py
+          fetch "$st/utils.py" stable_root_utils.py
+          fetch "$fw/transcribe.py" transcribe.py
+          fetch "$fw/vad.py" vad.py
+          fetch "$wj/modules/japanese_postprocessor.py" whisperjav_japanese_postprocessor.py
+          venv/bin/python "$root/tools/classic-faster-qa/generate_japanese_dialogue_middle_cases.py" . japanese-dialogue-middle-cases.tsv
+          head -n 13 japanese-dialogue-middle-cases.tsv > subset.tsv
+          gzip -dc "$root/app/src/test/resources/japanese-dialogue-middle-cases.tsv.gz" | cmp - subset.tsv
+          mkdir compiler
+          while read -r sha group artifact version; do
+              name="$artifact-$version.jar"
+              test -f "compiler/$name" || fetch "https://repo.maven.apache.org/maven2/${group//.//}/$artifact/$version/$name" "compiler/$name"
+              echo "$sha  compiler/$name" | sha256sum -c -
+          done <<'DEPS'
+          9fa8cdd1de0dccffe154c997d423ec6b5f53cd6d9177e3a77a9b0de03fb1bc81 org.jetbrains.kotlin kotlin-compiler-embeddable 2.0.21
+          f31cc53f105a7e48c093683bbd5437561d1233920513774b470805641bedbc09 org.jetbrains.kotlin kotlin-stdlib 2.0.21
+          9c111f8d08ade455566272d561921adc2b2cb6b7a4ccee38d9829c5e3a1ca6a3 org.jetbrains.kotlin kotlin-script-runtime 2.0.21
+          3277ac102ae17aad10a55abec75ff5696c8d109790396434b496e75087854203 org.jetbrains.kotlin kotlin-reflect 1.6.10
+          b1a0a73c5022f8dd05a638c6b76b2bd7361818a1f3860ff2644133b1dd2bdb03 org.jetbrains.kotlin kotlin-daemon-embeddable 2.0.21
+          c5fd725bffab51846bf3c77db1383c60aaaebfe1b7fe2f00d23fe1b7df0a439d org.jetbrains.intellij.deps trove4j 1.0.20200330
+          c24c8bb27bb320c4a93871501a7e5e0c61607638907b197aef675513d4c820be org.jetbrains.kotlinx kotlinx-coroutines-core-jvm 1.6.4
+          ace2a10dc8e2d5fd34925ecac03e4988b2c0f851650c94b8cef49ba1bd111478 org.jetbrains annotations 13.0
+          8e495b634469d64fb8acfa3495a065cbacc8a0fff55ce1e31007be4c16dc57d3 junit junit 4.13.2
+          66fdef91e9739348df7a096aa384a5685f4e875584cce89386a7a47251c4d8e9 org.hamcrest hamcrest-core 1.3
+          DEPS
+          ks="$root/app/src/main/java/com/studiosubtitle"
+          tests="$root/app/src/test/java/com/studiosubtitle"
+          sources=(Subtitle.kt StudioClassicSpeechMap.kt StudioClassicSeek.kt StudioClassicLongTrial.kt StudioClassicBalancedAlignment.kt
+            StudioClassicCommittedAlignment.kt StudioClassicBundleContract.kt StudioClassicBalancedWords.kt StudioClassicBalancedDuration.kt
+            StudioClassicBalancedPunctuation.kt StudioClassicBalancedAllocation.kt StudioClassicBalancedSmoothing.kt StudioClassicFasterWordTiming.kt
+            StudioClassicFasterStableTimeline.kt StudioClassicFasterRegroup.kt StudioClassicFasterJapaneseDialogue.kt StudioClassicFasterJapaneseMiddle.kt)
+          args=();for f in "${sources[@]}"; do args+=("$ks/$f"); done
+          java -cp 'compiler/*' org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect \
+            -classpath "compiler/kotlin-stdlib-2.0.21.jar:compiler/junit-4.13.2.jar" -d japanese-middle.jar "${args[@]}" "$tests/StudioClassicFasterJapaneseMiddleTest.kt"
+          java -Dstudio.faster.japanese.middle.fixture="$RUNNER_TEMP/japanese-dialogue-middle-cases.tsv" \
+            -cp "japanese-middle.jar:compiler/kotlin-stdlib-2.0.21.jar:compiler/junit-4.13.2.jar:compiler/hamcrest-core-1.3.jar" \
+            org.junit.runner.JUnitCore com.studiosubtitle.StudioClassicFasterJapaneseMiddleTest
