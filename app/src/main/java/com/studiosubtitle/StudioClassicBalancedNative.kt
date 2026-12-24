@@ -48,6 +48,23 @@ internal object StudioClassicBalancedNative {
         return StudioClassicBalancedWords.mapCommittedVerifiedVocabulary(directory,aligned,checkCancelled)
     }
 
+    /** QA-only persistent model session. Caller MUST reserve an app-private immutable
+     * verified cache directory for the entire block, without deletion/replacement.
+     * The scope serializes one owner thread and always closes even on cancellation.
+     */
+    fun <T> withCommittedSessionVerified(directory: File, checkCancelled: () -> Unit = {},
+        block: (StudioClassicBalancedSessionScope.Session) -> T): T {
+        checkCancelled()
+        check(StudioClassicCt2.available) { "Classic Balanced is unavailable in this APK." }
+        StudioClassicBalancedModel.verify(directory,checkCancelled)
+        val lookup=StudioClassicBalancedWords.loadVocabulary(File(directory,"vocabulary.txt"),checkCancelled)
+        return StudioClassicBalancedSessionScope.use(
+            open={nativeOpenCommittedSession(directory.absolutePath,StudioClassicCt2.Control(checkCancelled))},
+            decode={id,pcm,cancel->nativeDecodeCommittedSession(id,pcm,StudioClassicCt2.Control(cancel))},
+            close={id->check(nativeCloseCommittedSession(id)){"Classic Balanced native session did not close."}},
+            token=lookup,checkCancelled=checkCancelled,block=block)
+    }
+
     // QA-only native generation + measured words; no job or preset uses this entry.
     fun decodeWordsVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedWords.Result {
         val aligned=decodeAlignedVerified(directory,pcm,checkCancelled)
@@ -55,18 +72,15 @@ internal object StudioClassicBalancedNative {
     }
 
     private fun verifiedPcm(directory: File,pcm: FloatArray,checkCancelled: ()->Unit): FloatArray {
-        checkCancelled()
-        require(pcm.size in 16..480_000) { "Classic Balanced PCM must fit one 30-second window." }
-        val snapshot = pcm.copyOf()
-        snapshot.forEachIndexed { i, sample ->
-            if (i and 4095 == 0) checkCancelled()
-            require(sample.isFinite() && sample in -1f..1f) { "Invalid normalized Classic Balanced PCM." }
-        }
+        val snapshot=StudioClassicBalancedSessionScope.snapshotPcm(pcm,checkCancelled)
         StudioClassicBalancedModel.verify(directory, checkCancelled)
         checkCancelled()
         return snapshot
     }
 
+    private external fun nativeOpenCommittedSession(path:String,control:StudioClassicCt2.Control):Long
+    private external fun nativeDecodeCommittedSession(id:Long,pcm:FloatArray,control:StudioClassicCt2.Control):ByteArray
+    private external fun nativeCloseCommittedSession(id:Long):Boolean
     private external fun nativeDecodeCommitted(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
     private external fun nativeDecodeAligned(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
     private external fun nativeDecode(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
