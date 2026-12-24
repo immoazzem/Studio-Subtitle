@@ -8,9 +8,9 @@ from types import SimpleNamespace
 from typing import List, Optional, Iterable
 import numpy as np
 import tokenizers
-if sys.flags.optimize or len(sys.argv)!=3 or sys.argv[1] not in ("short","multi"):
+if sys.flags.optimize or len(sys.argv) not in (3,4) or sys.argv[1] not in ("short","multi") or (len(sys.argv)==4 and sys.argv[3]!="--prefix-only"):
     raise SystemExit("Usage: verify_actual_native_timeline.py short|multi CAPTURE_DIR (no -O)")
-mode,root=sys.argv[1],Path(sys.argv[2])
+mode,root=sys.argv[1],Path(sys.argv[2]);prefix_only=len(sys.argv)==4
 for f,h in [("tokenizer.py","d75bbd7f207fca9d61b2bae7388e32b046f43019"),("transcribe.py","51eb1c505bf1aa5d3a9fb5b7d2cd9811845b6558"),("vad.py","318583843df53dc878e95c4cc9cdd3c24bb0b17e")]:
     b=Path("upstream",f).read_bytes();assert hashlib.sha1(f"blob {len(b)}\0".encode()+b).hexdigest()==h
 for f,h in [("vocabulary.txt","34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"),("tokenizer.json","fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab")]:
@@ -57,6 +57,10 @@ for i,f in enumerate(paths):
     pending=full[n:];seek=next_seek;tokens_total+=n
     segments_out.extend(SimpleNamespace(start=s["start"],end=s["end"],words=[SimpleNamespace(**w) for w in s["words"]],tokens=s["tokens"]) for s in segs if s.get("words"))
     print("PINNED_NATIVE_WINDOW",i+1,"next",seek,"accepted",n,"pending",len(pending),"terminal",terminal)
+if prefix_only:
+    assert seek<total and not (root/"actual.srt").exists()
+    print("PINNED_PARTIAL_NATIVE_METADATA_MATCH",len(paths),"windows",tokens_total,"committed tokens",seek,"of",total,"frames; no SRT")
+    raise SystemExit(0)
 assert seek==total and not pending
 chunks=[dict(start=0,end=144000)] if mode=="short" else [dict(start=0,end=480000),dict(start=512000,end=656000)]
 restored=list(ctx["restore_speech_timestamps"](segments_out,chunks,16000))
