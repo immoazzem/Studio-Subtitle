@@ -63,7 +63,12 @@ internal object StudioClassicFasterQa {
         },checkCancelled)
 
     /** For QA tests only, accepts diagnostics from the preceding verified batch. */
-    internal fun finishIndependent(source:SourceQa,sourceProbabilities:()->FloatArray,checkCancelled:()->Unit={}):Diagnostic{
+    internal fun finishIndependent(source:SourceQa,sourceProbabilities:()->FloatArray,checkCancelled:()->Unit={}):Diagnostic =
+        finishIndependentWithThreshold(source,sourceProbabilities,.25,checkCancelled)
+
+    /** Separate Fast scene sensitivity only. Historic Faster still uses .25. */
+    internal fun finishIndependentWithThreshold(source:SourceQa,sourceProbabilities:()->FloatArray,
+        threshold:Double,checkCancelled:()->Unit={}):Diagnostic{
         checkCancelled()
         val plan=source.plan
         val raw=source.raw
@@ -85,7 +90,7 @@ internal object StudioClassicFasterQa {
         val spans=plan.windows.flatMap{it.ranges}.map{StudioClassicSpeechMap.Span(it.start,it.end)}
         require(spans.isNotEmpty()&&spans.sumOf{it.end-it.start}==plan.retainedSamples)
         val input=raw.compacted.map{StudioClassicFasterStableTimeline.Segment(it.raw.tokens,it.words,it.start,it.end)}
-        val silence=StudioClassicFasterStableTimeline.maskTimings(source.sourceSamples,sourceProbabilities(),checkCancelled=checkCancelled)
+        val silence=StudioClassicFasterStableTimeline.maskTimings(source.sourceSamples,sourceProbabilities(),threshold,checkCancelled)
         val timeline=StudioClassicFasterStableTimeline.process(input,spans,source.sourceSamples,silence,checkCancelled)
         if(!timeline.allTextCovered||!timeline.sourceBoundariesValid)return Diagnostic(source,Gate.UNSAFE_TIMELINE,timeline)
         val grouped=StudioClassicFasterRegroup.apply(timeline,source.sourceSamples,checkCancelled)

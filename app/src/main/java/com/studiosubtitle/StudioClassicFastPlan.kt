@@ -46,6 +46,8 @@ internal object StudioClassicFastPlan {
             require(window in scene.decoder.windows)
             return window.materialize({at,n->read(index,at,n)},checkCancelled)
         }
+        /** The same frozen padded scene, including all original silence. */
+        internal fun scenePcm(index:Int):FloatArray=read(index,0L,scenes[index].slice.sampleCount.toInt())
         val retainedSamples get()=scenes.sumOf{it.decoder.retainedSamples}
         val windowCount get()=scenes.sumOf{it.decoder.windows.size}
         val batchCount get()=scenes.sumOf{it.decoder.batches.size}
