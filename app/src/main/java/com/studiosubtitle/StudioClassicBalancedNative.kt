@@ -32,6 +32,16 @@ internal object StudioClassicBalancedNative {
         return StudioClassicBalancedAlignment.parse(payload,snapshot.size/160)
     }
 
+    // Separate CTA2 route, guarded exactly like the single-window entry.
+    // QA only: model load/verification is one-shot; no persistent long-job session yet.
+    fun decodeCommittedVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicCommittedAlignment.Result {
+        val snapshot=verifiedPcm(directory,pcm,checkCancelled)
+        check(StudioClassicCt2.available) { "Classic Balanced is unavailable in this APK." }
+        val payload=nativeDecodeCommitted(directory.absolutePath,snapshot,StudioClassicCt2.Control(checkCancelled))
+        checkCancelled()
+        return StudioClassicCommittedAlignment.parse(payload,snapshot.size/160)
+    }
+
     // QA-only native generation + measured words; no job or preset uses this entry.
     fun decodeWordsVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedWords.Result {
         val aligned=decodeAlignedVerified(directory,pcm,checkCancelled)
@@ -51,7 +61,9 @@ internal object StudioClassicBalancedNative {
         return snapshot
     }
 
+    private external fun nativeDecodeCommitted(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
     private external fun nativeDecodeAligned(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
     private external fun nativeDecode(path: String, pcm: FloatArray, control: StudioClassicCt2.Control): ByteArray
 }
+
 
