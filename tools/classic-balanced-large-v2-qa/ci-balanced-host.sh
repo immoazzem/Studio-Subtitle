@@ -125,3 +125,40 @@ else
     echo "Corrected actual native multi-window run did not complete; exit=$rc" >&2
     exit 1
 fi
+
+# Distinguish frame/DTW agreement from utterance recall. Only signed FLEURS
+# endpoint WAVs are read; no transcript is passed to the native recognizer.
+venv/bin/python "$qa/test_acoustic_coverage.py"
+set +e
+(
+set -euo pipefail
+fetch 'https://raw.githubusercontent.com/meizhong986/WhisperJAV/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798/whisperjav/config/components/asr/faster_whisper.py' upstream/whisperjav_faster_whisper.py
+g++ -std=c++17 -O2 -ffp-contract=off -pthread -I"$work/ct2/include" -I"$native" \
+    "$native/classic_mel.cpp" "$qa/CoverageAblation.cpp" "$library" -Wl,--no-undefined \
+    -Wl,-rpath,"$libdir" -Wl,-rpath-link,"$libdir" -o coverage-probe
+timeout 360s ./coverage-probe "$model" corrected-multi/terminal-window.f32 > repetition-controls.txt
+venv/bin/python "$qa/inspect_repeated_source.py" | tee repeated-inspection.log
+)
+diag_rc=$?
+set -e
+venv/bin/python "$qa/prepare_distinct_fleurs.py"
+
+set +e
+/usr/bin/time -v timeout 600s java -Xmx768m -Djava.library.path="$work" \
+    -cp actual-native.jar:compiler/kotlin-stdlib-2.0.21.jar \
+    com.studiosubtitle.ActualNativeMultiCli "$model" distinct-ja.f32 distinct distinct-out \
+    > distinct-out.log 2>&1
+rc=$?
+set -e
+cat distinct-out.log
+if [[ "$rc" == 0 && -s distinct-out/actual.srt ]]; then
+    grep -F 'ACTUAL_RESULT status=COMPLETE' distinct-out.log
+    venv/bin/python "$qa/verify_actual_native_timeline.py" distinct distinct-out | tee distinct-oracle.log
+    venv/bin/python "$qa/acoustic_coverage.py" distinct-out/actual.srt
+    echo 'DISTINCT_SOURCE_NATIVE_COVERAGE_COMPLETE'
+else
+    echo "No complete distinct-speech export. Exit=$rc. Do not infer acoustic coverage." >&2
+    exit 1
+fi
+
+test "$diag_rc" -eq 0

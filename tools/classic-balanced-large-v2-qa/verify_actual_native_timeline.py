@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from typing import List, Optional, Iterable
 import numpy as np
 import tokenizers
-if sys.flags.optimize or len(sys.argv) not in (3,4) or sys.argv[1] not in ("short","multi") or (len(sys.argv)==4 and sys.argv[3]!="--prefix-only"):
-    raise SystemExit("Usage: verify_actual_native_timeline.py short|multi CAPTURE_DIR (no -O)")
+if sys.flags.optimize or len(sys.argv) not in (3,4) or sys.argv[1] not in ("short","multi","distinct") or (len(sys.argv)==4 and sys.argv[3]!="--prefix-only"):
+    raise SystemExit("Usage: verify_actual_native_timeline.py short|multi|distinct CAPTURE_DIR (no -O)")
 mode,root=sys.argv[1],Path(sys.argv[2]);prefix_only=len(sys.argv)==4
 for f,h in [("tokenizer.py","d75bbd7f207fca9d61b2bae7388e32b046f43019"),("transcribe.py","51eb1c505bf1aa5d3a9fb5b7d2cd9811845b6558"),("vad.py","318583843df53dc878e95c4cc9cdd3c24bb0b17e")]:
     b=Path("upstream",f).read_bytes();assert hashlib.sha1(f"blob {len(b)}\0".encode()+b).hexdigest()==h
@@ -29,7 +29,7 @@ class Capture:
         assert prompt==tok.sot_sequence and words==[self.selected] and frame_count==self.frames and median_filter_width==7
         return [SimpleNamespace(alignments=self.path,text_token_probs=self.probs)]
 seek=0;last=0.;pending=[];segments_out=[];tokens_total=0
-total=900 if mode=="short" else 3900
+total={"short":900,"multi":3900,"distinct":4305}[mode]
 paths=sorted(root.glob("window-*.cta2"),key=lambda p:int(p.stem.split("-")[-1]))
 assert paths
 for i,f in enumerate(paths):
@@ -62,7 +62,7 @@ if prefix_only:
     print("PINNED_PARTIAL_NATIVE_METADATA_MATCH",len(paths),"windows",tokens_total,"committed tokens",seek,"of",total,"frames; no SRT")
     raise SystemExit(0)
 assert seek==total and not pending
-chunks=[dict(start=0,end=144000)] if mode=="short" else [dict(start=0,end=480000),dict(start=512000,end=656000)]
+chunks=[dict(start=0,end=total*160)] if mode!="multi" else [dict(start=0,end=480000),dict(start=512000,end=656000)]
 restored=list(ctx["restore_speech_timestamps"](segments_out,chunks,16000))
 cues=[(round(s.start*1000),round(s.end*1000),raw.decode([t for t in s.tokens if t<tok.eot])) for s in restored]
 assert all(0<=a<b<=chunks[-1]["end"]//16 and t.strip() for a,b,t in cues)

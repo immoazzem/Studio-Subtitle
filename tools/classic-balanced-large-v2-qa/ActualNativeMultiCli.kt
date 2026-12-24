@@ -26,18 +26,19 @@ object ActualNativeMultiCli {
         return b.array()
     }
     @JvmStatic fun main(args:Array<String>){
-        require(args.size==4&&args[2] in listOf("short","multi"))
+        require(args.size==4&&args[2] in listOf("short","multi","distinct"))
         val source=File(args[1]).toPath()
-        require(Files.isRegularFile(source,LinkOption.NOFOLLOW_LINKS)&&Files.size(source)==576000L)
+        val distinct=args[2]=="distinct"
+        require(Files.isRegularFile(source,LinkOption.NOFOLLOW_LINKS)&&Files.size(source)==(if(distinct)2755200L else 576000L))
         val bytes=Files.readAllBytes(source)
-        require(sha(bytes)=="826a0088803dc1b4d095c5e804921d9778864540ffffd83fb3f2f3e7a38f7ebd")
-        val clip=FloatArray(144000);ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(clip)
+        require(sha(bytes)==(if(distinct)"8bbe00f0d69a3996e6e7034c5949baf76c446af4c084e5c8bbb855c7d902b329" else "826a0088803dc1b4d095c5e804921d9778864540ffffd83fb3f2f3e7a38f7ebd"))
+        val clip=FloatArray(bytes.size/4);ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(clip)
         require(clip.all{it.isFinite()&&it in -1f..1f})
         val short=args[2]=="short"
-        val pcm=if(short)clip else FloatArray(656000).also{
+        val pcm=if(short||distinct)clip else FloatArray(656000).also{
             for(at in listOf(0,160000,320000,512000))clip.copyInto(it,at)
         }
-        val spans=if(short)listOf(StudioClassicSpeechMap.Span(0,144000)) else listOf(
+        val spans=if(short||distinct)listOf(StudioClassicSpeechMap.Span(0,clip.size.toLong())) else listOf(
             StudioClassicSpeechMap.Span(0,480000),StudioClassicSpeechMap.Span(512000,656000))
         val out=File(args[3]).toPath();Files.createDirectory(out)
         fun save(name:String,data:ByteArray){Files.write(out.resolve(name),data,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE)}
@@ -50,6 +51,10 @@ object ActualNativeMultiCli {
             },{ input->
                 val t=System.nanoTime();val r=session.decode(input);window++
                 val b=capture(r.raw);save("window-$window.cta2",b)
+                if(args[2]=="multi" && r.raw.plan?.terminal==true){
+                    val wave=ByteBuffer.allocate(input.size*4).order(ByteOrder.LITTLE_ENDIAN)
+                    wave.asFloatBuffer().put(input);save("terminal-window.f32",wave.array())
+                }
                 val p=r.raw.plan
                 println("NATIVE_WINDOW "+window+" frames="+r.raw.frames+" generated="+r.raw.generation.ids.size+
                     " accepted="+(p?.text?.size)+" pending="+(p?.pending?.size)+" terminal="+p?.terminal+
