@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Shared x86 developer/ARM CI check; reports architecture; only the ARM CI job is ARM evidence.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)";work="$(cd "$1" && pwd)"
+src="$root/app/src/main/java/com/studiosubtitle";dbg="$root/app/src/debug/java/com/studiosubtitle"
+compiler="$work/compiler";cp="$work/ort-1.32.0.jar:$compiler/kotlin-stdlib-2.0.21.jar:$compiler/junit-4.13.2.jar:$compiler/hamcrest-core-1.3.jar"
+files=(StudioClassicFidelityPlan StudioSemanticScenes StudioSemanticFeatures StudioSemanticWard StudioSemanticSilence WardTileCache StudioFidelityOpenAiMel)
+paths=();for f in "${files[@]}"; do paths+=("$src/$f.kt"); done
+java -cp "$compiler/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -jvm-target 17 -classpath "$cp"  "${paths[@]}" "$dbg/StudioFidelityTinyDecoder.kt" "$dbg/StudioFidelityTinyPolicy.kt"  "$root/app/src/testDebug/java/com/studiosubtitle/StudioFidelityTinyPolicyTest.kt" "$root/tools/classic-fidelity-decoder-qa/FidelityTinyActualCli.kt" -d "$work/decoder-host.jar"
+echo "Actual Java CPU runtime architecture: $(uname -m)"
+java -cp "$work/decoder-host.jar:$cp" org.junit.runner.JUnitCore com.studiosubtitle.StudioFidelityTinyPolicyTest
+timeout 420s java -Xmx1536m -Djava.library.path="$work/native-logmel" -cp "$work/decoder-host.jar:$cp" com.studiosubtitle.FidelityTinyActualCli "$work/gold"

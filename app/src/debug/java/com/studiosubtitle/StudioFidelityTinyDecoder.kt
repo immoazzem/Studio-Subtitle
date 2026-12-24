@@ -1,0 +1,104 @@
+package com.studiosubtitle
+
+import ai.onnxruntime.OnnxJavaType
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
+import java.io.File
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.security.MessageDigest
+
+/**
+ * Debug-only CPU verifier for two self-contained graphs deterministically derived from
+ * the official multilingual Whisper *tiny* checkpoint. Not the Fidelity large-v2
+ * model, a model picker, an app download path, a full beam decoder or an export path.
+ * Hashes must come from the trusted QA conversion, never from a user-selected model.
+ */
+internal object StudioFidelityTinyDecoder {
+    const val checkpointSha = "65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9"
+    const val vocabulary = 51865
+    const val samplesPerMel = 80 * 3000
+    const val encodedSize = 1500 * 384
+    const val maxPrefix = 48 // Diagnostic bound, not Whisper's production context.
+    private val env get() = OrtEnvironment.getEnvironment()
+    private val melShape = longArrayOf(1, 80, 3000)
+    private val encodedShape = longArrayOf(1, 1500, 384)
+
+    internal fun graphBytes(f: File, sha: String, limit: Int): ByteArray {
+        require(sha.matches(Regex("[0-9a-f]{64}")))
+        val p = f.toPath()
+        require(Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+        val n = Files.size(p)
+        require(n in 1..limit.toLong()) { "Unexpected graph size." }
+        val bytes = ByteArray(n.toInt())
+        Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS).use { input ->
+            var pos = 0
+            while (pos < bytes.size) {
+                val read = input.read(bytes, pos, minOf(65536, bytes.size - pos))
+                require(read > 0)
+                pos += read
+            }
+            require(input.read() == -1)
+        }
+        val computed = MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        require(computed == sha) { "Official fixture graph checksum mismatch." }
+        return bytes
+    }
+    private fun verify(info: Any?, t: OnnxJavaType, shape: LongArray) {
+        require(info is TensorInfo && info.type == t && info.shape.contentEquals(shape)) {
+            "Unexpected official Whisper tiny graph tensor ABI."
+        }
+    }
+    private fun out(results: OrtSession.Result, name: String, shape: LongArray): FloatArray {
+        val y = results.get(name).orElseThrow { IllegalStateException("Expected " + name) } as OnnxTensor
+        verify(y.info, OnnxJavaType.FLOAT, shape)
+        val b = y.floatBuffer
+        val a = FloatArray(b.remaining()); b.get(a)
+        require(a.all { it.isFinite() })
+        return a
+    }
+    internal class Graphs(private val encoder: OrtSession, private val decoder: OrtSession) {
+        init {
+            require(encoder.inputNames == setOf("mel") && encoder.outputNames == setOf("features"))
+            require(decoder.inputNames == setOf("tokens", "features") && decoder.outputNames == setOf("logits"))
+            verify(encoder.inputInfo.getValue("mel").info, OnnxJavaType.FLOAT, melShape)
+            verify(encoder.outputInfo.getValue("features").info, OnnxJavaType.FLOAT, encodedShape)
+            verify(decoder.inputInfo.getValue("tokens").info, OnnxJavaType.INT64, longArrayOf(1,-1))
+            verify(decoder.inputInfo.getValue("features").info, OnnxJavaType.FLOAT, encodedShape)
+            verify(decoder.outputInfo.getValue("logits").info, OnnxJavaType.FLOAT, longArrayOf(1,-1,vocabulary.toLong()))
+        }
+        fun encode(mel: FloatArray): FloatArray {
+            require(mel.size == samplesPerMel && mel.all { it.isFinite() })
+            return OnnxTensor.createTensor(env, FloatBuffer.wrap(mel), melShape).use { input ->
+                encoder.run(mapOf("mel" to input)).use { r -> out(r, "features", encodedShape) }
+            }
+        }
+        fun logits(features: FloatArray, tokens: IntArray): FloatArray {
+            require(features.size == encodedSize && features.all { it.isFinite() })
+            require(tokens.size in 1..maxPrefix && tokens.all { it in 0 until vocabulary })
+            return OnnxTensor.createTensor(env, FloatBuffer.wrap(features), encodedShape).use { f ->
+                val ids = LongArray(tokens.size) { tokens[it].toLong() }
+                OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1,ids.size.toLong())).use { t ->
+                    decoder.run(mapOf("features" to f, "tokens" to t)).use { r ->
+                        out(r, "logits", longArrayOf(1, ids.size.toLong(), vocabulary.toLong()))
+                    }
+                }
+            }
+        }
+    }
+    fun <T> use(encoder: File, encoderSha: String, decoder: File, decoderSha: String, block: (Graphs)->T): T {
+        return OrtSession.SessionOptions().use { opts ->
+            opts.setIntraOpNumThreads(1); opts.setInterOpNumThreads(1); opts.setCPUArenaAllocator(false)
+            env.createSession(graphBytes(encoder, encoderSha, 64*1024*1024),opts).use { enc ->
+                env.createSession(graphBytes(decoder, decoderSha, 192*1024*1024),opts).use { dec ->
+                    block(Graphs(enc, dec))
+                }
+            }
+        }
+    }
+}
