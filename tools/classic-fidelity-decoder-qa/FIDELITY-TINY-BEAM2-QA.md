@@ -1,0 +1,19 @@
+# Classic Fidelity: official Tiny beam-2 recognition QA
+
+A debug-only verification stage on top of the [pinned graph and forward comparison](FIDELITY-TINY-DECODER-QA.md). Not the production large-v2 model, subtitle export, or proof of accuracy on any particular phone.
+
+## Design and acceptance
+
+- Keep the existing official multilingual Tiny checkpoint, CPU FP32 ONNX graphs, independent pinned PyTorch 2.11 source, exact source/weights/graph digests, and the same neutral Japanese speech and prompted-silence inputs. No weights or binary results in Git or the APK. See the preceding report for fixture attribution.
+- Port the width-two [OpenAI Whisper beam frontier, finalization and length ranker](https://github.com/openai/whisper/blob/5f86d1d86363843179951550570367b37c5d6f78/whisper/decoding.py) (MIT, [included](../../app/src/main/assets/notices/OPENAI-WHISPER-LICENSE.txt)). Use three candidates per row after timestamp/suppression filters; normalize each beam's logits before summing FP32 log probabilities; deduplicate complete prefixes with the official last-parent / original insertion behavior. Collect EOT only before the two continuing beams are filled, retain previously completed candidates, and stop when the patience quota is reached. The supported Fidelity patience values 1.0 and 1.2 both round to two finished candidates at this beam width.
+- Natural EOT earns its model score; padding an unfinished hypothesis at an explicitly chosen sampling limit does not. The final winner maximizes summed log probability divided by sampled length, *not* length+1; the returned average log probability uses length+1. If exact tied logits would make PyTorch top-k indices implementation-dependent, fewer than three finite choices remain, or natural search hits the 96-token **debug** prefix bound, fail closed, never silently return a truncated transcript. This numerical diagnostic uses repeated full-prefix inference, not mobile KV optimization.
+- The host oracle runs the original cached, batched `DecodingTask.run`. Its observers record the **unmodified** beam update/finalize/rank outputs. They never supply chosen candidates to the Kotlin search. Kotlin starts from prompt + independent MEL/encoder and constructs its own two paths until its own stop. Compare every continuing and completed hypothesis, in order, both source indices, completion flag at every step, padded count, both final candidates, winner IDs, cumulative scores (max abs 0.002), average and SOT no-speech probability (each max abs 0.0001).
+- Two paths per case: actual Android-facing PCM → Kotlin/JNI MEL → ORT, and reference MEL → ORT to isolate frontend error. Natural/default-sample-length nine-second FLEURS speech and prompted silence; also a deliberately capped three-step speech run to exercise genuine upstream finalization. Silent output is diagnostic; it is never exported. Complete timestamp *tokens* are not word alignment, and matching the source is not a human quality score.
+- Four new host unit cases were red with the search absent, then passed (eight with the existing tokenizer-policy cases). Checks cover duplicate first beams and source indices, EOT below a filled live frontier, natural finish vs artificial padding, length-normalized ranking, and refusing ambiguous/invalid input.
+
+Use the preceding report's runner `bash tools/classic-fidelity-decoder-qa/run_host.sh NEW_TEMP_DIR` on Linux ARM64 for the full differential test; the branch workflow also executes Android unit tests, lint, debug assembly and APK ABI/no-weight checks. No public release artifact or endpoint is created.
+
+## Remaining work
+
+Word alignment, stable-ts/WhisperJAV segmentation and transcript processing, oversized/ambiguous cases, large-v2 viability and on-device parity, actual Android inference, signed updates and project integration remain separate. No native KV-cache acceleration is established and no release preset/export is enabled.
+

@@ -1,7 +1,7 @@
-name: Classic Fidelity OpenAI tiny decoder QA
+name: Classic Fidelity OpenAI tiny beam-2 QA
 on:
   push:
-    branches: ['qa/classic-fidelity-decoder-qa']
+    branches: ['qa/classic-fidelity-beam2-qa']
     paths-ignore: ['**/*.md']
 
 permissions:
@@ -70,5 +70,5 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless cmake ninja-build
-      - name: Compare real tiny encoder, full-prefix decoder and timestamp decisions against pinned official PyTorch
+      - name: Compare real Tiny complete beam, final scores, timestamps and rank against cached official PyTorch
         run: bash tools/classic-fidelity-decoder-qa/run_host.sh "$RUNNER_TEMP/fidelity-tiny"

@@ -118,6 +118,10 @@ def oracle_case(case, prompt, pcm):
             [t.timestamp_begin,197,t.timestamp_begin+20,t.timestamp_begin+20]]
     for i,seq in enumerate(probes):
         row('probe'+str(i),seq,model.decoder(torch.tensor([ids+seq]),features))
+    from beam_reference import write_beam_reference
+    patience=1.0 if case=='speech' else 1.2
+    write_beam_reference(model,m,prompt,patience,None,path/'beam-full.tsv')
+    if case=='speech':write_beam_reference(model,m,prompt,patience,3,path/'beam-3.tsv')
     (path/'rows.tsv').write_text('\n'.join(rows)+'\n')
     print('OFFICIAL_PYTORCH_TINY_ORACLE',case,len(rows),'sampled-path',sampled,flush=True)
 with torch.inference_mode():

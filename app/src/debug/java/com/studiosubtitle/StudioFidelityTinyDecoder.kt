@@ -25,7 +25,7 @@ internal object StudioFidelityTinyDecoder {
     const val vocabulary = 51865
     const val samplesPerMel = 80 * 3000
     const val encodedSize = 1500 * 384
-    const val maxPrefix = 48 // Diagnostic bound, not Whisper's production context.
+    const val maxPrefix = 96 // Diagnostic bound, not Whisper's production context.
     private val env get() = OrtEnvironment.getEnvironment()
     private val melShape = longArrayOf(1, 80, 3000)
     private val encodedShape = longArrayOf(1, 1500, 384)

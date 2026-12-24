@@ -52,7 +52,7 @@ internal object FidelityTinyActualCli {
                 for ((path,input) in listOf("pytorch-mel" to gmel,"jni-mel" to nmel)) {
                     val feats=model.encode(input);encoded.compare(feats,expectedFeats,"$case/$path encoder");paths++
                     check(runCatching { model.logits(feats,intArrayOf(-1)) }.isFailure)
-                    check(runCatching { model.logits(feats,IntArray(49)) }.isFailure)
+                    check(runCatching { model.logits(feats,IntArray(StudioFidelityTinyDecoder.maxPrefix+1)) }.isFailure)
                     var sampled= intArrayOf()
                     for(line in File(d,"rows.tsv").readLines()) {
                         val (label,s,t)=line.split('\t');val natural=label.startsWith("natural")
