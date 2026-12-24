@@ -41,7 +41,7 @@ remain the decoder evidence. This stage does not download or transfer ASR weight
   app debug integration, bind the current project input fingerprint, cancellation
   and explicit model checks as with the existing whole-input Faster debug job.
 
-## Independent local verification (before hosted CI)
+## Independent local and hosted verification
 
 - 26 JVM tests passed across new routing/history/oracle tests and unchanged
   Fast plan, sensitivity dispatch, Faster native QA/history regressions.
@@ -76,10 +76,21 @@ remain the decoder evidence. This stage does not download or transfer ASR weight
   Desktop's dynamic Torch Hub reference remains a reproducibility limitation;
   prior JIT-vs-ONNX proof is limited to those observed masks, not universal.
   This pass compares independent actual ONNX runtime and pinned pure source.
-- Hosted CI will independently regenerate both fixtures, run Kotlin/native
-  Java detector proof and full Android build/test/lint/ARM64 APK ABI verification.
-  Result pending. No main merge, no release, no signing changes, no physical
-  Galaxy S24 Ultra inference or install-over accepted.
+- Exact tested source commit `f6c8e8aa4b03a735682f795fa2037e49a217b73b`. Hosted standard public
+  [run 51629864430](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51629864430),
+  **both jobs succeeded**. Independent [host job 159586256400](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51629864430/job/159586256400)
+  regenerated both upstream fixtures byte-identically, 9 new tests passed,
+  actual 66s source with native Java ONNX yielded the same 5,318 independent
+  probability rows / 55 exact silence intervals; all history/export gates
+  preserved. No new large ASR weights.
+- [Android job 159586255849](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51629864430/job/159586255849):
+  NDK rebuilt native `classic_faster_jni.cpp` and exact JNI export allowlist;
+  `:app:testDebugUnitTest :app:lintDebug :app:assembleDebug` succeeded in 9m.
+  APK verifies one ARM64 Classic CT2 bridge, 16 KiB LOAD alignment, no CT2
+  or Silero weights. Native translator and WhisperSeg loader alignment/
+  isolation checks passed. This is a debug package build only.
+  No main merge, no release, no signing changes, no physical Galaxy S24
+  Ultra inference or install-over accepted.
 
 ## Next bounded step
 
