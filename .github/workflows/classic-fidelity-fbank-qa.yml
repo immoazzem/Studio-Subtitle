@@ -1,0 +1,80 @@
+name: Classic Fidelity native Kaldi and exact CMVN QA
+on:
+  push:
+    branches: ['qa/classic-fidelity-fbank-qa']
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Install Android toolchain
+        run: |
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(command -v sdkmanager || true)"
+          if [[ -z "$manager" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          fi
+          test -x "$manager"
+          export ANDROID_HOME="$sdk"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+      - name: Fetch pinned native sources
+        run: |
+          bash scripts/prepare-crispasr.sh
+          bash scripts/prepare-llama.sh
+          bash scripts/prepare-classic-ct2.sh
+      - name: Verify exact small detector, test and build (no large ASR checkpoint download)
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 90 -o "$RUNNER_TEMP/stable-silero.onnx" https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx
+          echo 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31  '"$RUNNER_TEMP/stable-silero.onnx" | sha256sum -c -
+          test "$(wc -c < "$RUNNER_TEMP/stable-silero.onnx")" = 2204103
+          export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Dstudio.stable.small.model.fixture=$RUNNER_TEMP/stable-silero.onnx"
+          bash ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace
+      - name: Verify native optimization in the sideload APK
+        run: python3 scripts/verify-android-native-optimization.py
+      - name: Verify bundled text translator
+        run: |
+          python3 scripts/verify-android-translator.py app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify bundled WhisperSeg runtime
+        run: python3 scripts/verify-android-whisperseg.py app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify bundled ARM Classic CT2 bridge (no weights)
+        run: python3 scripts/verify-android-classic-ct2-apk.py app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify packaged native FireRed Kaldi ABI and no weights
+        run: python3 scripts/verify-android-firered-fbank.py app/build/outputs/apk/debug/app-debug.apk
+  actual-firered-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Use existing runner Java (no Adoptium network API)
+        run: |
+          set -euo pipefail
+          if ! command -v javac >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless
+          fi
+          java -version
+          version="$(java -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $NF}')"
+          test "$version" -ge 17
+      - name: Install Ubuntu libsndfile required by pinned SoundFile 0.12.1 on ARM64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsndfile1 cmake ninja-build
+          python3.12 -c 'import ctypes.util; assert ctypes.util.find_library("sndfile"), "missing native libsndfile"'
+      - name: Exact official reference vs native JNI Kaldi + CMVN + Java ORT + source groups
+        run: bash tools/classic-fidelity-fbank-qa/run_host_qa.sh "$RUNNER_TEMP/fidelity-fbank"

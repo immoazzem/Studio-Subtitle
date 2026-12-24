@@ -9,7 +9,7 @@ import java.math.RoundingMode
  * Silero, or the existing GGUF model). This ports the official 0.0.2
  * frame decisions, asymmetric pads, grouping and exact WhisperPro source
  * PCM slices. No recognizer is dispatched; raw probabilities are supplied
- * through a strictly bounded QA seam until native Kaldi features are verified.
+ * through a strictly bounded QA seam; StudioFidelityFireRedFeatures is the isolated native frontend candidate.
  * FireRedVAD upstream Copyright 2026 Xiaohongshu (Kaituo Xu, Wenpeng Li,
  * Kai Huang, Kun Liu), Apache-2.0; WhisperJAV source MIT. See tools/classic-fidelity-qa/.
  * Modified Kotlin QA implementation, no model weights embedded.

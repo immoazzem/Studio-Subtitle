@@ -1,0 +1,7 @@
+# Classic Fidelity FireRedVAD native frontend QA
+
+- kaldi-native-fbank v1.22.3, https://github.com/csukuangfj/kaldi-native-fbank/tree/b09e686fe2084732ddd30d1ef80acfc0f13eaf01, unmodified source, Apache-2.0, copyright Xiaomi Corporation (Fangjun Kuang) and Kaldi contributors. Full license adjacent.
+- KISS FFT, https://github.com/mborgerding/kissfft/tree/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec, exact dependency pinned by kaldi-native-fbank 1.22.3. BSD-3-Clause, copyright Mark Borgerding. Full notice adjacent.
+- FireRedVAD 0.0.2 reference frontend and official offline DFSMN architecture/CMVN: copyright 2026 Xiaohongshu (Kaituo Xu, Wenpeng Li, Kai Huang, Kun Liu), Apache-2.0. Source https://github.com/FireRedTeam/FireRedVAD; official model revision https://huggingface.co/FireRedTeam/FireRedVAD/tree/3ffcd1a5a7315fd049e1826736677b37a9ca6043. Test-only 1311-byte CMVN stats, no DFSMN graph, CMVN or ASR weights bundled in APK. Reference model source license in tools/classic-fidelity-qa/LICENSE-FireRedVAD.txt.
+- PCM conversion independently implements the documented arithmetic of libsndfile 1.2.0/1.2.2 clipped float-to-LE PCM16 writer; no libsndfile source or binary linked.
+- WhisperJAV v1.10.4 MIT source pin 18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c. This branch's isolated native frontend does not implement OpenAI Whisper large-v2 recognition, does not substitute CT2, and does not enable the Fidelity preset.

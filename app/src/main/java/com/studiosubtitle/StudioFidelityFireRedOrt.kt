@@ -14,9 +14,9 @@ import java.security.MessageDigest
 /**
  * QA-only candidate of the exact official Apache-2.0 offline FireRedVAD
  * DFSMN, exported from pinned 0.0.2 model code and weights. Receives the
- * official 80-bin Kaldi+CMVN features (native audio frontend still gated).
+ * official 80-bin Kaldi+CMVN features, including the isolated native QA frontend.
  * Never loads the app's unrelated GGUF VAD or ASR model. No app entry point
- * until a reproducible graph pin and actual native feature path are reviewed.
+ * until Fidelity's actual native OpenAI Whisper recognition and the full app path are reviewed.
  */
 internal object StudioFidelityFireRedOrt {
     const val MODEL_SOURCE_SHA="63f4fb1b00a6b8607c118dd48efc18d5e40d67d99b7bf9aa7a8d61540cf23d71"

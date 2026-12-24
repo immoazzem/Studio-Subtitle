@@ -11,6 +11,8 @@ val translatorJniDir = layout.buildDirectory.dir("generated/studio-translator-jn
 val translatorBuildDir = layout.buildDirectory.dir("intermediates/studio-translator-cmake")
 val classicCt2JniDir = layout.buildDirectory.dir("generated/studio-classic-ct2-jni")
 val classicCt2BuildDir = layout.buildDirectory.dir("intermediates/studio-classic-ct2-cmake")
+val fireredFbankJniDir = layout.buildDirectory.dir("generated/studio-firered-fbank-jni")
+val fireredFbankBuildDir = layout.buildDirectory.dir("intermediates/studio-firered-fbank-cmake")
 val studioNdkVersion = "27.2.12479018"
 
 android {
@@ -34,6 +36,7 @@ android {
     if (!skipNative) {
         sourceSets.getByName("main").jniLibs.srcDir(translatorJniDir)
         sourceSets.getByName("main").jniLibs.srcDir(classicCt2JniDir)
+        sourceSets.getByName("main").jniLibs.srcDir(fireredFbankJniDir)
         externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -76,7 +79,22 @@ if (!skipNative) {
                 classicCt2BuildDir.get().asFile.absolutePath, classicCt2JniDir.get().asFile.absolutePath)
         }
     }
-    tasks.named("preBuild") { dependsOn(buildTranslator, buildClassicCt2) }
+    val buildFireredFbank by tasks.registering(Exec::class) {
+        group = "build"
+        description = "Cross-build exact official FireRedVAD native Kaldi frontend (QA-only)"
+        val script = rootProject.file("scripts/build-android-firered-fbank.sh")
+        inputs.file(script)
+        inputs.file(rootProject.file("scripts/prepare-firered-fbank.sh"))
+        inputs.dir(layout.projectDirectory.dir("src/main/cpp/firered_fbank"))
+        inputs.property("fireredFbankNdk", studioNdkVersion)
+        outputs.file(fireredFbankJniDir.map { it.file("arm64-v8a/libstudiosubtitle_firered_fbank.so") })
+        doFirst {
+            val sdk = sdkPath.orNull?.takeIf { it.isNotBlank() } ?: error("Set ANDROID_HOME or sdk.dir in local.properties.")
+            commandLine("bash", script.absolutePath, sdk, studioNdkVersion,
+                fireredFbankBuildDir.get().asFile.absolutePath, fireredFbankJniDir.get().asFile.absolutePath)
+        }
+    }
+    tasks.named("preBuild") { dependsOn(buildTranslator, buildClassicCt2, buildFireredFbank) }
 }
 
 dependencies {

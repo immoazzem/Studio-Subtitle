@@ -86,6 +86,11 @@ def official_features(d,audio):
     delta=float(np.max(np.abs(p-ort_result)));assert delta<=1e-5,delta
     max_delta=max(max_delta,delta);native_rows+=len(p)
     a.tofile(d/'features.f32');p.astype('<f4').tofile(d/'probs.f32')
+    pcm16,sr=sf.read(file,dtype='int16');assert sr==16000
+    pcm16.astype('<i2').tofile(d/'pcm.i16')
+    raw=feat.fbank((sr,pcm16))
+    assert raw.dtype==np.float32 and raw.shape==a.shape
+    raw.astype('<f4').tofile(d/'raw.f32')
     for label in ('CONSERVATIVE','BALANCED','AGGRESSIVE'):
         (d/f'{label}.tsv').write_text(row(ns,tool,label,d.name,audio,p)+'\n')
     print('OFFICIAL_FIRE_RED_FEATURES',d.name,'rows',len(p),'PyTorch vs Python ORT max delta',delta,flush=True)
