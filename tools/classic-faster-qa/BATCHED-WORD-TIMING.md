@@ -1,0 +1,10 @@
+# Faster batched DTW and word timing (QA)
+
+The previous checkpoint verified the actual raw batch and feature arithmetic. This isolated stage mirrors pinned Faster-Whisper BatchedInferencePipeline.forward and add_word_timestamps before source-time restoration or stable-ts silence/regrouping. It intentionally does not call Balanced's sequential seek routine.
+
+- Timestamp partition follows the pinned paired-timestamp / single-final-timestamp rules, including the no-consecutive-timestamp fallback, and reports deferred text that upstream leaves outside measured slices. Raw subsegment times retain the fractional compacted offset; seek for word offsets is Python int(offset_seconds*100). CT2 DTW uses ceil(chunk_duration)*100 acoustic frames rather than Balanced's actual unpadded frame extent.
+- The batch owner reuses the original encoded activation for one CT2 align call (all committed text lists, all rounded extents, pinned SOT sequence, median width 7). Validates monotone DTW paths and token probabilities, preserves actual coordinates, rejects incomplete/capped/invalid/cancelled batches atomically. Plain generate remains raw-only.
+- Kotlin word timing shares previously tested Unicode grouping, duration adjustment and punctuation merging without changing their existing behavior. New batched adapter allocates whole merged slots and carries lastSpeechTimestamp across windows, applies the pinned final word/segment adjustments with raw Double boundaries and CPython centisecond rounding. It does not reuse Balanced's integer raw-segment seek or fabricate missing timestamps.
+- 17 native transport assertions + 3 Kotlin tests passed locally, with missing-interface red checks first. Genuine CT2 cached model + independent Python forward/word timing verification is required separately. No public JNI/UI entry, SRT, original timeline restore, stable-ts regrouping, Android device/release, or main merge.
+
+Host proof seam: FasterAlignedCli.cpp emits raw segments and actual native DTW metadata; FasterWordTimingCli.kt reads those records and prints words/times for an independently scored oracle. Neither is a production app control.

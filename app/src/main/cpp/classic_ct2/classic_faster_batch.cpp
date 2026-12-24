@@ -76,6 +76,16 @@ bool FasterDecodeSession::try_close(){
     return true;
 }
 std::vector<FasterRawWindow> FasterDecodeSession::generate(const std::vector<FasterBatchWindow>& in,const Check& c){
+    auto full=run(in,c,false);
+    std::vector<FasterRawWindow> rows;
+    rows.reserve(full.size());
+    for(auto& row:full)rows.push_back(std::move(row.raw));
+    return rows;
+}
+std::vector<FasterAlignedWindow> FasterDecodeSession::generate_aligned(const std::vector<FasterBatchWindow>& in,const Check& c){
+    return run(in,c,true);
+}
+std::vector<FasterAlignedWindow> FasterDecodeSession::run(const std::vector<FasterBatchWindow>& in,const Check& c,bool align){
     Gate gate(impl_->busy);
     if(!gate.held())throw std::logic_error("Classic Faster session is busy.");
     if(!impl_->model)throw std::logic_error("Classic Faster session is closed.");
@@ -115,7 +125,7 @@ std::vector<FasterRawWindow> FasterDecodeSession::generate(const std::vector<Fas
     if(failure)std::rethrow_exception(failure);
     check(c);
     if(generation.size()!=in.size())throw std::invalid_argument("Classic Faster returned an incomplete batch.");
-    std::vector<FasterRawWindow> result;
+    std::vector<FasterAlignedWindow> result;
     result.reserve(in.size());
     for(std::size_t i=0;i<in.size();++i) {
         check(c);
@@ -130,10 +140,59 @@ std::vector<FasterRawWindow> FasterDecodeSession::generate(const std::vector<Fas
         // With length_penalty=1.0 the desktop restores cumulative score then divides by seq_len+1.
         const float average=static_cast<float>((static_cast<double>(g.scores[0])*count)/(count+1.0));
         if(!std::isfinite(average))throw std::invalid_argument("Invalid Classic Faster average score.");
-        result.push_back({in[i].offset_samples,in[i].pcm.size(),std::move(ids),g.scores[0],average,
-                           g.no_speech_prob,count>=generation_limit});
+        result.push_back({{in[i].offset_samples,in[i].pcm.size(),std::move(ids),g.scores[0],average,
+                           g.no_speech_prob,count>=generation_limit},{},{},{}});
     }
     check(c);
-    return result; // Caller has raw ids only: silence adjustment, word timing and completeness remain separate.
+    if(!align)return result;
+    const std::vector<std::size_t> start_sequence{50258,50266,50359};
+    std::vector<std::vector<std::size_t>> text;
+    std::vector<std::size_t> extents;
+    text.reserve(result.size());extents.reserve(result.size());
+    for(auto& row:result){
+        check(c);
+        row.plan=plan_faster_alignment(row.raw);
+        text.push_back(row.plan.text);
+        extents.push_back(row.plan.frames);
+    }
+    // Same encoded activation, *all* aligned text lists, exact upstream rounded extents and width 7.
+    auto jobs=impl_->model->align(encoded,start_sequence,std::move(text),std::move(extents),7);
+    std::vector<ctranslate2::models::WhisperAlignmentResult> aligned;
+    aligned.reserve(jobs.size());
+    failure=nullptr;
+    for(auto& job:jobs){
+        try {aligned.push_back(job.get());}
+        catch(...) {if(!failure)failure=std::current_exception();}
+    }
+    if(failure)std::rethrow_exception(failure);
+    check(c);
+    if(aligned.size()!=result.size())throw std::invalid_argument("Incomplete Classic Faster DTW batch.");
+    for(std::size_t i=0;i<result.size();++i){
+        check(c);
+        auto& out=result[i];
+        auto& actual=aligned[i];
+        const auto n=out.plan.text.size(),cols=out.plan.frames/2;
+        auto invalid=[](){throw std::invalid_argument("Invalid Classic Faster DTW result.");};
+        if(actual.text_token_probs.size()!=n||std::any_of(actual.text_token_probs.begin(),actual.text_token_probs.end(),
+              [](float p){return !std::isfinite(p)||p<0||p>1;}))invalid();
+        auto& path=actual.alignments;
+        if(n==0&&path.empty())continue; // no invented words for EOT-only result
+        if(path.empty()||path.size()>n+cols||path.front().first!=0||path.front().second!=0||
+           path.back().first!=static_cast<decltype(path.back().first)>(n)||
+           path.back().second!=static_cast<decltype(path.back().second)>(cols-1))invalid();
+        std::size_t pr=0,pc=0;
+        for(std::size_t k=0;k<path.size();++k){
+            check(c);
+            const auto [r0,c0]=path[k];
+            if(r0<0||c0<0)invalid();
+            auto r=static_cast<std::size_t>(r0),col=static_cast<std::size_t>(c0);
+            if(r>n||col>=cols||(k&&(r<pr||col<pc||r-pr>1||col-pc>1||(r==pr&&col==pc))))invalid();
+            out.path.emplace_back(r,col);pr=r;pc=col;
+        }
+        out.probabilities=std::move(actual.text_token_probs);
+    }
+    check(c);
+    return result; // compacted-time raw DTW; still no restored timestamps or stable-ts subtitle.
+
 }
 }

@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace studio::classic {
@@ -20,6 +21,24 @@ struct FasterRawWindow {
     float score, avg_logprob, no_speech_prob;
     bool generation_limit_reached;
 };
+
+struct FasterTimestampSegment {
+    double start, end;
+    std::vector<std::size_t> tokens;
+};
+struct FasterAlignmentPlan {
+    std::uint64_t seek_frame; // Python int(compacted offset seconds * 100)
+    std::size_t frames; // BatchedInferencePipeline uses ceil(duration) * 100!
+    std::vector<FasterTimestampSegment> segments;
+    std::vector<std::size_t> text, deferred_text;
+};
+struct FasterAlignedWindow {
+    FasterRawWindow raw;
+    FasterAlignmentPlan plan;
+    std::vector<std::pair<std::size_t,std::size_t>> path;
+    std::vector<float> probabilities;
+};
+FasterAlignmentPlan plan_faster_alignment(const FasterRawWindow& raw);
 
 std::vector<float> faster_input_mel(const std::vector<float>& pcm,
                                     const std::function<void()>& checkpoint={});
@@ -38,9 +57,11 @@ public:
     FasterDecodeSession(const FasterDecodeSession&)=delete;
     FasterDecodeSession& operator=(const FasterDecodeSession&)=delete;
     std::vector<FasterRawWindow> generate(const std::vector<FasterBatchWindow>& windows, const Check& checkpoint={});
+    std::vector<FasterAlignedWindow> generate_aligned(const std::vector<FasterBatchWindow>& windows, const Check& checkpoint={});
     // Same thread-safe idle-close contract as the existing Classic native sessions.
     bool try_close();
 private:
+    std::vector<FasterAlignedWindow> run(const std::vector<FasterBatchWindow>& windows, const Check& checkpoint, bool align);
     class Impl;
     std::unique_ptr<Impl> impl_;
 };

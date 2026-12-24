@@ -130,6 +130,29 @@ internal object StudioClassicBalancedWords {
         return ids
     }
 
+    /** Shared pinned Faster-Whisper Unicode word mapper for explicitly selected, contiguous
+     * CT2-aligned text. Batched Faster uses its own *rounded* frame extent, not Balanced seek.
+     * The caller retains raw and deferred text separately; this method never chooses a preset. */
+    internal fun mapAlignedText(ids: List<Int>, probabilities: List<Float>, path: List<Pair<Int,Int>>,
+                                frames: Int, checkCancelled: () -> Unit = {}, token: (Int) -> ByteArray): List<Word> {
+        checkCancelled()
+        require(frames in 2..3000 && ids.size <= 443 &&
+            ids.all { it in 0 until eot } && probabilities.size == ids.size &&
+            probabilities.all { it.isFinite() && it in 0f..1f })
+        val cols=frames/2
+        if(ids.isEmpty()&&path.isEmpty())return emptyList()
+        require(path.size in 1..ids.size+cols)
+        var last=0 to 0
+        path.forEachIndexed { i,(r,c)->
+            checkCancelled()
+            require(r in 0..ids.size && c in 0 until cols &&
+                if(i==0)r==0&&c==0 else r-last.first in 0..1&&c-last.second in 0..1&&(r!=last.first||c!=last.second))
+            last=r to c
+        }
+        require(last==(ids.size to cols-1)) { "Incomplete Faster alignment path." }
+        return if(ids.isEmpty())emptyList() else mapSelected(ids,probabilities,path,checkCancelled,token)
+    }
+
     private fun mapSelected(ids: List<Int>, probabilities: List<Float>, path: List<Pair<Int,Int>>,
                             checkCancelled: () -> Unit, token: (Int) -> ByteArray): List<Word> {
         require(ids.isNotEmpty()&&ids.size<=443&&ids.all{it in 0 until eot}&&

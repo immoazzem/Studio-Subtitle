@@ -10,7 +10,11 @@ namespace ctranslate2 {
 enum class Device {CPU};
 enum class ComputeType {FLOAT32,INT8_FLOAT32};
 struct ReplicaPoolConfig {int num_threads_per_replica=0;};
-inline int encodes=0,generations=0,threads=0;
+inline int encodes=0,generations=0,threads=0,alignments=0;
+inline bool align_encoded=false,invalid_alignment=false,missing_alignment=false;
+inline std::vector<size_t> captured_align_prompt,captured_align_frames;
+inline std::vector<std::vector<size_t>> captured_align_text;
+inline int aligned_width=0;
 inline std::vector<int> captured_shape;
 inline std::vector<std::vector<size_t>> captured_prompts;
 inline bool generate_encoded=false,force_float=false,missing_result=false,
@@ -35,6 +39,10 @@ struct WhisperGenerationResult {
     std::vector<std::vector<size_t>> sequences_ids;
     std::vector<float> scores;
     float no_speech_prob=0;
+};
+struct WhisperAlignmentResult {
+    std::vector<std::pair<int,int>> alignments;
+    std::vector<float> text_token_probs;
 };
 struct Model { ComputeType t; ComputeType effective_compute_type()const{return t;} };
 struct Replica {Model m;const Model* model()const{return &m;}};
@@ -65,6 +73,22 @@ struct Whisper {
             std::promise<WhisperGenerationResult> p;p.set_value(std::move(r));results.emplace_back(p.get_future());
         }
         return results;
+    }
+    std::vector<std::future<WhisperAlignmentResult>> align(const StorageView& f,
+      std::vector<size_t> prompt,std::vector<std::vector<size_t>> text,std::vector<size_t> frames,int width){
+        ++alignments;align_encoded=f.encoded;captured_align_prompt=std::move(prompt);
+        captured_align_text=text;captured_align_frames=frames;aligned_width=width;
+        std::vector<std::future<WhisperAlignmentResult>> out;
+        auto count=text.size();if(missing_alignment)--count;
+        for(size_t j=0;j<count;++j){
+            WhisperAlignmentResult row;
+            for(size_t i=0;i<=text[j].size();++i)row.alignments.emplace_back(static_cast<int>(i),0);
+            for(size_t i=1;i<frames[j]/2;++i)row.alignments.emplace_back(static_cast<int>(text[j].size()),static_cast<int>(i));
+            row.text_token_probs.resize(text[j].size(),.8f);
+            if(invalid_alignment)row.alignments.pop_back();
+            std::promise<WhisperAlignmentResult> p;p.set_value(std::move(row));out.emplace_back(p.get_future());
+        }
+        return out;
     }
 };
 }
