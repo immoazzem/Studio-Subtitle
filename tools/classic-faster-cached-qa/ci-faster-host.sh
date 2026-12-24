@@ -26,7 +26,7 @@ fetch() { curl --fail --silent --show-error --location --retry 3 --connect-timeo
 fetch 'https://raw.githubusercontent.com/immoazzem/Studio-Subtitle/01dd5115cc319bd027660a73f8174894aa9998aa/tools/classic-ct2-qa/neutral-ja.f32' neutral-ja.f32
 echo '826a0088803dc1b4d095c5e804921d9778864540ffffd83fb3f2f3e7a38f7ebd  neutral-ja.f32' | sha256sum -c -
 upstream_pin=ed9a06cd89a93e47838f564998a6c09b655d7f43
-for f in tokenizer.py transcribe.py feature_extractor.py; do
+for f in tokenizer.py transcribe.py feature_extractor.py vad.py; do
     fetch "https://raw.githubusercontent.com/SYSTRAN/faster-whisper/$upstream_pin/faster_whisper/$f" "upstream/$f"
 done
 
@@ -65,12 +65,21 @@ export LD_LIBRARY_PATH="$libdir"
 export UCX_LOG_LEVEL=error
 
 g++ -std=c++17 -O2 -ffp-contract=off -pthread -I"$work/ct2/include" -I"$native" \
-    "$native/classic_mel.cpp" "$native/classic_faster_batch.cpp" "$qa/FasterRawBatchCli.cpp" \
+    "$native/classic_faster_features.cpp" "$native/classic_faster_batch.cpp" "$qa/FasterRawBatchCli.cpp" \
     "$library" -Wl,--no-undefined -Wl,-rpath,"$libdir" -Wl,-rpath-link,"$libdir" -o faster-actual
 readelf -h faster-actual | grep -q 'Machine:.*AArch64'
 g++ -std=c++17 -O2 -ffp-contract=off -pthread -I"$work/ct2/include" -I"$native" \
-    "$native/classic_mel.cpp" "$root/tools/classic-faster-cached-qa/FrozenFeatureProbe.cpp" \
+    "$native/classic_faster_features.cpp" "$root/tools/classic-faster-cached-qa/FrozenFeatureProbe.cpp" \
     "$library" -Wl,--no-undefined -Wl,-rpath,"$libdir" -Wl,-rpath-link,"$libdir" -o frozen-probe
 readelf -h frozen-probe | grep -q 'Machine:.*AArch64'
 venv/bin/python "$qa/verify_faster_prompt.py" upstream/tokenizer.py upstream/transcribe.py "$model/config.json" "$model/tokenizer.json" "$native/classic_faster_batch.cpp"
 /usr/bin/time -v timeout 1350s venv/bin/python "$root/tools/classic-faster-cached-qa/compare_actual_raw.py" "$work/faster-actual" "$model" "$work/neutral-ja.f32" "$work/upstream" "$work/frozen-probe"
+
+# Verify independent utterances, not just the repeated stress source. Acquires only
+# the prior byte-pinned CC BY 4.0 fixture WAVs and the 1.25 MB Silero VAD detector.
+# The same restored/verifed Whisper model directory is reused; no fresh ASR weights.
+venv/bin/python -m pip install --disable-pip-version-check --only-binary=:all: 'onnxruntime==1.32.0'
+fetch "https://raw.githubusercontent.com/SYSTRAN/faster-whisper/$upstream_pin/faster_whisper/assets/silero_vad_v6.onnx" silero-v6.onnx
+echo '914fd98ac0a73d69ba1e70c9b1d66acb740eff90500dfde08b89a961b168a6a9  silero-v6.onnx' | sha256sum -c -
+venv/bin/python "$root/tools/classic-balanced-large-v2-qa/prepare_distinct_fleurs.py"
+/usr/bin/time -v timeout 1000s venv/bin/python "$root/tools/classic-faster-cached-qa/compare_actual_raw.py" "$work/faster-actual" "$model" "$work/distinct-ja.f32" "$work/upstream" "$work/frozen-probe" "$work/silero-v6.onnx"

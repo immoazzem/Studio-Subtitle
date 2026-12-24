@@ -1,4 +1,4 @@
-name: Faster actual ARM64 cached-model raw batch parity
+name: Faster corrected ARM64 cached-model raw batch parity
 on:
   push:
     branches: ['qa/balanced-host-long-run']
@@ -41,10 +41,10 @@ jobs:
       - name: Check out exact separate Faster source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: '8272ea9d13974fff5459b8125c702773b115e062'
+          ref: '2f3f0554f6c12ff84c26cc19bb4d854708d34f67'
           path: faster-source
           persist-credentials: false
       - name: Verify Faster source commit
-        run: test "$(git -C faster-source rev-parse HEAD)" = '8272ea9d13974fff5459b8125c702773b115e062'
+        run: test "$(git -C faster-source rev-parse HEAD)" = '2f3f0554f6c12ff84c26cc19bb4d854708d34f67'
       - name: Run genuine native batched generation, compare pinned Python raw IDs
         run: bash tools/classic-faster-cached-qa/ci-faster-host.sh
