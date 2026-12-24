@@ -47,7 +47,7 @@ The genuine 3-scene run preserves exact overlapping ranges and **silence middle 
 2|47.554|66.05|760864|1056000|0:248800:229d9b8c
 ```
 
-Source-only local JVM compilation (not an older QA jar) also passed the 3-scene comparison. `run_real_fast_qa.sh` reproduces exact profile/fixture and all actual host inputs with verified public source/model/fixture bytes. Standard free hosted Android full test/lint/assembly and host-oracle workflow pending at publication. No handset or full model inference data.
+Source-only local JVM compilation (not an older QA jar) also passed the 3-scene comparison. `run_real_fast_qa.sh` reproduces exact profile/fixture and all actual host inputs with verified public source/model/fixture bytes. Both hosted standard free jobs passed on exact source `f76fa42c6c5761eb43eae4dee2f646b2af38dcac`: [run 51618303396](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51618303396). [Source-only independent host 159547505316](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51618303396/job/159547505316) regenerated the fixture byte-for-byte and all four actual desktop/native ONNX checks, including the three-scene silence case. [Android 159547504879](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51618303396/job/159547504879) ran full `:app:testDebugUnitTest :app:assembleDebug :app:lintDebug` (BUILD SUCCESSFUL 9m40s), passed exact ARM64 JNI/16 KiB ABI allowlist, translator/WhisperSeg/native APK verification, and exactly one ARM64 Classic CT2 bridge/no ASR or Silero weights. No APK artifact released. No handset or full model inference data.
 
 ## Still gated
 
