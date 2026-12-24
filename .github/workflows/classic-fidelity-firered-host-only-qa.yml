@@ -22,5 +22,10 @@ jobs:
           java -version
           version="$(java -XshowSettings:properties -version 2>&1 | awk '/java.specification.version =/ {print $NF}')"
           test "$version" -ge 17
+      - name: Install Ubuntu libsndfile required by pinned SoundFile 0.12.1 on ARM64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsndfile1
+          python3.12 -c 'import ctypes.util; assert ctypes.util.find_library("sndfile"), "missing native libsndfile"'
       - name: Exact official FireRed reference + native Java ORT candidate and Fidelity source groups
         run: bash tools/classic-fidelity-qa/run_host_qa.sh "$RUNNER_TEMP/fidelity-firered"
