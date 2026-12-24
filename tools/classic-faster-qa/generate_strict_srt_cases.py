@@ -9,17 +9,17 @@ assets=Path(sys.argv[2]).resolve()
 work=Path(sys.argv[3]).resolve()
 work.mkdir(parents=True,exist_ok=True)
 PINS={
-"whisperjav/config/sanitization_config.py":"7644c2e460953b192b4a8f377f08ecfc60b5677f716da8887ec41d26afe9f1e8",
-"whisperjav/config/sanitization_constants.py":"3fae9a50a6e29d37553c99fd0e57cc61fbdaaa4e7ef11a1801518f4d27cd0a13",
+"whisperjav/config/sanitization_config.py":"df8b0bcf7e35e7a1a7fdfa758eb671a89329308ee362fdbfb487b6d478a080d2",
+"whisperjav/config/sanitization_constants.py":"34737f397fcfcc299e34b58a01ba2a22d90b7ca8078307809469aca5a004a375",
 "whisperjav/data/hallucination_filters/filter_list_v08.json":"f9910400ba748f44c734d8ede0ba8f5b3d4d2367095e253d77aefcbc99dac262",
 "whisperjav/data/hallucination_filters/regexp_v09.json":"46c614469216bd7c7f9853aad15d7087566b0711417a0f8af3a22e58dfa4aa95",
-"whisperjav/modules/cross_subtitle_processor.py":"8b65a9ce6692c321fd0e2a95e462d1b3e4456a2b09679fb2db90b3f46e5b4549",
-"whisperjav/modules/hallucination_remover.py":"01058f9cfc26e3e5d454fc19ad0b0521949f41ee8d3059afa04a321a2467830e",
+"whisperjav/modules/cross_subtitle_processor.py":"9c235d27a2442398f1928b4d2a1a8b1b075a84a1fa4d37782ad10c20f7d827f3",
+"whisperjav/modules/hallucination_remover.py":"9ecc7070a2bcc25cad443dc787842a8e39da98caf54500cb26f33a7a95d04678",
 "whisperjav/modules/repetition_cleaner.py":"a15197e37f79298ca3f16f67b27de6f65ee3aaf9e257735adcf05b7e1d83e2f8",
 "whisperjav/modules/subs_sanitization_gate.py":"f2e87b930f2c5fce36f7a96aaf0806c0ff8d9cc09e4e545c8953799dcd346c8a",
 "whisperjav/modules/subtitle_pipeline/cleaners/nonlinguistic_utterance_filter.py":"ce11827f3c6f98525f1589f2e5ca69a6a4c122335f5c5fd3add03d96fd8febf6",
 "whisperjav/modules/subtitle_sanitizer.py":"8276f470a19b0b67813444777fc120fcd03fa8cb2660aec567ae32be20b8fa5c",
-"whisperjav/modules/timing_adjuster.py":"cc8daf4b49ae76beed65258d0c390404cc3662bb391cddd18c7fcdafbf82bb1b"}
+"whisperjav/modules/timing_adjuster.py":"ab7ce601a019ede36bbfaf1e0de946ceff9870baab4e0b50fb4ff3c7e8528702"}
 for name,digest in PINS.items():assert hashlib.sha256((source/name).read_bytes()).hexdigest()==digest,name
 for name,expected in {"numpy":"2.5.2","pysrt":"1.1.2","regex":"2026.7.19","requests":"2.34.2","chardet":"7.6.0"}.items():
     assert version(name)==expected,(name,version(name))
