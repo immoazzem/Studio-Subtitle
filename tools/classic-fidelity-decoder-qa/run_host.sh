@@ -5,7 +5,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)";qa="$root/tools/classic-fidelity-decoder-qa"
 work="$(mkdir -p "$1";cd "$1";pwd)";cd "$work"
 test "$(uname -m)" = aarch64
-export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 fetch(){ curl -fLsS --retry 3 --connect-timeout 15 --max-time 240 "$1" -o "$2"; }
 # Full pinned source, including the exact multilingual token ranks and MIT license.
 git init -q whisper

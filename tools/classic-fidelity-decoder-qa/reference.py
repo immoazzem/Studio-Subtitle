@@ -18,6 +18,7 @@ pinned = {
     '__init__.py':'79ecbed714783b6230931a3dba6d5da6d386e2d44f9fc27256e4fc72751e1f62',
     'model.py':'f82b0f40e29076506f1e34607a8008782f0586750a8e8bd6d8e1cee5c41b9329',
     'decoding.py':'94084fedc5af74cabf8e1883a85552700057081f00ea669ad49435ecb29039db',
+    'timing.py':'bb091c973c428697012f0f8d1b4f5f3a605cd93c5d1c129957f712a6a878a59c',
     'tokenizer.py':'3b48e361a7e95b4ec0356ca6d72bba635778aa10269153136ee7bc34cae30b85',
     'audio.py':'36ed287b2de3eaf40207cd2a44a8d45d57ea5c212a39df07401d4fcb4d5a5a1a',
     'transcribe.py':'176f5ab30e961bec2a7872f5701a1f5bf3cbfc77946e50512f0f0cf00a1ceacf',
@@ -127,4 +128,6 @@ def oracle_case(case, prompt, pcm):
 with torch.inference_mode():
     oracle_case('speech',None,np.fromfile(neutral,'<f4'))
     oracle_case('quiet-prompt','音声の確認。',np.zeros(16000,dtype='<f4'))
+from alignment_reference import compare_named
+with torch.inference_mode():compare_named(checkpoint,dest,source)
 print('INDEPENDENT_OPENAI_WHISPER_TINY_REFERENCE_COMPLETE',flush=True)
