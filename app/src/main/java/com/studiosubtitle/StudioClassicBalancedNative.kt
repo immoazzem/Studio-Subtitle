@@ -42,6 +42,12 @@ internal object StudioClassicBalancedNative {
         return StudioClassicCommittedAlignment.parse(payload,snapshot.size/160)
     }
 
+    // QA-only committed prefix generation and alignment with the full raw hypothesis retained.
+    fun decodeCommittedWordsVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedWords.CommittedResult {
+        val aligned=decodeCommittedVerified(directory,pcm,checkCancelled)
+        return StudioClassicBalancedWords.mapCommittedVerifiedVocabulary(directory,aligned,checkCancelled)
+    }
+
     // QA-only native generation + measured words; no job or preset uses this entry.
     fun decodeWordsVerified(directory: File, pcm: FloatArray, checkCancelled: () -> Unit = {}): StudioClassicBalancedWords.Result {
         val aligned=decodeAlignedVerified(directory,pcm,checkCancelled)
