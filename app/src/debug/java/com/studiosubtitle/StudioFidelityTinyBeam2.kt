@@ -38,15 +38,16 @@ internal class StudioFidelityTinyBeam2(patience:Double) {
         }
         // PyTorch's topk does not guarantee tied indices. Don't invent a tie-break rule,
         // including an impossible (-Inf) candidate needed to pad a short row.
-        require(top[2]>=0 && (1..3).all{top[it]<0 || row[top[it-1]]>row[top[it]]}){
-            "Ambiguous or insufficient ranked candidates; no beam result."
-        }
+        require(top[2]>=0){"Insufficient finite candidates; no beam result."}
         val max=row[top[0]]
         var norm=0.0
         for(v in row) if(v.isFinite())norm+=exp((v-max).toDouble())
         // FP32 score accumulation like upstream; compare cumulative scores numerically in the oracle.
         val lognorm=ln(norm).toFloat()
-        return (0..2).map{ i->val token=top[i];token to ((row[token]-max)-lognorm) }
+        val lp=top.map{token->if(token<0)Float.NEGATIVE_INFINITY else (row[token]-max)-lognorm}
+        // PyTorch calls topk AFTER FP32 log_softmax. Distinct raw logits can tie after rounding.
+        require((1..3).all{lp[it-1]>lp[it]}){"Ambiguous FP32 ranked candidates; no beam result."}
+        return (0..2).map{i->top[i] to lp[i]}
     }
     fun advance(rows:List<FloatArray>):Frame {
         check(!closed && history.size<2);require(rows.size==2)

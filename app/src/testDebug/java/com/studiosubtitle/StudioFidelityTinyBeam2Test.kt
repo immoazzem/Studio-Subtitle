@@ -49,6 +49,13 @@ class StudioFidelityTinyBeam2Test {
         assertEquals(1,out.padded)
         assertFalse(out.candidates.any{p.eot in it.ids})
     }
+    @Test fun distinctRawLogitsMayTieOnlyAfterFp32Normalization() {
+        // torch 2.11 CPU log_softmax([1,0,-1e-8,-2e-8]) makes the latter three equal.
+        // Its topk indices aren't a stable raw-logit ordering; this QA runtime must refuse.
+        val r=row(31 to 1f,32 to 0f,33 to -1e-8f,34 to -2e-8f)
+        val b=StudioFidelityTinyBeam2(1.0)
+        assertTrue(runCatching{b.advance(listOf(r,r))}.isFailure)
+    }
     @Test fun rejectsUnsupportedPatienceAmbiguousTiesAndMalformedRows() {
         assertTrue(runCatching{StudioFidelityTinyBeam2(2.0)}.isFailure)
         val b=StudioFidelityTinyBeam2(1.0)
