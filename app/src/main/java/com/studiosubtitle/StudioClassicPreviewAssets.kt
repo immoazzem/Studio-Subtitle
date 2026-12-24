@@ -45,7 +45,12 @@ internal object StudioClassicPreviewAssets {
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { false }
         }
-        synchronized(publishLock) { if (validDestination()) return destination }
+        synchronized(publishLock) {
+            if (validDestination()) return destination
+            // Avoid a large redundant download if a job already owns this entry.
+            // This preflight is advisory; actual publication acquires again.
+            StudioClassicCacheLease.mutate(destination,checkCancelled) {}
+        }
         val stage = File(root, ".partial-${spec.directoryName}-${UUID.randomUUID()}")
         check(stage.mkdir()) { "Could not stage the Classic preview model." }
         try {
@@ -70,11 +75,13 @@ internal object StudioClassicPreviewAssets {
                 // Another job may have published a valid copy while this stage was being downloaded.
                 if (validDestination()) return destination
                 checkCancelled()
-                val path = destination.toPath()
-                if (Files.isSymbolicLink(path)) Files.delete(path)
-                else check(!destination.exists() || destination.deleteRecursively()) { "Could not replace a corrupt ${spec.label} cache." }
-                Files.move(stage.toPath(), path, StandardCopyOption.ATOMIC_MOVE)
-                return destination
+                return StudioClassicCacheLease.mutate(destination,checkCancelled) {
+                    val path = destination.toPath()
+                    if (Files.isSymbolicLink(path)) Files.delete(path)
+                    else check(!destination.exists() || destination.deleteRecursively()) { "Could not replace a corrupt ${spec.label} cache." }
+                    Files.move(stage.toPath(), path, StandardCopyOption.ATOMIC_MOVE)
+                    destination
+                }
             }
         } finally { stage.deleteRecursively() }
     }
@@ -104,3 +111,4 @@ internal object StudioClassicPreviewAssets {
         return true
     }
 }
+
