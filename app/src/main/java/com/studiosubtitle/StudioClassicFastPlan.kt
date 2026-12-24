@@ -186,4 +186,40 @@ internal object StudioClassicFastPlan {
             }
         }
     }
+
+    /** New verified sensitivity route remains separate from the historic
+     * balanced-only dispatch and from whole-recording Faster. Each raw
+     * diagnostic carries its actual profile, and no scene emits subtitles.
+     * This is not yet called by the input-only debug card.
+     */
+    fun decodeRawSensitivityQa(prepared:Prepared,largeV2:File,checkCancelled:()->Unit={}):
+        List<RawScene<StudioClassicFasterNative.SensitivityRawQa>> =
+        runSensitivityQa(prepared,checkCancelled){s,_,windows->
+            StudioClassicFasterNative.decodeSensitivityVerified(largeV2,windows,s,checkCancelled)
+        }
+
+    internal fun <T:Any> runSensitivityQa(prepared:Prepared,checkCancelled:()->Unit={},
+        dispatch:(StudioClassicFasterNative.RawSensitivity,PlannedScene,List<StudioClassicFasterNative.Prepared>)->T):
+        List<RawScene<T>>{
+        checkCancelled()
+        val selected=when(prepared.sensitivity){
+            Sensitivity.CONSERVATIVE->StudioClassicFasterNative.RawSensitivity.CONSERVATIVE
+            Sensitivity.BALANCED->StudioClassicFasterNative.RawSensitivity.BALANCED
+            Sensitivity.AGGRESSIVE->StudioClassicFasterNative.RawSensitivity.AGGRESSIVE
+        }
+        return prepared.scenes.map{scene->
+            checkCancelled()
+            if(scene.decoder.windows.isEmpty())RawScene(scene.slice,null)
+            else{
+                val windows=scene.decoder.windows.map{w->
+                    checkCancelled()
+                    StudioClassicFasterNative.Prepared(StudioClassicFasterPacket.Geometry(w.offsetSamples,w.sampleCount),
+                        prepared.materialize(scene.slice.index,w,checkCancelled))
+                }
+                val raw=dispatch(selected,scene,windows)
+                checkCancelled()
+                RawScene(scene.slice,raw)
+            }
+        }
+    }
 }

@@ -100,3 +100,30 @@ Java_com_studiosubtitle_StudioClassicFasterNative_nativeDecodeAligned(
     }catch(const std::exception& e){handle_error(env,e.what());return nullptr;}
     catch(...){handle_error(env,"Classic Faster QA native failure.");return nullptr;}
 }
+
+/** New explicitly selected QA sensitivity. Keep the existing balanced-only JNI
+ * entry unchanged; unknown wire IDs fail before any model construction. */
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_studiosubtitle_StudioClassicFasterNative_nativeDecodeAlignedSensitivity(
+    JNIEnv* env,jobject,jstring directory,jint profile,jlongArray offsets,jobjectArray audio,jobject ctrl){
+    try {
+        const auto sensitivity=faster_sensitivity_from_wire(profile);
+        auto check=callback(env,ctrl);
+        check();
+        auto packed=windows(env,offsets,audio,check);
+        auto path=model_path(env,directory);
+        FasterDecodeSession session(path,sensitivity,check);
+        auto rows=session.generate_aligned(packed,check);
+        if(!session.try_close())throw std::runtime_error("Classic Faster sensitivity model failed to close.");
+        check();
+        auto payload=encode_faster_packet(rows);
+        check();
+        auto result=env->NewByteArray(static_cast<jsize>(payload.size()));
+        if(!result)throw std::runtime_error("Unable to allocate Faster sensitivity JNI packet.");
+        env->SetByteArrayRegion(result,0,static_cast<jsize>(payload.size()),reinterpret_cast<const jbyte*>(payload.data()));
+        if(env->ExceptionCheck())throw std::runtime_error("Unable to write Faster sensitivity JNI packet.");
+        check();
+        return result;
+    }catch(const std::exception& e){handle_error(env,e.what());return nullptr;}
+    catch(...){handle_error(env,"Classic Faster sensitivity QA native failure.");return nullptr;}
+}

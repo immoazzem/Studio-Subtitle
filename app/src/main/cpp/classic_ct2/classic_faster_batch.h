@@ -45,6 +45,7 @@ std::vector<float> faster_input_mel(const std::vector<float>& pcm,
 
 /** Explicit Stable-TS sensitivity for native CT2 batched Japanese QA. */
 enum class FasterSensitivity { Balanced=0, Conservative=1, Aggressive=2 };
+FasterSensitivity faster_sensitivity_from_wire(std::int32_t code);
 
 /**
  * Stage-only Japanese Classic Fast/Faster CPU QA. Existing constructor remains

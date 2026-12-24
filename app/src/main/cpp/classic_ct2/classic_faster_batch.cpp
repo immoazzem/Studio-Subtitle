@@ -82,6 +82,15 @@ ctranslate2::models::WhisperOptions sensitivity_options(FasterSensitivity sensit
 }
 }
 
+FasterSensitivity faster_sensitivity_from_wire(std::int32_t code){
+    switch(code){
+        case 0: return FasterSensitivity::Balanced;
+        case 1: return FasterSensitivity::Conservative;
+        case 2: return FasterSensitivity::Aggressive;
+        default: throw std::invalid_argument("Unknown Classic Fast/Faster native sensitivity ID.");
+    }
+}
+
 class FasterDecodeSession::Impl {
 public:
     using Whisper=ctranslate2::models::Whisper;

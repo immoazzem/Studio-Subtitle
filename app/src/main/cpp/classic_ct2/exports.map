@@ -8,6 +8,7 @@
     Java_com_studiosubtitle_StudioClassicBalancedNative_nativeCloseCommittedSession;
     Java_com_studiosubtitle_StudioClassicCt2_nativeTranscribe;
     Java_com_studiosubtitle_StudioClassicFasterNative_nativeDecodeAligned;
+    Java_com_studiosubtitle_StudioClassicFasterNative_nativeDecodeAlignedSensitivity;
     Java_com_studiosubtitle_StudioClassicLongNative_close;
     Java_com_studiosubtitle_StudioClassicLongNative_decode;
     Java_com_studiosubtitle_StudioClassicLongNative_open;

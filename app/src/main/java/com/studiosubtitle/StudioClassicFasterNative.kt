@@ -13,6 +13,9 @@ import java.nio.charset.CharacterCodingException
  * metadata lookup complete. No sequential Balanced or alternate model fallback.
  */
 internal object StudioClassicFasterNative {
+    /** Explicit stable wire IDs; never use enum ordinal or choose a default. */
+    enum class RawSensitivity(val nativeCode:Int){ BALANCED(0), CONSERVATIVE(1), AGGRESSIVE(2) }
+    data class SensitivityRawQa(val sensitivity:RawSensitivity,val raw:RawQa)
     data class Prepared(val geometry:StudioClassicFasterPacket.Geometry,val pcm:FloatArray)
     data class RawHypothesis(val bytes:ByteArray,val utf8Text:String?)
     data class RawQa(val packet:StudioClassicFasterPacket.Batch,
@@ -23,6 +26,20 @@ internal object StudioClassicFasterNative {
             check(StudioClassicCt2.available){"Native Faster QA unavailable in this APK."}
             nativeDecodeAligned(path,offsets,audio,StudioClassicCt2.Control(cancel))
         }
+
+    /** Separate QA-only entry after independent actual cached-model proof for
+     * all three profiles. Existing balanced JNI and callers are untouched. No
+     * alternate profile, precision, model family or output fallback.
+     */
+    fun decodeSensitivityVerified(directory:File,inputs:List<Prepared>,sensitivity:RawSensitivity,
+                                  checkCancelled:()->Unit={}):SensitivityRawQa {
+        val raw=decodeVerifiedWith(directory,inputs,checkCancelled){path,offsets,audio,cancel->
+            check(StudioClassicCt2.available){"Native Fast/Faster sensitivity QA unavailable in this APK."}
+            nativeDecodeAlignedSensitivity(path,sensitivity.nativeCode,offsets,audio,StudioClassicCt2.Control(cancel))
+        }
+        checkCancelled()
+        return SensitivityRawQa(sensitivity,raw)
+    }
 
     /** Mandatory exact bundle/lease even for an injected test dispatch. */
     internal fun decodeVerifiedWith(directory:File,inputs:List<Prepared>,checkCancelled:()->Unit={},
@@ -98,4 +115,6 @@ internal object StudioClassicFasterNative {
 
     private external fun nativeDecodeAligned(path:String,offsets:LongArray,packed:Array<FloatArray>,
         control:StudioClassicCt2.Control):ByteArray
+    private external fun nativeDecodeAlignedSensitivity(path:String,sensitivity:Int,offsets:LongArray,
+        packed:Array<FloatArray>,control:StudioClassicCt2.Control):ByteArray
 }

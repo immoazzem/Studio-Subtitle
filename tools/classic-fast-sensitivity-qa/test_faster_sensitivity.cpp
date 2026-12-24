@@ -49,5 +49,11 @@ int main(){
     threads=0;const auto before=generations;
     expect(rejects([&]{FasterDecodeSession invalid("test-only-model",static_cast<FasterSensitivity>(99));})&&threads==0&&generations==before,
            "unknown sensitivity rejected before model creation");
+
+    expect(faster_sensitivity_from_wire(0)==FasterSensitivity::Balanced&&
+           faster_sensitivity_from_wire(1)==FasterSensitivity::Conservative&&
+           faster_sensitivity_from_wire(2)==FasterSensitivity::Aggressive,"explicit JNI integer mapping");
+    expect(rejects([&]{faster_sensitivity_from_wire(-1);})&&rejects([&]{faster_sensitivity_from_wire(3);})&&
+           rejects([&]{faster_sensitivity_from_wire(99);}),"unknown JNI code fails closed, no balanced default");
     return failures!=0;
 }
