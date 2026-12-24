@@ -136,6 +136,15 @@ for x in packed:
     off+=len(x)
 features=np.stack(features).astype("float32")
 batched=Batched()
+# The pinned upstream emits no per-word tokens in forward()['words']. Observe the
+# actual merge_punctuations results before that metadata is discarded. This wrapper
+# delegates to the exact function and does not mutate or synthesize its word IDs.
+original_merge=ns["merge_punctuations"]
+capture["merged_words"]=[]
+def observed_merge(alignment,prepend,append):
+    original_merge(alignment,prepend,append)
+    capture["merged_words"].append([(w["word"],list(w["tokens"])) for w in alignment if w["word"]])
+ns["merge_punctuations"]=observed_merge
 reference=batched.forward(features,tokenizer,metadata,options)
 assert len(reference)==len(native_rows)==len(capture["raw_rows"])==len(capture["path"])
 def join(xs):return ",".join(map(str,xs))
@@ -185,7 +194,15 @@ for line in p.stdout.splitlines():
                                 end=float(x[3]),probability=float(x[4]),
                                 ids=[int(z) for z in x[5].split(",") if z]))
     else:assert x[0]=="E"
-assert len(records)==len(reference)
+assert len(records)==len(reference)==len(capture["merged_words"])
+# Annotate the oracle's live output with independently observed original alignment
+# token groups after both punctuation merges; actual forward times/text are untouched.
+for refwin,groups in zip(reference,capture["merged_words"]):
+    words=[w for s in refwin for w in s["words"]]
+    assert len(words)==len(groups)
+    for word,(txt,ids) in zip(words,groups):
+        assert word["word"]==txt and ids
+        word["tokens"]=ids
 for i,(got,want,native) in enumerate(zip(records,reference,native_rows)):
     assert got["index"]==i and len(got["segments"])==len(want)
     assert [tok for s in got["segments"] for w in s["words"] for tok in w["ids"]]==native["text"]
@@ -193,7 +210,7 @@ for i,(got,want,native) in enumerate(zip(records,reference,native_rows)):
         np.testing.assert_allclose([g["start"],g["end"]],[s["start"],s["end"]],atol=1e-12,rtol=0)
         assert len(g["words"])==len(s["words"])
         for a,b in zip(g["words"],s["words"]):
-            assert a["word"]==b["word"]
+            assert a["word"]==b["word"] and a["ids"]==b["tokens"]
             np.testing.assert_allclose([a["start"],a["end"]],[b["start"],b["end"]],atol=1e-12,rtol=0)
             np.testing.assert_allclose(a["probability"],b["probability"],atol=1e-7,rtol=0)
         total_words+=len(g["words"])
