@@ -15,9 +15,16 @@ internal object StudioClassicCommittedAlignment {
         val timestamp=50364; val eot=50257
         require(frames in 2..3000 && ids.size<=448)
         require(ids.all { it in 0 until eot || it in timestamp..51864 })
-        val times=ids.filter { it>=timestamp }.map{(it-timestamp)*2}
-        require(times.all{it in 0..frames} && times.zipWithNext().all{(a,b)->a<=b})
         val terminal=ids.size>=2&&ids[ids.lastIndex-1]<timestamp&&ids.last()>=timestamp
+        var previous=-1
+        ids.forEachIndexed{i,id->
+            if(id>=timestamp){
+                val at=(id-timestamp)*2
+                val limit=frames+if(terminal&&i==ids.lastIndex)StudioClassicSeek.committedTerminalOverhangFrames else 0
+                require(at in 0..limit&&at>=previous)
+                previous=at
+            }
+        }
         val cuts=(1 until ids.size).filter{ids[it-1]>=timestamp&&ids[it]>=timestamp}
         if(cuts.isNotEmpty()) {
             var from=0
@@ -29,7 +36,7 @@ internal object StudioClassicCommittedAlignment {
             }
         }
         // Independent Kotlin seek code, not trusting native plan metadata.
-        val step=StudioClassicSeek.advance(0,frames.toLong(),ids,false)
+        val step=StudioClassicSeek.advanceCommitted(0,frames.toLong(),ids)
         val text=step.segments.flatMap{s->s.tokens.filter{it<eot}}
         val full=ids.filter{it<eot}
         require(text==full.take(text.size)&&step.nextFrame in 1..frames.toLong())
@@ -75,3 +82,4 @@ internal object StudioClassicCommittedAlignment {
         return Result(gen,frames,p,probs,path)
     }
 }
+
