@@ -43,16 +43,22 @@ FasterAlignmentPlan plan_faster_alignment(const FasterRawWindow& raw);
 std::vector<float> faster_input_mel(const std::vector<float>& pcm,
                                     const std::function<void()>& checkpoint={});
 
+/** Explicit Stable-TS sensitivity for native CT2 batched Japanese QA. */
+enum class FasterSensitivity { Balanced=0, Conservative=1, Aggressive=2 };
+
 /**
- * Stage-only default Japanese Classic Faster (balanced sensitivity) CPU QA.
+ * Stage-only Japanese Classic Fast/Faster CPU QA. Existing constructor remains
+ * the explicit previously verified balanced-sensitivity path.
  * Caller must acquire the exact large-v2 bundle with the existing verified model
  * cache/lease before opening; never accepts unverified download or alternate weights.
- * This class has no public app/JNI entry yet. Raw token results are NOT subtitles.
+ * Existing QA JNI opens the balanced constructor only; new profiles remain
+ * unexposed until independent actual-model comparison. Raw results are NOT subtitles.
  */
 class FasterDecodeSession final {
 public:
     using Check=std::function<void()>;
     FasterDecodeSession(const std::string& verified_model, const Check& checkpoint={});
+    FasterDecodeSession(const std::string& verified_model,FasterSensitivity sensitivity,const Check& checkpoint={});
     ~FasterDecodeSession();
     FasterDecodeSession(const FasterDecodeSession&)=delete;
     FasterDecodeSession& operator=(const FasterDecodeSession&)=delete;

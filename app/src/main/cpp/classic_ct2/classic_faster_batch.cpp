@@ -30,7 +30,7 @@ private:
 };
 
 ctranslate2::models::WhisperOptions faster_options() {
-    // v1.10.4 StableTSASR defaults, Japanese transcription, balanced sensitivity.
+    // v1.10.4 StableTSASR explicit balanced sensitivity, Japanese transcription.
     // The pinned BatchedInferencePipeline.generate_segment_batched forwards beam_size,
     // patience, length/repetition penalties etc. It NEVER forwards max_initial_timestamp.
     // CT2's 50-timestamp default is therefore retained, not overwritten by Python's unused 0.
@@ -48,6 +48,38 @@ ctranslate2::models::WhisperOptions faster_options() {
         49870,50254,50258,50358,50359,50360,50361,50362};
     return o;
 }
+
+void validate_sensitivity(FasterSensitivity sensitivity){
+    switch(sensitivity){
+        case FasterSensitivity::Balanced:
+        case FasterSensitivity::Conservative:
+        case FasterSensitivity::Aggressive: return;
+        default: throw std::invalid_argument("Unknown Classic Fast/Faster sensitivity. No profile fallback.");
+    }
+}
+
+ctranslate2::models::WhisperOptions sensitivity_options(FasterSensitivity sensitivity){
+    validate_sensitivity(sensitivity);
+    auto o=faster_options(); // Existing balanced-sensitivity options stay byte-for-byte unchanged.
+    switch(sensitivity){
+        case FasterSensitivity::Balanced: break;
+        case FasterSensitivity::Conservative:
+            o.beam_size=1; o.patience=1.5f;
+            break;
+        case FasterSensitivity::Aggressive:
+            o.beam_size=5; o.patience=2.5f; o.suppress_blank=false;
+            // The pinned BatchedInferencePipeline calls get_suppressed_tokens ONLY
+            // for a truthy argument. Explicit [] passes through unchanged: no
+            // non-speech or six-special-ID suppression list may be added here.
+            o.suppress_tokens.clear();
+            break;
+        default: throw std::invalid_argument("Unknown Classic Fast/Faster sensitivity.");
+    }
+    // All profiles use the same independent per-window prompts. The pinned
+    // batched constructor forces condition_on_previous_text=False even when
+    // the aggressive component requests true. No beam/temperature retries.
+    return o;
+}
 }
 
 class FasterDecodeSession::Impl {
@@ -55,9 +87,15 @@ public:
     using Whisper=ctranslate2::models::Whisper;
     std::atomic_flag busy=ATOMIC_FLAG_INIT;
     std::unique_ptr<Whisper> model;
+    FasterSensitivity sensitivity=FasterSensitivity::Balanced;
 };
-FasterDecodeSession::FasterDecodeSession(const std::string& path,const Check& c):impl_(std::make_unique<Impl>()) {
+FasterDecodeSession::FasterDecodeSession(const std::string& path,const Check& c)
+    :FasterDecodeSession(path,FasterSensitivity::Balanced,c){}
+FasterDecodeSession::FasterDecodeSession(const std::string& path,FasterSensitivity sensitivity,const Check& c)
+    :impl_(std::make_unique<Impl>()) {
     check(c);
+    validate_sensitivity(sensitivity); // Before any CT2 model construction.
+    impl_->sensitivity=sensitivity;
     ctranslate2::ReplicaPoolConfig pool;
     pool.num_threads_per_replica=4;
     const auto precision=ctranslate2::ComputeType::INT8_FLOAT32; // explicit opt-in CPU profile, not default auto selection
@@ -113,7 +151,7 @@ std::vector<FasterAlignedWindow> FasterDecodeSession::run(const std::vector<Fast
     auto encoded=impl_->model->encode(features,false).get();
     check(c);
     std::vector<std::vector<std::size_t>> prompts(in.size(),{50258,50266,50359});
-    auto futures=impl_->model->generate(encoded,std::move(prompts),faster_options());
+    auto futures=impl_->model->generate(encoded,std::move(prompts),sensitivity_options(impl_->sensitivity));
     std::vector<ctranslate2::models::WhisperGenerationResult> generation;
     generation.reserve(futures.size());
     std::exception_ptr failure;
