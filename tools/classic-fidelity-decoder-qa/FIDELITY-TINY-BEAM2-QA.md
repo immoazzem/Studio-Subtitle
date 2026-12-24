@@ -13,7 +13,16 @@ A debug-only verification stage on top of the [pinned graph and forward comparis
 
 Use the preceding report's runner `bash tools/classic-fidelity-decoder-qa/run_host.sh NEW_TEMP_DIR` on Linux ARM64 for the full differential test; the branch workflow also executes Android unit tests, lint, debug assembly and APK ABI/no-weight checks. No public release artifact or endpoint is created.
 
+## Measured evidence
+
+**Exact tested source [eba9f151](https://github.com/immoazzem/Studio-Subtitle/commit/eba9f15122ef76e2eff91787aa8160b8b7a36f2d)** on `qa/classic-fidelity-beam2-qa`, [Actions run 51679531587](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51679531587).
+
+- On x86_64 locally and on the [real Linux ARM64 job 159751296324](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51679531587/job/159751296324), nine JUnit cases passed. Both architectures matched the cached official implementation on all six decode runs: four natural completions, two deliberate three-step limits; 128 search steps, 278 ordered live/finished/final hypotheses, both parents and stop flags at every step, 124 selected token IDs including 14 timestamp IDs. Counts include the two frontend paths and the two capped probes; these are not 124 unique speech tokens.
+- The nine-second neutral Japanese clip naturally stopped at step 52; the second of two finished candidates won by length normalization, with 51 tokens (four timestamp IDs). The prompted-silence probe naturally stopped at step 9, choosing eight tokens; neither this diagnostic output nor any real-user speech is exported.
+- Score differences were bounded, **not bit-exact**. Largest cumulative/returned-average/no-speech absolute errors: ARM64 0.001930237 / 0.000036827 / 0.000000334; x86_64 0.000949860 / 0.000018120 / 0.000001373. The largest ARM64 cumulative difference was close to the predeclared 0.002 gate; do not claim universal score parity or relax this gate for other inputs. On ARM64 the previous forward regression also stayed green: 36 decoder rows, 1,867,140 finite-mask decisions, 72 top-two IDs, 2,304,000 encoder values and 2,074,600 raw scores.
+
+- [Android job 159751296057](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51679531587/job/159751296057) passed the app unit suite, debug lint and debug APK assembly. The APK had all three debug verifier entry classes, 16 KiB-compatible ARM64 ONNX Runtime/Java JNI/frontend LOAD segments and no recognition graphs or weights. Android packaging is verified; Android device inference is not.
+
 ## Remaining work
 
 For word alignment, the next stage must use the *named* checkpoint's official alignment-head mask (the bare model constructor does not load it); the mask does not affect this recognition test. Word alignment, WhisperJAV segmentation and transcript processing, oversized/ambiguous cases, large-v2 viability and on-device parity, actual Android inference, signed updates and project integration remain separate. No native KV-cache acceleration is established and no release preset/export is enabled.
-
