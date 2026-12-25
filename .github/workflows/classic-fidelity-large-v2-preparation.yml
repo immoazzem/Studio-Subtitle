@@ -1,0 +1,28 @@
+name: Fidelity large-v2 preparation (no weights)
+on:
+  push:
+    branches: ['qa/classic-fidelity-large-v2-preparation']
+    paths-ignore: ['**/*.md']
+permissions:
+  contents: read
+jobs:
+  contract:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - name: Exercise actual debug file-set stager
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/stage-classes"
+          javac -d "$RUNNER_TEMP/stage-classes" app/src/debug/java/com/studiosubtitle/FidelityBundleStage.java tools/classic-fidelity-large-v2-qa/host/StageCheck.java
+          java -cp "$RUNNER_TEMP/stage-classes" com.studiosubtitle.StageCheck
+      - name: Check target ABI, unique bytes and real ORT 64-bit external-data offset
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/target-env"
+          "$RUNNER_TEMP/target-env/bin/pip" -q install --only-binary=:all: 'onnx==1.20.1' 'onnxruntime==1.32.0'
+          "$RUNNER_TEMP/target-env/bin/python" tools/classic-fidelity-large-v2-qa/test_bundle.py -v
