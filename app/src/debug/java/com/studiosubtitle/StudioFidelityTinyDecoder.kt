@@ -54,6 +54,18 @@ internal object StudioFidelityTinyDecoder {
         require(computed == sha) { "Official fixture graph checksum mismatch." }
         return bytes
     }
+    private const val stageReserve = 64L * 1024 * 1024
+    private const val spaceCheckStride = 8L * 1024 * 1024
+
+    /** Filesystem capacity, not an estimate of Java/native RAM. Subtract only after checking
+     * the reserve: remaining + reserve can overflow when sizing a future large graph. */
+    internal fun requireStageSpace(remaining: Long, usable: Long) {
+        require(remaining >= 0)
+        check(usable >= stageReserve && remaining <= usable - stageReserve) {
+            "Cannot verify enough free device storage to stage this model and keep 64 MiB free."
+        }
+    }
+
     /** A real Tiny decoder graph is larger than a normal Android managed heap. Verify while
      * streaming to a private, distinct inode; ORT opens those exact bytes, not the mutable
      * source path. No full-weight Java byte array, graph substitution, or largeHeap setting. */
@@ -69,6 +81,10 @@ internal object StudioFidelityTinyDecoder {
         Files.createDirectories(dir)
         require(Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS))
         checkCancelled()
+        val stageDir = dir.toFile()
+        // Each graph gets a fresh measurement on the actual destination filesystem.
+        // An unlinked earlier graph can still occupy space while ORT has it mapped.
+        requireStageSpace(length, usableBytes(stageDir))
         val tmp = Files.createTempFile(dir, "weight-", ".partial")
         try {
             val hash = MessageDigest.getInstance("SHA-256")
@@ -76,11 +92,16 @@ internal object StudioFidelityTinyDecoder {
             Files.newInputStream(original, LinkOption.NOFOLLOW_LINKS).use { src ->
                 Files.newOutputStream(tmp).use { out ->
                     var remaining = length
+                    var sinceSpaceCheck = 0L
                     while (remaining > 0) {
                         checkCancelled()
+                        if (sinceSpaceCheck >= spaceCheckStride) {
+                            requireStageSpace(remaining, usableBytes(stageDir))
+                            sinceSpaceCheck = 0L
+                        }
                         val n = src.read(buf, 0, minOf(remaining,buf.size.toLong()).toInt())
                         require(n > 0) { "Truncated model graph." }
-                        hash.update(buf,0,n); out.write(buf,0,n); remaining -= n
+                        hash.update(buf,0,n); out.write(buf,0,n); remaining -= n; sinceSpaceCheck += n
                     }
                     require(src.read() == -1) { "The model graph grew while being verified." }
                 }
@@ -88,6 +109,7 @@ internal object StudioFidelityTinyDecoder {
             val actual = hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
             require(actual == expected) { "Official fixture graph checksum mismatch." }
             checkCancelled()
+            requireStageSpace(0, usableBytes(stageDir))
             return body(tmp.toFile())
         } finally { Files.deleteIfExists(tmp) }
     }

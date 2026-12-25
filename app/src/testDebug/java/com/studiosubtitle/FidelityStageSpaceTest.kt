@@ -82,4 +82,31 @@ class FidelityStageSpaceTest {
         assertEquals(src.length(), remainingQueries.firstOrNull())
         assertEquals(0L, remainingQueries.lastOrNull())
     }
+
+    @Test fun longSpaceBudgetRejectsOverflowAndUnknownMeasurements() {
+        val large = (1L shl 31) + 17
+        StudioFidelityTinyDecoder.requireStageSpace(large, large + reserve)
+        StudioFidelityTinyDecoder.requireStageSpace(Long.MAX_VALUE - reserve, Long.MAX_VALUE)
+        assertThrows(IllegalStateException::class.java) { StudioFidelityTinyDecoder.requireStageSpace(large,large + reserve - 1) }
+        assertThrows(IllegalStateException::class.java) { StudioFidelityTinyDecoder.requireStageSpace(Long.MAX_VALUE, Long.MAX_VALUE) }
+        assertThrows(IllegalStateException::class.java) { StudioFidelityTinyDecoder.requireStageSpace(0, -1) }
+    }
+
+    @Test fun targetSizedSparseInputIsStillRejectedBeforeStagingInTheTinyDiagnostic() {
+        val root = Files.createTempDirectory("fidelity-target-size").toFile()
+        try {
+            val sparse = File(root, "synthetic-size-only")
+            // Extends the logical length on the CI filesystem; no weights or data blocks written.
+            java.io.RandomAccessFile(sparse, "rw").use { it.setLength((1L shl 31) + 17) }
+            var probes = 0; var callbacks = 0
+            assertThrows(IllegalArgumentException::class.java) {
+                StudioFidelityTinyDecoder.withVerifiedFile(sparse,"0".repeat(64),192*1024*1024,{},{
+                    probes += 1; Long.MAX_VALUE
+                }) { callbacks += 1 }
+            }
+            assertEquals(0, probes)
+            assertEquals(0, callbacks)
+            assertFalse(File(root,".fidelity-verified-stage").exists())
+        } finally { root.deleteRecursively() }
+    }
 }
