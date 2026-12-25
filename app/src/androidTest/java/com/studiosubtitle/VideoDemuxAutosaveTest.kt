@@ -68,7 +68,20 @@ class VideoDemuxAutosaveTest {
         }
         val track = state.pick!!.tracks.single()
         ui.onNodeWithText(track.label).performClick()
-        ui.waitUntil(20_000) { vm.state.value.active?.mode==mode && !vm.state.value.running }
+        val opened=runCatching { ui.waitUntil(20_000) {
+            val after=vm.state.value
+            !after.running && (after.active?.mode==mode || after.error!=null)
+        } }
+        val after=vm.state.value
+        if(opened.isFailure || after.active?.mode!=mode) {
+            val rows=StudioStore(app).projects().filter { it.uri==uri.toString() }.map { it.mode.name }
+            val cause=Regex("(Component initialization failed|Native linkage failed): [A-Za-z0-9_.]+( \\([A-Za-z0-9_.]+\\))?").find(vm.debugLogToCopy())?.value
+            throw AssertionError("Synthetic track was offered and tapped but project did not open: " +
+                "mode=$mode, index=" + track.index + ", pickStillVisible=" + (after.pick!=null) +
+                ", running=" + after.running + ", downloading=" + after.downloading +
+                ", stage=" + after.stage + ", error=" + after.error + ", storedModes=$rows, component=$cause",
+                opened.exceptionOrNull())
+        }
     }
     private fun savedProject() = StudioStore(app).projects().single { it.title==inputName && it.mode==StudioMode.VIDEO }
     private fun tap(text:String) = ui.onNodeWithText(text).performScrollTo().performClick()
