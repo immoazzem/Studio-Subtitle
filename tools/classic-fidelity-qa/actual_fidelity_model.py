@@ -67,7 +67,9 @@ scope=dict(Path=Path,List=List,Tuple=Tuple,np=np,sf=sf,logger=logging.getLogger(
 exec(compile(ast.Module(body=[method],type_ignores=[]),'pinned Semantic adapter','exec'),scope)
 speech=np.fromfile(neutral,dtype='<f4')
 long=np.concatenate([speech,speech,np.zeros(480000,np.float32),speech,speech])
-cases=[('neutral-9s','scenes',speech),('neutral-long-silence','scenes',long),
+# Deterministic CC BY speech and digital silence only. No cut times are supplied to either detector.
+multiscene=np.concatenate([np.tile(speech,4),np.zeros(32*16000,np.float32),np.tile(speech,4)])
+cases=[('neutral-9s','scenes',speech),('neutral-long-silence','scenes',long),('neutral-multiscene-104s','scenes',multiscene),
        ('quiet-neutral','scenes',speech*.1),('true-silence','direct',np.zeros(32678,np.float32)),
        ('two-frame-audio','direct',speech[32000:32560]),('fractional-tail','direct',speech[:32769])]
 case_rows=[];native_rows=0;max_delta=0.
@@ -101,6 +103,8 @@ for name,mode,raw in cases:
     audio.astype('<f4').tofile(d/'source.f32')
     if name=='neutral-long-silence':
         assert hashlib.sha256((d/'source.f32').read_bytes()).hexdigest()=='a896ff28f8f8595f1fadd6fc9022d2abfcefab30e8725a6239e7080cc5c7fd0a'
+    if name=='neutral-multiscene-104s':
+        assert len(audio)==1664000 and hashlib.sha256((d/'source.f32').read_bytes()).hexdigest()=='e1e6ee85a492082525369726b6c61fa58f22a2ed9c139d231128231d527dfe0b'
     if mode=='direct':official_features(d,audio)
     else:
         meta=d/'semantic.json'

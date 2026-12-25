@@ -28,7 +28,7 @@ internal object FidelitySelectedGroupsCli {
         }
         StudioFidelityTinyDecoder.use(File(graphDir,"encoder.onnx"),File(graphDir,"decoder.onnx")){m->
             StudioFidelityTinyAligner.use(File(graphDir,"alignment.onnx"),File(graphDir,"multilingual.tiktoken")){a->
-                for(name in listOf("neutral-9s","neutral-long-silence")) {
+                for(name in listOf("neutral-9s","neutral-long-silence","neutral-multiscene-104s")) {
                     val pcm=floats(File(fb,"real/$name/source.f32").readBytes())
                     results[name]=StudioFidelitySelectedGroups.run(pcm,File(fb,"model/cmvn.ark"),
                         File(fb,"real/firered-offline.onnx"),m,a,lanes)
@@ -80,7 +80,15 @@ internal object FidelitySelectedGroupsCli {
                 cue.text==text(r[3])){"$name: stitched original-clock cue differs"};lastMs=cue.endMs}
             row("END")
             check(expectedGroups>0 && raw>0 && nw>0 && out.cues.isNotEmpty())
-            check(p.scenes.size==1 && expectedGroups==(if(name=="neutral-9s")2 else 8))
+            if(name=="neutral-multiscene-104s") {
+                val starts=p.scenes.map{it.slice.asrOffsetSeconds}
+                val groups=p.scenes.map{it.vad.groups.size};val kept=out.scenes.map{it.rows.size}
+                check(starts==listOf(0.0,36.064,67.554)) { "Unexpected source starts: $starts" }
+                check(groups[0]>0&&groups[1]==0&&groups[2]>0&&kept[0]>0&&kept[1]==0&&kept[2]>0)
+                check(out.cues.any{it.endMs<=36510} && out.cues.any{it.startMs>=67554})
+                check(out.cues.all{it.endMs<=36510 || it.startMs>=67554})
+                println("VERIFIED_MULTISCENE sourceSamples=1664000 starts=$starts groups=$groups kept=$kept sourceCuesMs=${out.cues.map{it.startMs to it.endMs}}")
+            } else check(p.scenes.size==1 && expectedGroups==(if(name=="neutral-9s")2 else 8))
             if(name=="neutral-long-silence")check(out.cues.any{it.startMs>=45_000})
             println("VERIFIED_SELECTED_GROUPS case=$name scenes=${p.scenes.size} groups=$expectedGroups windows=$windows raw=$raw committedIds=$tokenCount words=$nw cues=${out.cues.size} lastCueMs=$lastMs logprobRejected=$lp nonverbalRejected=$nv maxScoreDelta=$maxLP maxWordPDelta=$maxP export=false")
         }

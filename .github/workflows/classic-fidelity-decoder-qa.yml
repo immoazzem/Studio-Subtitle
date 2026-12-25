@@ -1,7 +1,7 @@
-name: Classic Fidelity detector-selected Tiny timeline QA
+name: Classic Fidelity multi-scene source-clock QA
 on:
   push:
-    branches: ['qa/classic-fidelity-selected-groups']
+    branches: ['qa/classic-fidelity-multiscene']
     paths-ignore: ['**/*.md']
 
 permissions:

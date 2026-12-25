@@ -29,10 +29,10 @@ def main(source, checkpoint, upstream, fixtures, out):
     model=whisper.load_model('tiny',device='cpu',download_root=str(checkpoint.parent)).float().eval()
     rows=[]
     def put(*fields):rows.append('\t'.join(map(str,fields)))
-    for name in ['neutral-9s','neutral-long-silence']:
+    for name in ['neutral-9s','neutral-long-silence','neutral-multiscene-104s']:
         d=fixtures/name
         with tempfile.TemporaryDirectory() as tmp:
-            count=[0,0,0]; files=[];tmp=Path(tmp)
+            count=[0,0,0]; files=[]; by_scene=[];tmp=Path(tmp)
             put('CASE',name)
             for line in (d/'scenes.tsv').read_text().splitlines():
                 i,start,end,first,last=line.split('\t');scene=d/('scene-'+i)
@@ -68,16 +68,25 @@ def main(source, checkpoint, upstream, fixtures, out):
                 assert len(w._last_full_results)==len(groups)
                 for s in kept:put('KEEP',s['start'],s['end'],s['avg_logprob'],b64(s['text']))
                 put('FILTERS',*w._filter_statistics.values())
+                by_scene.append((len(groups),len(kept)))
                 result=w._finalise(kept);w.transcribe=lambda *args,**kwargs:result
                 p=tmp/f'{i}.srt'; w.transcribe_to_srt('neutral.wav',p);files.append((p,float(start)))
             stitched=tmp/'all.srt';S().stitch(files,stitched); cues=list(srt.parse(stitched.read_text()))
             for s in cues:put('CUE',s.start//datetime.timedelta(milliseconds=1),s.end//datetime.timedelta(milliseconds=1),b64(s.content))
             assert count[0]>0 and count[2]>0 and cues
-            # The pinned detector demonstrably groups both recordings as ONE Semantic scene;
-            # the long silence creates eight FireRed groups, not a scene boundary.
-            expected=(1,2) if name=='neutral-9s' else (1,8)
-            assert (len(files),count[0])==expected,(name,len(files),count[0])
-            if name=='neutral-long-silence':assert any(s.start>=datetime.timedelta(seconds=45) for s in cues)
+            if name=='neutral-multiscene-104s':
+                # Measured reference ASR offsets include the vendor's sound-onset padding;
+                # these are assertions on detector OUTPUT, never segmentation input.
+                assert [t for _,t in files]==[0.,36.064,67.554],files
+                assert by_scene[0][0]>0 and by_scene[0][1]>0 and by_scene[1]==(0,0) and by_scene[2][0]>0 and by_scene[2][1]>0,by_scene
+                first_end=datetime.timedelta(seconds=36.51); late_start=datetime.timedelta(seconds=67.554)
+                assert any(c.end<=first_end for c in cues) and any(c.start>=late_start for c in cues)
+                assert all(c.end<=first_end or c.start>=late_start for c in cues),'Cue in the silent middle'
+                print('UPSTREAM_MULTISCENE source_seconds=104 groups_kept_per_scene=',by_scene,'source_CUE_ms=',[(c.start//datetime.timedelta(milliseconds=1),c.end//datetime.timedelta(milliseconds=1)) for c in cues],flush=True)
+            else:
+                expected=(1,2) if name=='neutral-9s' else (1,8)
+                assert (len(files),count[0])==expected,(name,len(files),count[0])
+                if name=='neutral-long-silence':assert any(s.start>=datetime.timedelta(seconds=45) for s in cues)
             print('SELECTED_REFERENCE',name,'scenes/groups/raw/words/cues',len(files),*count,len(cues),flush=True)
             put('END')
     out.write_text('\n'.join(rows)+'\n')
