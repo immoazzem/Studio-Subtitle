@@ -93,6 +93,10 @@ class VideoDemuxAutosaveTest {
         assertArrayEquals(StudioStore(app).audioFile(p).readBytes(),bytes(results.single()))
         return results.single()
     }
+    @Test fun freshInstallTrackSelectionOpensNeutralVideoBeforeAnyArchive() {
+        val uri=video("Fresh.Media.Probe.mp4")
+        ActivityScenario.launch(MainActivity::class.java).use { open(uri,StudioMode.VIDEO) }
+    }
     @Test fun ordinaryVideoPublishesBeforeRecognitionWithoutDuplicates() {
         val uri=video("Pipeline.Sample.mp4"); val before=bytes(uri)
         ActivityScenario.launch(MainActivity::class.java).use {
