@@ -1,0 +1,36 @@
+name: Fidelity offline checkpoint conversion
+on:
+  push:
+    branches: ['qa/classic-fidelity-checkpoint-conversion']
+    paths-ignore: ['**/*.md']
+permissions:
+  contents: read
+jobs:
+  conversion:
+    name: Offline source to ONNX · reproducibility and numerical parity
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - name: Check CLI before installing dependencies
+        run: python3.12 tools/classic-fidelity-large-v2-qa/test_conversion.py Entry -v
+      - name: Set up pinned source and CPU conversion runtime (no downloaded model)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/whisper"
+          git -C "$RUNNER_TEMP/whisper" fetch -q --depth 1 https://github.com/openai/whisper.git 5f86d1d86363843179951550570367b37c5d6f78
+          git -C "$RUNNER_TEMP/whisper" checkout -q --detach FETCH_HEAD
+          python3.12 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" -q install --only-binary=:all: 'torch==2.11.0' --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/venv/bin/pip" -q install --only-binary=:all: 'onnx==1.20.1' 'onnxruntime==1.32.0' 'numpy==2.2.6' tiktoken more-itertools tqdm numba
+      - name: Verify two independent exports, tamper rejection and all three real runtime outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          export WHISPER_SOURCE="$RUNNER_TEMP/whisper" PYTHONHASHSEED=0 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+          "$RUNNER_TEMP/venv/bin/python" tools/classic-fidelity-large-v2-qa/test_conversion.py -v
+          "$RUNNER_TEMP/venv/bin/python" tools/classic-fidelity-large-v2-qa/test_bundle.py -v
+          "$RUNNER_TEMP/venv/bin/python" tools/classic-fidelity-large-v2-qa/test_official.py -v
