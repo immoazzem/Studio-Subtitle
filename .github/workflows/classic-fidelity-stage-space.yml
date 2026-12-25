@@ -1,0 +1,41 @@
+name: Fidelity verified graph staging space
+on:
+  push:
+    branches: ['qa/classic-fidelity-device-preflight']
+    paths:
+      - 'app/src/debug/java/com/studiosubtitle/StudioFidelityTinyDecoder.kt'
+      - 'app/src/debug/java/com/studiosubtitle/FidelityStageSpace.java'
+      - 'app/src/testDebug/java/com/studiosubtitle/FidelityStageSpaceTest.kt'
+      - '.github/workflows/classic-fidelity-stage-space.yml'
+permissions:
+  contents: read
+jobs:
+  storage:
+    name: Real streamed loader, synthetic storage pressure (no weights)
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+      - name: Run the streamed-loader and unchanged project-entry guards
+        run: |
+          set -euo pipefail
+          python3 tools/classic-fidelity-project-qa/test_entry_contract.py
+          python3 tools/classic-fidelity-project-qa/test_heldout_evidence.py
+          bash gradlew -PskipNative :app:testDebugUnitTest --tests 'com.studiosubtitle.FidelityStageSpaceTest' --tests 'com.studiosubtitle.FidelityVerifiedFileTest'
+      - name: Report evidence without any model content
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for p in sorted(Path("app/build/test-results/testDebugUnitTest").glob("TEST-*Fidelity*Test.xml")):
+              r=ET.parse(p).getroot()
+              print(r.get("name"), "tests",r.get("tests"), "failed",r.get("failures"), "errors",r.get("errors"))
+              for t in r.findall("testcase"):
+                  print(t.get("name"), "failed" if t.find("failure") is not None else "passed")
+          PY

@@ -58,6 +58,7 @@ internal object StudioFidelityTinyDecoder {
      * streaming to a private, distinct inode; ORT opens those exact bytes, not the mutable
      * source path. No full-weight Java byte array, graph substitution, or largeHeap setting. */
     internal fun <T> withVerifiedFile(f: File, expected: String, limit: Int, checkCancelled: () -> Unit,
+                                      usableBytes: (File) -> Long = { it.usableSpace },
                                       body: (File) -> T): T {
         require(expected.matches(Regex("[0-9a-f]{64}")))
         val original = f.toPath().toAbsolutePath()
