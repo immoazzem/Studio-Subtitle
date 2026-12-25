@@ -53,12 +53,24 @@ internal object StudioFidelityProjectBridge {
             val segments = JSONArray()
             for((s,lp) in group.raw.segments) {
                 segments.put(JSONObject().put("groupStart",s.start).put("groupEnd",s.end).put("text",s.text)
-                    .put("tokens",JSONArray(s.tokens)).put("avgLogprob",lp))
+                    .put("id",s.id).put("seek",s.seek)
+                    .put("tokens",JSONArray(s.tokens)).put("avgLogprob",lp)
+                    .put("words",JSONArray().also { words ->
+                        for(w in s.words) words.put(JSONObject().put("start",w.start).put("end",w.end)
+                            .put("text",w.text).put("probability",w.prob))
+                    }))
             }
             raw.put(JSONObject().put("scene",group.scene).put("sceneAsrOffset",r.prepared.scenes[group.scene].slice.asrOffsetSeconds)
                 .put("groupOffset",group.start).put("groupEnd",group.end).put("segments",segments))
         }
-        return JSONObject().put("format",1).put("engine","fidelity-tiny-aggressive").put("export",false)
+        val spans=JSONArray()
+        for(scene in r.prepared.scenes) {
+            val sl=scene.slice
+            spans.put(JSONObject().put("start",sl.asrOffsetSeconds).put("end",sl.asrEndSeconds)
+                .put("firstSample",sl.startSample).put("lastSample",sl.endSample))
+        }
+        return JSONObject().put("sceneSpans",spans).put("logprobRejected",r.timeline.logprobRejected)
+            .put("nonverbalRejected",r.timeline.nonverbalRejected).put("format",1).put("engine","fidelity-tiny-aggressive").put("export",false)
             .put("sourceSamples",audio.size).put("scenes",r.prepared.scenes.size).put("rawGroups",raw).put("cues",cues)
     }
 }

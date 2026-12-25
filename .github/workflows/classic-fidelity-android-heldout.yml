@@ -1,0 +1,164 @@
+name: Fidelity Tiny held-out Android project differential
+on:
+  push:
+    branches: ['qa/classic-fidelity-android-heldout']
+    paths-ignore: ['**/*.md']
+permissions:
+  contents: read
+jobs:
+  emulator:
+    name: Android API 35 x86_64 · real project job and separately supplied Tiny graphs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      summary: ${{ steps.android.outputs.summary }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+      - name: Build real Android JNI frontends and tests (QA emulator ABI only)
+        run: |
+          set -euo pipefail
+          python3 tools/classic-fidelity-project-qa/test_entry_contract.py
+          python3 tools/classic-fidelity-project-qa/test_heldout_evidence.py
+          bash tools/classic-fidelity-project-qa/emulator-libs.sh
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/candidate.apk"
+          # Red control: identical candidate test APK and real inference, previous diagnostic writer only.
+          bridge=app/src/debug/java/com/studiosubtitle/StudioFidelityProjectBridge.kt
+          git fetch --quiet --depth=1 origin d27cf96e33059d239ed1acfa615dad8c6d6b1eec
+          git show "d27cf96e33059d239ed1acfa615dad8c6d6b1eec:$bridge" > "$bridge"
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/red-control.apk"
+          git restore -- "$bridge"
+          test -z "$(git diff -- "$bridge")"
+      - name: Start Android emulator; verify no model is bundled
+        run: |
+          set -euo pipefail
+          if unzip -Z1 "$RUNNER_TEMP/candidate.apk" | grep -Ei '\.(onnx|tiktoken|pt|ark)$'; then echo "Unexpected model packaged"; exit 1; fi
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          test -x "$manager"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/fidelity-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | avdmanager create avd -n fidelity -k "$image" --path "$ANDROID_AVD_HOME/fidelity.avd" --force
+          test -f "$ANDROID_AVD_HOME/fidelity.avd/config.ini"
+          printf '\nhw.ramSize=4096\nvm.heapSize=768\n' >> "$ANDROID_AVD_HOME/fidelity.avd/config.ini"
+          test -c /dev/kvm; sudo chown "$(id -u):$(id -g)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd fidelity -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'tail -50 "$RUNNER_TEMP/emulator.log" || true' ERR
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
+          adb shell input keyevent 82; adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0; adb shell settings put global animator_duration_scale 0
+          adb install -g "$RUNNER_TEMP/red-control.apk"
+          adb install -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell getprop ro.product.cpu.abi; adb shell getprop ro.build.version.sdk
+      - name: Use actual UI to verify missing/corrupt graph rejection and preservation of existing tracks
+        run: |
+          set -euo pipefail
+          for method in missingAssetsFromNewProject wrongGraphFromSavedEditorKeepsAllTracks; do
+            adb shell am instrument -w -e class "com.studiosubtitle.FidelityProjectEntryTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/test.log"
+            grep -E '^OK \(1 test\)' "$RUNNER_TEMP/test.log"
+          done
+      - name: Build six pinned QA assets; supply outside APK to the disposable test app
+        run: |
+          bash tools/classic-fidelity-project-qa/provision.sh "$RUNNER_TEMP/fidelity-assets"
+          set -euo pipefail
+          adb shell run-as com.studiosubtitle mkdir -p files/fidelity-tiny-models files/fidelity-test
+          for name in encoder.onnx decoder.onnx alignment.onnx multilingual.tiktoken cmvn.ark firered-offline.onnx; do
+            adb shell -T "run-as com.studiosubtitle sh -c 'cat > files/fidelity-tiny-models/$name'" < "$RUNNER_TEMP/fidelity-assets/graphs/$name"
+          done
+          adb shell -T "run-as com.studiosubtitle sh -c 'cat > files/fidelity-test/neutral.wav'" < "$RUNNER_TEMP/fidelity-assets/neutral.wav"
+      - name: Prove the prior real diagnostic had no raw word evidence (expected red)
+        run: |
+          set -euo pipefail
+          adb shell am instrument -w -e class com.studiosubtitle.FidelityProjectEntryTest#realSeparateGraphsAndCancellationKeepAllTracks com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/red-test.log" || true
+          grep -Fq 'Raw word evidence absent from real project diagnostic' "$RUNNER_TEMP/red-test.log"
+          grep -Fq 'Failures: 1' "$RUNNER_TEMP/red-test.log"
+          echo 'EXPECTED RED: previous real project diagnostic could not supply raw words for independent comparison'
+          adb install -r -g "$RUNNER_TEMP/candidate.apk"
+      - name: Real project action, original 9s positive + cancellation controls with the candidate
+        run: |
+          set -euo pipefail
+          adb shell am instrument -w -e class com.studiosubtitle.FidelityProjectEntryTest#realSeparateGraphsAndCancellationKeepAllTracks com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/short.log"
+          grep -E '^OK \(1 test\)' "$RUNNER_TEMP/short.log"
+      - name: Supply only the identical 94.5s licensed source recording to the test install
+        run: |
+          set -euo pipefail
+          assets="$RUNNER_TEMP/fidelity-assets"
+          "$assets/venv/bin/python" tools/classic-fidelity-decoder-qa/prepare_heldout.py "$assets/heldout.f32"
+          "$assets/venv/bin/python" - "$assets" <<'PY'
+          import hashlib, pathlib, sys
+          import numpy as np, soundfile as sf
+          prefix=pathlib.Path(sys.argv[1])
+          f=prefix/"heldout.wav"; data=np.fromfile(prefix/"heldout.f32", "<f4")
+          assert len(data)==1512000
+          sf.write(f,data,16000,subtype="PCM_16")
+          decoded,sr=sf.read(f,dtype="float32"); assert sr==16000
+          assert hashlib.sha256(decoded.astype("<f4").tobytes()).hexdigest()=="c20e39a25808d0deac1e0c898077966c09d376d182080040099e570ee53838f4"
+          PY
+          adb shell -T "run-as com.studiosubtitle sh -c 'cat > files/fidelity-test/heldout.wav'" < "$assets/heldout.wav"
+      - name: Read diagnostic produced by the actual 94.5s Android project action
+        id: android
+        run: |
+          set -euo pipefail
+          adb shell getprop dalvik.vm.heapgrowthlimit
+          adb shell am instrument -w -e class com.studiosubtitle.FidelityProjectEntryTest#heldoutFromSavedProject com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/heldout-test.log"
+          grep -E '^OK \(1 test\)' "$RUNNER_TEMP/heldout-test.log"
+          adb logcat -d -s FidelityQa:I '*:S'
+          adb exec-out run-as com.studiosubtitle cat files/fidelity-test/heldout-actual.json > "$RUNNER_TEMP/heldout-actual.json"
+          python3 tools/classic-fidelity-project-qa/heldout_evidence.py android "$RUNNER_TEMP/heldout-actual.json"
+  reference:
+    name: Independent pinned upstream · Linux ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    outputs:
+      summary: ${{ steps.oracle.outputs.summary }}
+    env:
+      STUDIO_FIDELITY_HELDOUT: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - name: Check out the previous held-out proof unmodified, not the candidate backend
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: 1d411014c9821004fcbfe431abe7ecfe1f459b22
+          path: pinned-reference
+      - name: Regenerate original reference for the exact held-out case
+        working-directory: pinned-reference
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1d411014c9821004fcbfe431abe7ecfe1f459b22
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless cmake ninja-build libsndfile1
+          bash tools/classic-fidelity-fbank-qa/run_host_qa.sh "$RUNNER_TEMP/fidelity-fbank"
+          bash tools/classic-fidelity-decoder-qa/run_host.sh "$RUNNER_TEMP/fidelity-tiny"
+          tiny="$RUNNER_TEMP/fidelity-tiny"; fb="$RUNNER_TEMP/fidelity-fbank"
+          "$tiny/venv/bin/python" tools/classic-fidelity-decoder-qa/selected_groups_reference.py "$tiny/whisper" "$tiny/tiny.pt" "$tiny/whisperjav" "$fb/real" "$tiny/selected.tsv"
+      - name: Extract ordered evidence from pinned PyTorch / WhisperJAV output only
+        id: oracle
+        run: python3 tools/classic-fidelity-project-qa/heldout_evidence.py reference "$RUNNER_TEMP/fidelity-tiny/selected.tsv"
+  compare:
+    name: Exact token / word / original-clock cue differential
+    needs: [emulator, reference]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - name: Compare complete retained sequences and exact timings; previous score tolerances unchanged
+        env:
+          ARM_REFERENCE: ${{ needs.reference.outputs.summary }}
+          ANDROID_RESULT: ${{ needs.emulator.outputs.summary }}
+        run: python3 tools/classic-fidelity-project-qa/heldout_evidence.py compare

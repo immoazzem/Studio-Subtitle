@@ -33,17 +33,24 @@ class FidelityProjectEntryTest {
             .putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
             .put("data".toByteArray()).putInt(2*n).array()
     }
-    private fun withProject(real:Boolean=false, existing:Boolean=true, exercise:(StudioViewModel,StudioProject,StudioStore)->Unit) {
+    private fun withProject(real:Boolean=false, existing:Boolean=true, fixture:String="neutral", exercise:(StudioViewModel,StudioProject,StudioStore)->Unit) {
         val store=StudioStore(app)
-        val original=File(app.cacheDir,"fidelity-${if(real)"licensed" else "empty"}-${existing}.wav")
-        if(real) File(app.filesDir,"fidelity-test/neutral.wav").copyTo(original,true) else original.writeBytes(wave())
+        val original=File(app.cacheDir,"fidelity-${if(real) fixture else "empty"}-${existing}.wav")
+        if(real) File(app.filesDir,"fidelity-test/$fixture.wav").copyTo(original,true) else original.writeBytes(wave())
         val uri=Uri.fromFile(original); val fp=store.fingerprint(uri); val mode=StudioMode.AUDIO
         val p=StudioProject(sha("$fp:0:${mode.name}"),uri.toString(), "Fidelity QA fixture",0,mode,fp,1L)
         store.save(p); original.copyTo(store.audioFile(p),true)
         val ja=listOf(Cue(80,760,"既存の字幕"));val raw=listOf(Cue(20,800,"元の字幕"));val en=listOf(Cue(80,760,"Saved edit"))
         if(existing) { store.saveCues(p.id,ja);store.saveRawJapanese(p.id,raw);store.saveEnglish(p.id,StudioEnglishTrack(studioCueFingerprint(ja),"test",0,en)) }
         fun trackBytes()=File(app.filesDir,"studio/projects").listFiles().orEmpty().filter{it.name.startsWith(p.id)}
-            .associate { it.name to it.readBytes().toList() }
+            .associate { f ->
+                val md=MessageDigest.getInstance("SHA-256")
+                f.inputStream().buffered().use { input ->
+                    val buf=ByteArray(32*1024)
+                    while(true) { val n=input.read(buf); if(n<0)break; md.update(buf,0,n) }
+                }
+                f.name to (f.length() to md.digest().toList())
+            }
         val before=trackBytes()
         app.getSharedPreferences("studio_notice_choice",0).edit().putBoolean("asked",true).commit()
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -92,6 +99,7 @@ class FidelityProjectEntryTest {
             val segs=groups.getJSONObject(i).getJSONArray("segments")
             for(j in 0 until segs.length()) ids+=segs.getJSONObject(j).getJSONArray("tokens").length()
         }
+        assertTrue("Raw word evidence absent from real project diagnostic", groups.getJSONObject(0).getJSONArray("segments").getJSONObject(0).has("words"))
         assertEquals(54,ids);assertEquals(8980L,cues.getJSONObject(1).getLong("endMs"))
         for(i in 0 until cues.length()){
             val cue=cues.getJSONObject(i);assertTrue(cue.getString("text").isNotBlank())
@@ -104,5 +112,29 @@ class FidelityProjectEntryTest {
         assertTrue(vm.state.value.info.orEmpty(),vm.state.value.info.orEmpty().contains("Cancelled"))
         assertArrayEquals(prior,history.readBytes())
         android.util.Log.i("FidelityQa","Android project completed 2 groups, 54 committed IDs, 2 original-clock cues; rerun cancelled, prior diagnostic and tracks retained.")
+    }
+
+    @Test fun heldoutFromSavedProject()=withProject(real=true,fixture="heldout"){vm,p,store->
+        assertEquals(0,app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP)
+        tap()
+        ui.waitUntil(1_200_000) { !vm.state.value.running }
+        assertNull(vm.state.value.error,vm.state.value.error)
+        val history=File(store.fidelityQaRoot(),"${p.id}.fidelity-tiny.json")
+        assertNotNull(StudioFidelityProjectHistory.read(store.fidelityQaRoot(),p.id))
+        val doc=JSONObject(history.readText())
+        assertEquals(1_512_000,doc.getInt("sourceSamples"))
+        assertFalse(doc.getBoolean("export"))
+        // Transport only AFTER a real saved project job. The app never receives gold words, cuts or captions.
+        val dir=File(app.filesDir,"fidelity-test")
+        history.copyTo(File(dir,"heldout-actual.json"),true)
+        // A stopped second attempt may not overwrite the previous bounded, private diagnostic.
+        val prior=history.readBytes()
+        tap()
+        ui.waitUntil(20_000){vm.state.value.stage.startsWith("Running Fidelity Tiny") && vm.state.value.running}
+        inst.runOnMainSync{vm.cancel()}
+        waitDone(vm)
+        assertTrue(vm.state.value.info.orEmpty(),vm.state.value.info.orEmpty().contains("Cancelled"))
+        assertArrayEquals(prior,history.readBytes())
+        android.util.Log.i("FidelityQa","94.5s project action completed; recomputing cancelled, previous diagnostic and original tracks retained. Java heap limit bytes="+Runtime.getRuntime().maxMemory())
     }
 }
