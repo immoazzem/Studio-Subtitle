@@ -239,4 +239,22 @@ class PairedTrackIdentityTest {
             assertTrue(marker.delete())
         }
     }
+
+    @Test fun androidTranslationValidationAcceptsPlainJapaneseAndRejectsAssStyleBeforeInference() {
+        val old = """(?i)</?(?:font|[bius])(?:\s[^<>]*)?>|\{\\[^{}]+}"""
+        val cause=runCatching { java.util.regex.Pattern.compile(old) }.exceptionOrNull()
+        assertTrue("The pinned pre-fix expression must fail on Android ICU",cause is java.util.regex.PatternSyntaxException)
+        var calls=0
+        val plain=StudioTranslation.translateCues(listOf(Cue(11,207,"朝です。","0010")),0){
+            calls++; "It is morning.".toByteArray()
+        }
+        assertEquals(Cue(11,207,"It is morning.","0010"),plain.single())
+        val invalid = runCatching {
+            StudioTranslation.translateCues(listOf(Cue(11,207,"{\\i1}朝です。")),0){
+                calls++; "Unexpected.".toByteArray()
+            }
+        }.exceptionOrNull()
+        assertTrue(invalid?.message,invalid is StudioTranslation.Failure && invalid.message.orEmpty().contains("Styled"))
+        assertEquals(1,calls)
+    }
 }

@@ -143,7 +143,9 @@ internal object StudioTranslation {
         return selected.asReversed()
     }
 
-    private val inlineMarkup = Regex("""(?i)</?(?:font|[bius])(?:\s[^<>]*)?>|\{\\[^{}]+}""")
+    // ICU (Android) treats a bare closing brace here as invalid regex syntax. A JVM-only test
+    // will compile it, but Android then fails to initialize all translation, even for plain text.
+    private val inlineMarkup = Regex("""(?i)</?(?:font|[bius])(?:\s[^<>]*)?>|\{\\[^{}]+\}""")
 
     private fun validateSource(text: String, id: Int): Int {
         if (text.length > maxCueBytes || text.isBlank() ||

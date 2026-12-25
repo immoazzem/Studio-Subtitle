@@ -380,8 +380,13 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 _state.update { it.copy(error = e.message ?: "This operation failed.") }
             }
             catch (e: LinkageError) {
-                outcome = "Native linkage failed: " + e.javaClass.simpleName
-                _state.update { it.copy(error = "The native engine could not load on this device. Use the ARM64 APK.") }
+                val nativeLoad = e is UnsatisfiedLinkError
+                outcome = if (nativeLoad) "Native linkage failed" else "Component initialization failed"
+                diagnostics.note(outcome + ": " + e.javaClass.simpleName +
+                    (e.cause?.let { " (" + it.javaClass.simpleName + ")" } ?: ""))
+                _state.update { it.copy(error = if (nativeLoad)
+                    "The native engine could not load on this device. Use the ARM64 APK."
+                    else "An app component could not initialize. Copy the debug log for details.") }
             }
             finally {
                 pauseGate.finish()
