@@ -1,7 +1,7 @@
-name: Classic Fidelity group + source timeline QA
+name: Classic Fidelity detector-selected Tiny timeline QA
 on:
   push:
-    branches: ['qa/classic-fidelity-group-timeline']
+    branches: ['qa/classic-fidelity-selected-groups']
     paths-ignore: ['**/*.md']
 
 permissions:
@@ -61,7 +61,7 @@ jobs:
         run: python3 scripts/verify-android-fidelity-tiny.py app/build/outputs/apk/debug/app-debug.apk
   real-tiny-arm:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -69,6 +69,16 @@ jobs:
       - name: Use native ARM64 host with CPU Java and JNI build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless cmake ninja-build
+          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless cmake ninja-build libsndfile1
+      - name: Generate independent reference with upstream Semantic and official FireRed
+        run: bash tools/classic-fidelity-fbank-qa/run_host_qa.sh "$RUNNER_TEMP/fidelity-fbank"
       - name: Compare real Tiny and the group/scene/file timeline with pinned WhisperJAV
         run: bash tools/classic-fidelity-decoder-qa/run_host.sh "$RUNNER_TEMP/fidelity-tiny"
+      - name: Verify full native detector → real Tiny → source-clock cues against independently selected upstream groups
+        run: |
+          set -euo pipefail
+          tiny="$RUNNER_TEMP/fidelity-tiny"; fb="$RUNNER_TEMP/fidelity-fbank"; qa=tools/classic-fidelity-decoder-qa
+          export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMBA_NUM_THREADS=1
+          "$tiny/venv/bin/python" "$qa/selected_groups_reference.py" "$tiny/whisper" "$tiny/tiny.pt" "$tiny/whisperjav" "$fb/real" "$tiny/selected.tsv"
+          cp="$tiny/decoder-host.jar:$tiny/ort-1.32.0.jar:$tiny/compiler/kotlin-stdlib-2.0.21.jar"
+          timeout 900s java -Xmx2048m -Djava.library.path="$tiny/native-logmel:$fb/native-fbank" -cp "$cp" com.studiosubtitle.FidelitySelectedGroupsCli "$tiny/gold" "$fb" "$tiny/selected.tsv"
