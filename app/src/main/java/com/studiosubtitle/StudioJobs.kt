@@ -1575,7 +1575,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 synchronized(store) {
-                    if (revisions[id] == rev) runCatching { store.saveCues(id, cues) }.onFailure {
+                    if (revisions[id] == rev) runCatching { store.saveCues(id, cues, verify = true) }.onFailure {
                         _state.update { s -> s.copy(error = "Could not autosave edits.") }
                     }
                 }
@@ -1674,7 +1674,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 if (audio) store.audioFile(p).inputStream().buffered().use { input ->
                     val b = ByteArray(128 * 1024)
                     while (true) { check(); val n = input.read(b); if (n < 0) break; out.write(b, 0, n) }
-                } else out.write((if (p.mode.subtitleOnly) Subtitle.projectSrt(s.cues, true) else Subtitle.srt(s.cues)).toByteArray(Charsets.UTF_8))
+                } else out.write(Subtitle.projectSrt(s.cues, preserveRecognizerSpacing = p.mode.subtitleOnly).toByteArray(Charsets.UTF_8))
             } ?: error("Could not open the export destination.")
             _state.update { it.copy(info = if (audio) "Audio saved." else "SRT exported.") }
         }

@@ -49,13 +49,14 @@ class PairedTrackIdentityTest {
     }
 
     /** The default constructor still uses native inference. This controlled translator only exists in androidTest. */
-    private class FixtureTranslator(var invalid: Boolean = false) : SavedTrackTranslator {
+    private class FixtureTranslator(var invalid: Boolean = false, var whenTranslating: (() -> Unit)? = null) : SavedTrackTranslator {
         override val modelName = "QA text-only provider"
         val requests = mutableListOf<StudioTranslation.Request>()
         override fun isReady(dir: File) = true
         override fun translate(model: File, source: List<Cue>, contextLines: Int, checkCancelled: () -> Unit,
                                progress: (Int, Int) -> Unit): List<Cue> =
             StudioTranslation.translateCues(source, contextLines, checkCancelled, progress) { r ->
+                whenTranslating?.invoke()
                 requests.add(r)
                 val t = when(r.source) {
                     "静かな朝です。" -> "It is a quiet morning."
@@ -88,7 +89,7 @@ class PairedTrackIdentityTest {
         val disk=StudioStore(app)
         // A BOM + UTF-16LE and CRLF must survive real exports verbatim, not a regenerated string.
         val raw=byteArrayOf(0xff.toByte(),0xfe.toByte())+source.removePrefix("\uFEFF").toByteArray(Charsets.UTF_16LE)
-        val input=File(app.cacheDir,"daily-edit-qa.srt").apply{writeBytes(raw)}
+        val input=File(app.cacheDir,"daily-edit-qa-${System.nanoTime()}.srt").apply{writeBytes(raw)}
         mounted(provider){ vm ->
             action(vm){vm.select(Uri.fromFile(input),StudioMode.SUBTITLE_ONLY)}
             val p=requireNotNull(vm.state.value.active)
@@ -114,6 +115,8 @@ class PairedTrackIdentityTest {
     @Test fun coldReopenExportsPairedTracksAndRejectsDamagedRetranslation() {
         val provider=FixtureTranslator(true)
         val disk=StudioStore(app)
+        if (prefs.getString("id",null) == null && InstrumentationRegistry.getArguments().getString("requireColdReopen") != "true")
+            editorTranslatesStoredJapaneseWithoutMediaOrModelAndKeepsRaw()
         val p=disk.projects().single{it.id==prefs.getString("id",null)}
         val raw=byteArrayOf(0xff.toByte(),0xfe.toByte())+source.removePrefix("\uFEFF").toByteArray(Charsets.UTF_16LE)
         mounted(provider){vm ->
@@ -158,5 +161,82 @@ class PairedTrackIdentityTest {
         val altered=old.mapIndexed{i,c->if(i==1)c.copy(endMs=c.endMs+1) else c}
         disk.saveCues(p.id,altered,true); disk.storeSubtitleImport(p,ids,src)
         assertEquals(altered,disk.loadCues(p.id))
+    }
+
+    @Test fun savedMediaTranscriptionPairsByProjectOrderAndRejectsChangedDiskRevision() {
+        val disk=StudioStore(app)
+        val missing=File(app.cacheDir,"never-created-source-qa.wav")
+        assertFalse(missing.exists())
+        val p=StudioProject("qa-saved-media-project", Uri.fromFile(missing).toString(), "Archive.wav",
+            0, StudioMode.AUDIO, "qa-media-source", 2L)
+        val saved=listOf(Cue(2501,4007,"静かな朝です。"),Cue(1027,3113,"青い空。"))
+        // Seed just the normal three project files as an already-completed ASR project. No ASR is run in this test.
+        disk.saveRawJapanese(p.id,saved); disk.saveCues(p.id,saved,true); disk.save(p)
+        val raw=disk.rawJapaneseSrt(p.id)!!.readBytes()
+        val provider=FixtureTranslator()
+        mounted(provider){vm->
+            action(vm){vm.open(p)}
+            action(vm){vm.translateEnglish(2)}
+            val english=requireNotNull(disk.loadEnglish(p.id))
+            assertEquals(saved.map{it.startMs to it.endMs},english.cues.map{it.startMs to it.endMs})
+            val ja=File(app.cacheDir,"media-project-ja.srt"); val en=File(app.cacheDir,"media-project-en.srt")
+            action(vm){vm.export(Uri.fromFile(ja),false)}; action(vm){vm.exportEnglish(Uri.fromFile(en))}
+            fun labels(bytes: ByteArray)=StudioSrtImport.parseProject(bytes).map{Triple(it.sourceId,it.startMs,it.endMs)}
+            assertEquals(listOf(Triple("1",2501L,4007L),Triple("2",1027L,3113L)),labels(ja.readBytes()))
+            assertEquals(labels(ja.readBytes()),labels(en.readBytes()))
+            // Simulate an independent autosave during translation. The stale in-memory source
+            // still matches, so only the committed-source check can protect the previous English.
+            val changed=saved.mapIndexed{i,c->if(i==0)c.copy(text="別の朝です。") else c}
+            provider.whenTranslating={disk.saveCues(p.id,changed,true)}
+            inst.runOnMainSync{vm.translateEnglish(2)}
+            ui.waitUntil(20_000){!vm.state.value.running && vm.state.value.error!=null}
+            assertTrue(vm.state.value.error.orEmpty().contains("Japanese track changed"))
+            assertEquals(english,disk.loadEnglish(p.id)); assertEquals(changed,disk.loadCues(p.id))
+            assertArrayEquals(raw,disk.rawJapaneseSrt(p.id)!!.readBytes())
+            assertFalse(missing.exists()); assertFalse(disk.audioFile(p).exists())
+        }
+    }
+
+    @Test fun holdReplacementAfterOneCueForExternalKill() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("interruptProof")=="true")
+        val disk=StudioStore(app)
+        val p=disk.projects().single{it.id==prefs.getString("id",null)}
+        val provider=FixtureTranslator()
+        val marker=File(app.cacheDir,"paired-qa-inflight")
+        var calls=0
+        provider.whenTranslating={
+            if (++calls==2) {
+                // One translated row is already in memory. The CI harness kills the real process here.
+                marker.writeText("one row complete; no replacement committed")
+                Thread.sleep(60_000L)
+                error("QA harness did not interrupt this process")
+            }
+        }
+        mounted(provider){vm->
+            action(vm){vm.open(p)}
+            ui.onNodeWithText("Update English").performScrollTo().performClick()
+            ui.waitUntil(15_000){marker.isFile}
+            Thread.sleep(60_000L)
+            fail("Expected the external Android force-stop")
+        }
+    }
+    @Test fun processDeathMidTranslationKeepsLastCompletePairAndRaw() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("interruptProof")=="true")
+        val disk=StudioStore(app)
+        val p=disk.projects().single{it.id==prefs.getString("id",null)}
+        val marker=File(app.cacheDir,"paired-qa-inflight")
+        assertTrue(marker.readText().startsWith("one row complete"))
+        mounted(FixtureTranslator()){vm->
+            action(vm){vm.open(p)}
+            assertTrue(vm.state.value.englishStale)
+            val en=requireNotNull(vm.state.value.englishTrack)
+            assertEquals(listOf("It is a quiet morning.","A blue sky."),en.cues.map{it.text})
+            assertEquals(listOf("雨の朝です。","青い空。"),vm.state.value.cues.map{it.text})
+            assertEquals(vm.state.value.cues.map{Triple(it.sourceId,it.startMs,it.endMs)},en.cues.map{Triple(it.sourceId,it.startMs,it.endMs)})
+            assertArrayEquals(byteArrayOf(0xff.toByte(),0xfe.toByte())+source.removePrefix("\uFEFF").toByteArray(Charsets.UTF_16LE),
+                disk.rawJapaneseSrt(p.id)!!.readBytes())
+            ui.onNodeWithText("Save previous English SRT").assertExists()
+            assertTrue(marker.delete())
+        }
     }
 }

@@ -41,11 +41,25 @@ jobs:
           adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          for method in importedSavedTrackKeepsOriginalIdentifiersAndOrderWhenExported editorTranslatesStoredJapaneseWithoutMediaOrModelAndKeepsRaw coldReopenExportsPairedTracksAndRejectsDamagedRetranslation identicalLegacyReimportRestoresOnlyProvableLabelsWithoutOverwritingEdits; do
+          for method in importedSavedTrackKeepsOriginalIdentifiersAndOrderWhenExported editorTranslatesStoredJapaneseWithoutMediaOrModelAndKeepsRaw coldReopenExportsPairedTracksAndRejectsDamagedRetranslation identicalLegacyReimportRestoresOnlyProvableLabelsWithoutOverwritingEdits savedMediaTranscriptionPairsByProjectOrderAndRejectsChangedDiskRevision; do
             adb shell am force-stop com.studiosubtitle
-            adb shell am instrument -w -e class "com.studiosubtitle.PairedTrackIdentityTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/paired-$method.log"
+            adb shell am instrument -w -e requireColdReopen true -e class "com.studiosubtitle.PairedTrackIdentityTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/paired-$method.log"
             grep -E '^OK \(1 test\)' "$RUNNER_TEMP/paired-$method.log"
           done
+          adb shell am force-stop com.studiosubtitle
+          adb shell am instrument -w -e interruptProof true -e class "com.studiosubtitle.PairedTrackIdentityTest#holdReplacementAfterOneCueForExternalKill" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/paired-interrupt.log" &
+          runner=$!
+          for t in $(seq 1 45); do
+            if adb shell run-as com.studiosubtitle test -f cache/paired-qa-inflight; then break; fi
+            sleep 1
+          done
+          adb shell run-as com.studiosubtitle test -f cache/paired-qa-inflight || { cat "$RUNNER_TEMP/paired-interrupt.log"; exit 1; }
+          adb shell am force-stop com.studiosubtitle
+          wait "$runner" || true
+          if adb shell pidof com.studiosubtitle; then echo "The translation process did not terminate"; exit 1; fi
+          echo "Android terminated after one replacement cue, before paired-track publication."
+          adb shell am instrument -w -e interruptProof true -e class "com.studiosubtitle.PairedTrackIdentityTest#processDeathMidTranslationKeepsLastCompletePairAndRaw" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/paired-recovery.log"
+          grep -E '^OK \(1 test\)' "$RUNNER_TEMP/paired-recovery.log"
       - name: Run and summarize all host unit tests
         run: |
           bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest
