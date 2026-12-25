@@ -135,6 +135,7 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
     val refresh = remember { Channel<Unit>(Channel.CONFLATED) }
     var sequence by remember { mutableIntStateOf(0) }
     var sampleCause by remember { mutableStateOf("") }
+    var sampleIntervalMs by remember { mutableLongStateOf(0L) }
     var showCores by remember { mutableStateOf(false) }
     LaunchedEffect(context, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -143,6 +144,7 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
             sample = null
             sequence = 0
             var cause = "Opened"
+            var previousSampleStart: Long? = null
             var previousCpu: Long? = null
             var previousWall: Long? = null
             var previousTopology: StudioCpuTopology.Snapshot? = null
@@ -151,6 +153,8 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
             ram.clear()
             while (true) {
                 val wall = SystemClock.elapsedRealtime()
+                val elapsedSinceSample = previousSampleStart?.let { (wall - it).coerceAtLeast(0L) } ?: 0L
+                previousSampleStart = wall
                 val stampCpu = Process.getElapsedCpuTime()
                 val lastWall = previousWall
                 val lastCpu = previousCpu
@@ -167,6 +171,7 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
                 previousTopology = result.topology
                 sample = result
                 sampleCause = cause
+                sampleIntervalMs = elapsedSinceSample
                 sequence++
                 studioCpuCapacityFraction(result.cpu, result.logicalCores)?.let {
                     cpu.add(it)
@@ -219,7 +224,9 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Every 3 seconds", color = Color(0xFFE4EFFA), style = MaterialTheme.typography.bodyMedium)
-                Text(if (s == null) "Taking the first sample…" else "Sample $sequence · $sampleCause",
+                val intervalLabel = if (sampleIntervalMs > 0)
+                    String.format(Locale.ROOT, " · %.2f s", sampleIntervalMs / 1000.0) else ""
+                Text(if (s == null) "Taking the first sample…" else "Sample $sequence · $sampleCause$intervalLabel",
                     color = Color(0xFFAFBDD0), style = MaterialTheme.typography.bodySmall)
             }
             TextButton(onClick = { refresh.trySend(Unit) }) { Text("Refresh", color = blue) }

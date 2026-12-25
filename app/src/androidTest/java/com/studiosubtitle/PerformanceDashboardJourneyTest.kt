@@ -48,14 +48,15 @@ class PerformanceDashboardJourneyTest {
         }
         fail("Not actionable: $label")
     }
-    private fun serial(cause: String, min: Int = 0): Int {
-        val exp = Regex("Sample ([0-9]+) · " + cause)
+    private data class Seen(val sequence: Int, val windowMs: Long?, val seenAt: Long)
+    private fun reading(cause: String, min: Int = 0): Seen {
+        val exp = Regex("Sample ([0-9]+) · " + cause + "(?: · ([0-9]+[.][0-9]+) s)?")
         val node = await("$cause newer than $min", 8_000L) {
             exp.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()?.let { n -> n > min } == true
         }
-        return listOfNotNull(node.text, node.contentDescription).firstNotNullOf {
-            exp.matchEntire(it.toString())?.groupValues?.get(1)?.toIntOrNull()
-        }
+        val m = listOfNotNull(node.text, node.contentDescription).firstNotNullOf { exp.matchEntire(it.toString()) }
+        return Seen(m.groupValues[1].toInt(), m.groupValues[2].toDoubleOrNull()?.let { Math.round(it * 1000) },
+            SystemClock.elapsedRealtime())
     }
 
     @Test fun nativeStatsOffersIndependentCoreCountAndMatrix() {
@@ -91,26 +92,36 @@ class PerformanceDashboardJourneyTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             tap("Stats")
             text("Every 3 seconds")
-            val first = serial("Opened")
-            // Measure consecutive full intervals, not how long the sheet took to open.
-            val previousAuto = serial("Auto", first)
-            val start = SystemClock.elapsedRealtime()
-            val auto = serial("Auto", previousAuto)
-            val elapsed = SystemClock.elapsedRealtime() - start
-            assertTrue("Expected a three-second cadence, observed " + elapsed, elapsed in 2_300..4_900)
+            val opened = reading("Opened")
+            assertNull(opened.windowMs)
+            val a = reading("Auto", opened.sequence)
+            val b = reading("Auto", a.sequence)
+            val c = reading("Auto", b.sequence)
+            assertEquals(a.sequence + 1, b.sequence)
+            assertEquals(b.sequence + 1, c.sequence)
+            // Assert actual monotonic acquisition windows (visible on screen), not the delivery interval
+            // of two Android accessibility events. Independently observe two complete cycles as a cross-check.
+            val windows = listOf(a, b, c).map { requireNotNull(it.windowMs) }
+            for (window in windows) assertTrue("Bad acquisition interval: $window ms", window in 2_950L..6_000L)
+            val observed = c.seenAt - a.seenAt
+            val sampled = windows[1] + windows[2]
+            assertTrue("Two observed cycles: $observed ms; sampled: $sampled ms",
+                kotlin.math.abs(observed - sampled) <= 1_650L && observed >= 4_500L)
             val refreshStart = SystemClock.elapsedRealtime()
             tap("Refresh")
-            val manual = serial("Refresh", auto)
-            assertTrue(manual > auto)
-            android.util.Log.i("StudioPerfQA", "Observed auto interval: " + elapsed + " ms; tap-to-sample: " +
-                (SystemClock.elapsedRealtime() - refreshStart) + " ms")
-            assertTrue("Manual refresh waited for the auto timer", SystemClock.elapsedRealtime() - refreshStart < 2_500)
+            val manual = reading("Refresh", c.sequence)
+            assertEquals(c.sequence + 1, manual.sequence)
+            val latency = manual.seenAt - refreshStart
+            android.util.Log.i("StudioPerfQA", "Acquisition windows ms: $windows; two observed cycles: $observed ms; tap-to-sample: $latency ms")
+            assertTrue("Manual refresh waited for the auto timer: $latency ms", latency < 2_500L)
             scenario.moveToState(Lifecycle.State.CREATED)
             SystemClock.sleep(3_300)
             scenario.moveToState(Lifecycle.State.RESUMED)
             // No background interval is treated as CPU activity; fresh baseline and sample sequence.
-            assertEquals(1, serial("Opened"))
-            assertTrue(serial("Auto", 1) >= 2)
+            val resumed = reading("Opened")
+            assertEquals(1, resumed.sequence)
+            assertNull(resumed.windowMs)
+            assertTrue(requireNotNull(reading("Auto", 1).windowMs) >= 2_950L)
         }
     }
 }
