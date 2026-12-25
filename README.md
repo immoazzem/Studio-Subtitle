@@ -43,7 +43,9 @@ Studio targets **ARM64 Android 9 or later**. The Galaxy S24 Ultra is the initial
 - **Stable builds:** Use an owner-signed stable APK when one is published. GitHub QA builds and signing-test artifacts are not substitutes for a stable install. See the [stable APK signing guide](docs/stable-apk-signing.md) for the one-time setup.
 - **Before updating:** Do not uninstall just to upgrade. Android normally updates in place when the APK has the same app ID and signing certificate and a higher version code. If the current installation uses a different certificate, Android may reject the update; export anything you need before considering a one-time uninstall. That can delete local projects and cached files.
 
-During transcription or translation, the job strip and Job Details show **Pause**, **Resume**, and **Stop**. Pause and Stop take effect at a safe checkpoint, so a native operation can take time to yield. The queue can also **Pause after this file**. Paused work does not survive a force-stop, and these controls do not manage model downloads.
+For a pausable media or translation task, use **Pause**, **Resume**, or **Stop** in the job strip or **Job details**. **Pausing…** means the request is waiting for the worker; **Paused** means it has reached a checkpoint. Native work is not guaranteed to stop in the middle of a decoder operation. The queue can also **Pause after this file**. Paused work does not survive a force-stop.
+
+Model downloads are separate. You can switch tabs or press Home and leave Android downloading. To stop, tap **Stop downloads → Discard unfinished** in the job strip or **Job details**. **Keep downloading** dismisses the prompt without changing the transfers. Files already verified stay installed; an unfinished file starts from the beginning the next time you choose **Pipeline → Download selected models**. This is not a byte-preserving manual pause. [Android transfer and task-control QA](docs/QA-MODEL-TRANSFER-CONTROLS.md).
 
 ## Storage and privacy
 
