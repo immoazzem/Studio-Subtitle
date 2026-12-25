@@ -44,6 +44,19 @@ jobs:
           set -o pipefail
           adb shell am instrument -w -e class com.studiosubtitle.PerformanceDashboardJourneyTest com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/performance-dashboard.log"
           grep -E '^OK \(2 tests\)' "$RUNNER_TEMP/performance-dashboard.log"
+          adb logcat -d -s StudioPerfQA:I
+          mkdir -p "$RUNNER_TEMP/dashboard-evidence"
+          for view in summary matrix; do
+            adb exec-out run-as com.studiosubtitle cat "cache/studio-perf-$view.png" > "$RUNNER_TEMP/dashboard-evidence/$view.png"
+            test "$(head -c 8 "$RUNNER_TEMP/dashboard-evidence/$view.png" | xxd -p)" = "89504e470d0a1a0a"
+          done
+      - name: Keep the two clean-emulator native screen captures
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-performance-dashboard
+          path: ${{ runner.temp }}/dashboard-evidence/*.png
+          retention-days: 3
+          if-no-files-found: error
       - name: Run and summarize all host unit tests
         if: always()
         run: |

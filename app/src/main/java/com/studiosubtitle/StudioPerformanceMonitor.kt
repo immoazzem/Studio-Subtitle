@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +38,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -45,7 +47,8 @@ import kotlin.math.roundToInt
 
 private data class PerfReading(
     val cpu: Double?, val logicalCores: Int?, val gpu: Int?, val pssMiB: Long?, val freeMiB: Long?, val totalMiB: Long?,
-    val level: Int?, val charging: String?, val batteryC: Double?, val thermal: String?
+    val level: Int?, val charging: String?, val batteryC: Double?, val thermal: String?,
+    val topology: StudioCpuTopology.Snapshot
 )
 
 internal fun studioCpuPercent(cpuMs: Long, wallMs: Long): Double? =
@@ -76,7 +79,24 @@ private fun thermalLabel(status: Int): String? = when (status) {
     else -> null
 }
 
-private fun readPerformance(context: Context, cpu: Double?, cachedPss: Long?, measurePss: Boolean): PerfReading {
+// These are optional, read-only kernel counters under the ordinary app UID. No shell or permissions.
+private fun firstLine(path: String): String? = runCatching {
+    File(path).bufferedReader().use { it.readLine() }
+}.getOrNull()
+
+private fun deviceTopology(prior: StudioCpuTopology.Snapshot?): StudioCpuTopology.Snapshot {
+    val base = "/sys/devices/system/cpu"
+    val rows = runCatching {
+        File("/proc/stat").bufferedReader().useLines { lines ->
+            lines.takeWhile { it.startsWith("cpu") }.take(4097).toList()
+        }
+    }.getOrElse { emptyList() }
+    return StudioCpuTopology.read(firstLine("$base/present"), firstLine("$base/online"), rows, prior) { id ->
+        firstLine("$base/cpu$id/cpufreq/scaling_cur_freq")?.trim()?.toLongOrNull()
+    }
+}
+
+private fun readPerformance(context: Context, cpu: Double?, prior: StudioCpuTopology.Snapshot?): PerfReading {
     val battery = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
     val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
     val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
@@ -90,7 +110,7 @@ private fun readPerformance(context: Context, cpu: Double?, cachedPss: Long?, me
         else -> when (plugged) { true -> "Plugged in"; false -> "On battery"; null -> null }
     }
     val logicalCores = Runtime.getRuntime().availableProcessors().takeIf { it > 0 }
-    val pss = if (measurePss) runCatching { Debug.getPss().takeIf { it > 0 }?.div(1024L) }.getOrNull() else cachedPss
+    val pss = runCatching { Debug.getPss().takeIf { it > 0 }?.div(1024L) }.getOrNull()
     val memory = runCatching {
         context.getSystemService(ActivityManager::class.java)?.let { manager ->
             ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
@@ -101,7 +121,7 @@ private fun readPerformance(context: Context, cpu: Double?, cachedPss: Long?, me
     }.getOrNull() else null
     return PerfReading(cpu, logicalCores, deviceGpuLoad(), pss, memory?.availMem?.div(1048576), memory?.totalMem?.div(1048576),
         if (scale > 0 && level in 0..scale) (level * 100.0 / scale).roundToInt() else null,
-        charging, temp.takeIf { it in -500..1500 }?.div(10.0), thermal)
+        charging, temp.takeIf { it in -500..1500 }?.div(10.0), thermal, deviceTopology(prior))
 }
 
 @Composable
@@ -112,42 +132,56 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
     val cpu = remember { mutableStateListOf<Float>() }
     val gpu = remember { mutableStateListOf<Float>() }
     val ram = remember { mutableStateListOf<Float>() }
+    val refresh = remember { Channel<Unit>(Channel.CONFLATED) }
+    var sequence by remember { mutableIntStateOf(0) }
+    var sampleCause by remember { mutableStateOf("") }
+    var showCores by remember { mutableStateOf(false) }
     LaunchedEffect(context, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // Neither a former foreground interval nor a stale tap is a new CPU baseline.
+            while (refresh.tryReceive().isSuccess) { /* discard off-screen requests */ }
             sample = null
-            var previousCpu = Process.getElapsedCpuTime()
-            var previousWall = SystemClock.elapsedRealtime()
-            var tick = 0
-            var pss: Long? = null
+            sequence = 0
+            var cause = "Opened"
+            var previousCpu: Long? = null
+            var previousWall: Long? = null
+            var previousTopology: StudioCpuTopology.Snapshot? = null
             cpu.clear()
             gpu.clear()
             ram.clear()
             while (true) {
+                val wall = SystemClock.elapsedRealtime()
                 val stampCpu = Process.getElapsedCpuTime()
-                val stampWall = SystemClock.elapsedRealtime()
-                val cpuLoad = if (tick > 0) studioCpuPercent(stampCpu - previousCpu, stampWall - previousWall) else null
-                previousCpu = stampCpu
-                previousWall = stampWall
-                val measurePss = tick % 3 == 0
-                val result = withContext(Dispatchers.IO) { readPerformance(context, cpuLoad, pss, measurePss) }
-                pss = result.pssMiB
+                val lastWall = previousWall
+                val lastCpu = previousCpu
+                val interval = if (lastWall == null) 0L else wall - lastWall
+                // An immediate second tap is not evidence of 0% CPU.
+                val cpuLoad = if (lastCpu != null && interval >= 250)
+                    studioCpuPercent(stampCpu - lastCpu, interval) else null
+                if (lastCpu == null || interval >= 250) {
+                    previousCpu = stampCpu
+                    previousWall = wall
+                }
+                val prev = previousTopology
+                val result = withContext(Dispatchers.IO) { readPerformance(context, cpuLoad, prev) }
+                previousTopology = result.topology
                 sample = result
+                sampleCause = cause
+                sequence++
                 studioCpuCapacityFraction(result.cpu, result.logicalCores)?.let {
                     cpu.add(it)
                     if (cpu.size > 24) cpu.removeAt(0)
-                }
+                } ?: cpu.clear()
                 result.gpu?.let {
                     gpu.add(it / 100f)
                     if (gpu.size > 24) gpu.removeAt(0)
-                }
-                if (result.gpu == null) gpu.clear()
-                if (result.pssMiB == null) ram.clear()
-                if (measurePss && result.pssMiB != null && (result.totalMiB ?: 0L) > 0) {
+                } ?: gpu.clear()
+                if (result.pssMiB != null && (result.totalMiB ?: 0L) > 0) {
                     ram.add((result.pssMiB.toFloat() / requireNotNull(result.totalMiB)).coerceIn(0f, 1f))
                     if (ram.size > 24) ram.removeAt(0)
-                }
-                tick++
-                delay(1000L)
+                } else ram.clear()
+                val wait = StudioCpuTopology.waitMs(wall, SystemClock.elapsedRealtime())
+                cause = if (withTimeoutOrNull(wait) { refresh.receive(); true } == true) "Refresh" else "Auto"
             }
         }
     }
@@ -181,12 +215,28 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
         val availableFraction = s?.freeMiB?.let { free ->
             s?.totalMiB?.takeIf { it > 0 }?.let { (free.toFloat() / it).coerceIn(0f, 1f) }
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Every 3 seconds", color = Color(0xFFE4EFFA), style = MaterialTheme.typography.bodyMedium)
+                Text(if (s == null) "Taking the first sample…" else "Sample $sequence · $sampleCause",
+                    color = Color(0xFFAFBDD0), style = MaterialTheme.typography.bodySmall)
+            }
+            TextButton(onClick = { refresh.trySend(Unit) }) { Text("Refresh", color = blue) }
+        }
+        Column {
+            Text(cores?.let { "$it logical CPU${if (it == 1) "" else "s"} available to this app" }
+                ?: "App CPU count unavailable", color = Color(0xFFF0F6FF), fontWeight = FontWeight.Medium)
+            TextButton(onClick = { showCores = !showCores }) {
+                Text(if (showCores) "Hide core matrix" else "Show core matrix", color = blue)
+            }
+            if (showCores && s != null) StudioCoreMatrix(s.topology)
+        }
         val tiles = listOf(
-            Metric("APP CPU", capacity?.let { "${(it * 100).roundToInt()}%" } ?: missing,
-                s?.cpu?.let { "${it.roundToInt()}% of one core before normalization" }
+            Metric("APP CPU", capacity?.let { "${(it * 100).roundToInt()}%" } ?: if (s != null) "Sampling…" else missing,
+                equivalents?.let { String.format(Locale.ROOT, "%.2f core equivalents · app share of available capacity", it) }
                     ?: "Share of available CPU capacity", blue, cpu.toList()),
-            Metric("CPU CORES", equivalents?.let { String.format(Locale.ROOT, "%.2f", it) } ?: missing,
-                "App core equivalents · ${cores?.toString() ?: "—"} logical available", blue),
+            Metric("CPU CORES", cores?.toString() ?: missing, "Logical CPUs available to this app · not busy cores", blue),
             Metric("DEVICE GPU", s?.gpu?.let { "$it%" } ?: missing,
                 if (s?.gpu == null) "No readable device counter" else "Device-wide · not app GPU", purple, gpu.toList()),
             Metric("APP RAM", s?.pssMiB?.let { "$it MiB" } ?: missing,
@@ -216,6 +266,38 @@ internal fun StudioPerformanceMonitor(modifier: Modifier = Modifier) {
                         }
                         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioCoreMatrix(snapshot: StudioCpuTopology.Snapshot) {
+    val muted = Color(0xFFAFBDD0)
+    if (snapshot.cores.isEmpty()) {
+        Text("Device CPU IDs unavailable", color = muted, style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    Text("Device-wide load; a policy clock is not a load reading.", color = muted,
+        style = MaterialTheme.typography.bodySmall)
+    if (snapshot.totalIds > snapshot.cores.size)
+        Text("Showing ${snapshot.cores.size} of ${snapshot.totalIds} device CPUs", color = muted,
+            style = MaterialTheme.typography.bodySmall)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 5.dp)) {
+        val cols = when { maxWidth >= 660.dp -> 4; maxWidth >= 440.dp -> 3; maxWidth >= 260.dp -> 2; else -> 1 }
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            snapshot.cores.chunked(cols).forEach { group ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    group.forEach { core ->
+                        val shape = RoundedCornerShape(9.dp)
+                        Column(Modifier.weight(1f).background(Color(0xFF1A283A), shape).padding(8.dp)) {
+                            Text("CPU ${core.id}", color = Color(0xFFA8CFFF), fontWeight = FontWeight.SemiBold)
+                            Text(core.loadText(), color = Color(0xFFEEF3F9), style = MaterialTheme.typography.bodySmall)
+                            core.clockText()?.let { Text(it, color = muted, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                    repeat(cols - group.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }

@@ -28,6 +28,17 @@ class PerformanceDashboardJourneyTest {
         } while (SystemClock.elapsedRealtime() < until)
         throw AssertionError("Missing visible dashboard control or reading: $label")
     }
+    private fun capture(name: String) {
+        // Only the clean test emulator and this app window, never a device or other package.
+        assertEquals("com.studiosubtitle", automation.rootInActiveWindow?.packageName?.toString())
+        val folder = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val bitmap = requireNotNull(automation.takeScreenshot())
+        try {
+            java.io.File(folder, "studio-perf-$name.png").outputStream().use {
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally { bitmap.recycle() }
+    }
     private fun text(label: String) = await(label) { it == label }
     private fun tap(label: String) {
         var node: AccessibilityNodeInfo? = text(label)
@@ -42,7 +53,9 @@ class PerformanceDashboardJourneyTest {
         val node = await("$cause newer than $min", 8_000L) {
             exp.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull()?.let { n -> n > min } == true
         }
-        return exp.matchEntire(node.text.toString())!!.groupValues[1].toInt()
+        return listOfNotNull(node.text, node.contentDescription).firstNotNullOf {
+            exp.matchEntire(it.toString())?.groupValues?.get(1)?.toIntOrNull()
+        }
     }
 
     @Test fun nativeStatsOffersIndependentCoreCountAndMatrix() {
@@ -50,10 +63,16 @@ class PerformanceDashboardJourneyTest {
             tap("Stats")
             text("Performance")
             text("Refresh")
-            await("Integer app-visible logical CPU count") { Regex("[1-9][0-9]* logical CPUs? available to this app").matches(it) }
+            val count = await("Integer app-visible logical CPU count") { Regex("[1-9][0-9]* logical CPUs? available to this app").matches(it) }
+            val label = listOfNotNull(count.text, count.contentDescription).first { it.contains("logical CPU") }.toString()
+            assertEquals(Runtime.getRuntime().availableProcessors(), label.substringBefore(' ').toInt())
+            android.util.Log.i("StudioPerfQA", label)
+            capture("summary")
             tap("Show core matrix")
             // Some vendors expose neither CPU IDs nor per-core counters. Never infer CPU0..N from the app count.
-            await("Actual OS core ID or honest unavailable state") { it.matches(Regex("CPU [0-9]+")) || it == "Device CPU IDs unavailable" }
+            val firstCore = await("Actual OS core ID or honest unavailable state") { it.matches(Regex("CPU [0-9]+")) || it == "Device CPU IDs unavailable" }
+            android.util.Log.i("StudioPerfQA", "Matrix first visible: " + (firstCore.text ?: firstCore.contentDescription))
+            capture("matrix")
             tap("Hide core matrix")
             text("Show core matrix")
         }
@@ -64,13 +83,19 @@ class PerformanceDashboardJourneyTest {
             tap("Stats")
             text("Every 3 seconds")
             val first = serial("Opened")
+            // Measure consecutive full intervals, not how long the sheet took to open.
+            val previousAuto = serial("Auto", first)
             val start = SystemClock.elapsedRealtime()
-            val auto = serial("Auto", first)
+            val auto = serial("Auto", previousAuto)
             val elapsed = SystemClock.elapsedRealtime() - start
-            assertTrue("Auto arrived too early: " + elapsed, elapsed >= 1_500)
+            assertTrue("Expected a three-second cadence, observed " + elapsed, elapsed in 2_300..4_900)
+            val refreshStart = SystemClock.elapsedRealtime()
             tap("Refresh")
             val manual = serial("Refresh", auto)
             assertTrue(manual > auto)
+            android.util.Log.i("StudioPerfQA", "Observed auto interval: " + elapsed + " ms; tap-to-sample: " +
+                (SystemClock.elapsedRealtime() - refreshStart) + " ms")
+            assertTrue("Manual refresh waited for the auto timer", SystemClock.elapsedRealtime() - refreshStart < 2_500)
             scenario.moveToState(Lifecycle.State.CREATED)
             SystemClock.sleep(3_300)
             scenario.moveToState(Lifecycle.State.RESUMED)
