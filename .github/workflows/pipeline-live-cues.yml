@@ -1,0 +1,81 @@
+name: Pipeline live Japanese cues QA
+on:
+  push:
+    branches: ['qa/pipeline-live-cues']
+    paths-ignore: ['**/*.md']
+permissions:
+  contents: read
+jobs:
+  android:
+    name: API 35 x86_64 · real Pipeline, staged speech groups
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+      - name: Check unchanged production catalog, all host tests and lint
+        run: |
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          docs=[E.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert docs
+          print('Unmodified-catalog host suite:', {k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')})
+          PY
+      - name: Build the isolated JNI fixture with the preinstalled x86_64 NDK
+        run: |
+          set -euo pipefail
+          python3 tools/pipeline-live-qa/stage-fixture.py
+          ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          out=app/build/generated/fidelity-emulator-jni/x86_64
+          mkdir -p "$out"
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" -Wall -Werror -fPIC -shared tools/pipeline-live-qa/staged_recognizer.c -o "$out/libstudiosubtitle_jni.so"
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Open Pipeline in the ordinary app, background it, return, and stop from a real checkpoint
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n fidelity -k "$image" --path "$ANDROID_AVD_HOME/fidelity.avd" --force
+          printf '\nhw.ramSize=3072\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/fidelity.avd/config.ini"
+          test -c /dev/kvm
+          launcher=("$ANDROID_HOME/emulator/emulator" -avd fidelity -no-window -no-audio -no-snapshot -no-boot-anim -partition-size 8192 -gpu swiftshader_indirect)
+          # Use existing KVM access on the disposable runner. Never change host or device permissions.
+          if test -w /dev/kvm; then "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          else sudo --preserve-env=ANDROID_HOME,ANDROID_AVD_HOME,ANDROID_SDK_ROOT,HOME "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 & fi
+          trap 'tail -25 "$RUNNER_TEMP/emulator.log" || true' ERR
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
+          adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          result=0
+          for case in ordinaryPipelineStreamsBeforeFinishAndCatchesUpAfterHome pauseAndStopFromPipelineKeepPreviousRawJapaneseEditsAndEnglish; do
+            adb shell pm clear com.studiosubtitle
+            adb shell am instrument -w -e pipelineFixture staged-jni -e class "com.studiosubtitle.PipelineLiveCueJourneyTest#$case" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/$case.log"
+            grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$case.log" || result=1
+            if [[ "$case" == ordinary* && "$result" == 0 ]]; then
+              adb exec-out run-as com.studiosubtitle cat cache/pipeline-live-neutral.png > "$RUNNER_TEMP/pipeline-live-neutral.png"
+              test "$(head -c 8 "$RUNNER_TEMP/pipeline-live-neutral.png" | xxd -p)" = "89504e470d0a1a0a"
+            fi
+          done
+          adb logcat -d -s StudioLiveQA:I | tee "$RUNNER_TEMP/proof.log"
+          test "$result" == 0
+          grep -Fq 'Observed Pipeline before finish:' "$RUNNER_TEMP/proof.log"
+          grep -Fq 'Stopped from acknowledged Pipeline pause:' "$RUNNER_TEMP/proof.log"
+      - name: Save the clean emulator's staged Pipeline view
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: pipeline-live-neutral
+          path: ${{ runner.temp }}/pipeline-live-neutral.png
+          retention-days: 3
+          if-no-files-found: error

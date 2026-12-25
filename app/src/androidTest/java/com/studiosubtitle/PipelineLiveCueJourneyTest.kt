@@ -1,0 +1,157 @@
+package com.studiosubtitle
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** Real activity, default project worker, recognition loop/byte parser and pause gate.
+ * Only the native detector/decoder replies and two model data descriptors are staged. */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class PipelineLiveCueJourneyTest {
+    @get:Rule val ui = createEmptyComposeRule()
+    private val ins get() = InstrumentationRegistry.getInstrumentation()
+    private val app get() = ins.targetContext.applicationContext as StudioApplication
+    private val vm get() = app.studio
+    private val disk get() = StudioStore(app)
+    private val project = StudioProject("pipeline-neutral", "", "Morning QA.wav", 0, StudioMode.AUDIO, "neutral-eight", 1)
+    private val first = "朝の光。"
+    private val second = "窓が開いた。"
+    private val third = "風が入る。"
+    private val existingJa = listOf(Cue(140, 550, "前の編集。", "078"))
+    private val existingEn = StudioEnglishTrack(studioCueFingerprint(existingJa), "previous", 0,
+        listOf(Cue(140, 550, "Earlier edit.", "078")))
+    private fun await(label: String, timeout: Long = 15_000, ready: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + timeout
+        while (!ready()) {
+            if (SystemClock.elapsedRealtime() >= end) throw AssertionError("Did not observe $label; stage=${vm.state.value.stage}, error=${vm.state.value.error}")
+            SystemClock.sleep(40)
+        }
+    }
+    private fun visible(label: String) {
+        val nodes = ui.onAllNodesWithText(label)
+        await("visible on current screen: $label", 7_000) { nodes.fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(label).assertIsDisplayed()
+    }
+    private fun tap(label: String) = ui.onNodeWithText(label).performClick()
+    private fun gate(i: Int) = File(disk.models, StudioModels.speech.name + ".allow" + i)
+    private fun release(i: Int) { gate(i).writeText("go") }
+    private fun stage(i: Int, total: Int) {
+        await("recognition group $i with $total completed lines") {
+            val s = vm.state.value
+            s.running && s.stage.contains("Chunk $i/3") && s.liveTranscript?.total == total
+        }
+    }
+    private fun data(): Map<String,List<Byte>> = File(app.filesDir,"studio/projects").listFiles().orEmpty()
+        .filter { it.name.startsWith(project.id + ".") && !it.name.endsWith(".json") }
+        .associate { it.name to it.readBytes().toList() }
+    private fun journey(saved: Boolean, body: () -> Unit) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("pipelineFixture") == "staged-jni")
+        assertEquals("x86_64", Build.SUPPORTED_ABIS.first())
+        assertTrue(disk.projects().isEmpty())
+        for ((key, m) in listOf("speech" to StudioModels.speech, "vad" to StudioModels.vad)) {
+            assertEquals("https://fixture.invalid/$key",m.url)
+            assertEquals(m.name.length.toLong(),m.bytes)
+            val target = File(disk.models,m.name)
+            assertFalse(target.exists())
+            target.writeText(m.name)
+        }
+        // Valid eight-second local 16 kHz mono PCM checkpoint; nobody's recording.
+        val n = 8 * 16000
+        val wav = ByteBuffer.allocate(44 + 2*n).order(ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray()).putInt(36+2*n).put("WAVEfmt ".toByteArray()).putInt(16)
+            .putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
+            .put("data".toByteArray()).putInt(2*n).array()
+        val source = File(app.cacheDir,project.title).apply { writeBytes(wav) }
+        val p = project.copy(uri = Uri.fromFile(source).toString())
+        disk.save(p); disk.audioFile(p).writeBytes(wav)
+        if (saved) {
+            disk.saveRawJapanese(p.id, listOf(Cue(80, 600, "元の字幕。")))
+            disk.saveCues(p.id, existingJa, true); disk.saveEnglish(p.id, existingEn)
+        }
+        app.getSharedPreferences("studio_notice_choice",0).edit().putBoolean("asked",true).commit()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            try {
+                await("fixture project and verified-size model placeholders") {
+                    vm.state.value.projects.any { it.id == p.id } && vm.state.value.modelsReady
+                }
+                ui.onNodeWithContentDescription("Open latest project").performClick()
+                await("the ordinary project screen") { vm.state.value.active == p && !vm.state.value.running }
+                if (saved) {
+                    ui.onNodeWithContentDescription("Project tools").performClick()
+                    tap("Transcribe again"); tap("Run again")
+                } else ui.onNodeWithText("Transcribe saved audio").performScrollTo().performClick()
+                stage(1, 0)
+                tap("Pipeline"); visible("STUDIO SUBTITLE / SETTINGS")
+                body()
+            } finally {
+                // Never leave a held test response running on assertion failure.
+                (1..3).forEach(::release)
+            }
+        }
+    }
+
+    @Test fun ordinaryPipelineStreamsBeforeFinishAndCatchesUpAfterHome() = journey(false) {
+        release(1); stage(2,1)
+        Log.i("StudioLiveQA","Production first-pass callback has one cue; group 2 is gated, ordinary Pipeline selected.")
+        visible(first); visible("00:00:01.000"); visible("1 recognized · first-pass preview, before cleanup")
+        visible("33%"); ui.onNodeWithText(second).assertDoesNotExist()
+        assertTrue(ins.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+        fun away(): Boolean = ins.uiAutomation.rootInActiveWindow?.packageName?.toString()?.let { it != app.packageName } == true
+        await("launcher foreground") { away() }
+        release(2); stage(3,2)
+        assertTrue("App returned to foreground before the second callback",away())
+        app.startActivity(requireNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        await("app returned") { ins.uiAutomation.rootInActiveWindow?.packageName?.toString() == app.packageName }
+        visible("STUDIO SUBTITLE / SETTINGS"); visible("2 recognized · first-pass preview, before cleanup")
+        visible(second); visible(first); visible("00:00:03.000"); visible("66%")
+        val top = ui.onNodeWithText(second).fetchSemanticsNode().boundsInRoot.top
+        assertTrue("Newest cue must be above earlier cues", top < ui.onNodeWithText(first).fetchSemanticsNode().boundsInRoot.top)
+        val shot = requireNotNull(ins.uiAutomation.takeScreenshot())
+        File(app.cacheDir,"pipeline-live-neutral.png").outputStream().use { assertTrue(shot.compress(Bitmap.CompressFormat.PNG,100,it)) }
+        shot.recycle()
+        release(3); await("successful completion") { !vm.state.value.running }
+        assertNull(vm.state.value.error); assertNull(vm.state.value.liveTranscript)
+        ui.onNodeWithText("LIVE JAPANESE").assertDoesNotExist()
+        val expected = listOf(Cue(1000,1300,first),Cue(3000,3300,second),Cue(5000,5300,third))
+        assertEquals(expected,disk.loadCues(project.id))
+        val raw = StudioSrtImport.parseProject(requireNotNull(disk.rawJapaneseSrt(project.id)).readBytes())
+        assertEquals(expected,raw.map { it.copy(sourceId=null) })
+        assertNull(disk.loadEnglish(project.id))
+        assertFalse(vm.debugLogToCopy().contains(first))
+        Log.i("StudioLiveQA","Observed Pipeline before finish: 1 cue / 33%, then 2 cues / 66% after Home; newest first with exact timestamps; three final raw and edited cues, no stored preview.")
+    }
+
+    @Test fun pauseAndStopFromPipelineKeepPreviousRawJapaneseEditsAndEnglish() = journey(true) {
+        val before = data()
+        assertTrue("Need original, saved Japanese and English on disk", before.size >= 3)
+        release(1); stage(2,1); visible(first)
+        tap("Pause"); visible("Pausing…")
+        release(2); await("acknowledged checkpoint pause") { vm.state.value.jobControl == StudioJobControl.PAUSED }
+        visible("Paused"); visible(first); ui.onNodeWithText(second).assertDoesNotExist()
+        assertEquals(1, vm.state.value.liveTranscript?.total)
+        tap("Stop"); await("stopped from acknowledged pause") { !vm.state.value.running }
+        assertTrue(vm.state.value.info.orEmpty().contains("cancelled",ignoreCase=true)); assertNull(vm.state.value.error)
+        assertNull(vm.state.value.liveTranscript); ui.onNodeWithText("LIVE JAPANESE").assertDoesNotExist()
+        assertEquals(before,data()); assertEquals(existingJa,disk.loadCues(project.id)); assertEquals(existingEn,disk.loadEnglish(project.id))
+        assertFalse(vm.debugLogToCopy().contains(first))
+        Log.i("StudioLiveQA","Stopped from acknowledged Pipeline pause: first cue was visible, second was not published; raw, edited Japanese and earlier English remained byte-identical.")
+    }
+}

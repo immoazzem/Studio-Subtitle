@@ -1,0 +1,66 @@
+// Isolated API 35 x86_64 instrumentation fixture, never part of an app source set.
+// The real NativeAsr Kotlin loop, grouping, byte parser, progress and cue callbacks still run.
+#include <jni.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define F(name) Java_com_studiosubtitle_NativeAsr_##name
+typedef struct { char path[PATH_MAX]; int group; } Fixture;
+
+static void fail(JNIEnv *env, const char *s) {
+    jclass error = (*env)->FindClass(env, "java/lang/IllegalStateException");
+    if (error) (*env)->ThrowNew(env, error, s);
+}
+
+JNIEXPORT jlong JNICALL F(openVad)(JNIEnv *env, jobject self, jstring path) { return 1; }
+JNIEXPORT void JNICALL F(closeVad)(JNIEnv *env, jobject self, jlong handle) {}
+JNIEXPORT jfloatArray JNICALL F(detectWithSettings)(JNIEnv *env, jobject self, jlong handle,
+        jfloatArray audio, jfloat threshold, jfloat speech, jfloat silence) {
+    if ((*env)->GetArrayLength(env, audio) != 8 * 16000) {
+        fail(env, "Expected the eight-second neutral QA checkpoint"); return NULL;
+    }
+    // Three isolated half-second regions. Production grouping adds its normal 100 ms padding.
+    const jfloat spans[] = {1, 1.5f, 3, 3.5f, 5, 5.5f};
+    jfloatArray out = (*env)->NewFloatArray(env, 6);
+    if (out) (*env)->SetFloatArrayRegion(env, out, 0, 6, spans);
+    return out;
+}
+JNIEXPORT jlong JNICALL F(openWhisper)(JNIEnv *env, jobject self, jstring path, jint threads) {
+    Fixture *f = calloc(1, sizeof *f);
+    if (!f) { fail(env, "No space for QA session"); return 0; }
+    const char *p = (*env)->GetStringUTFChars(env, path, NULL);
+    if (!p) { free(f); return 0; }
+    int n = snprintf(f->path, sizeof f->path, "%s", p);
+    (*env)->ReleaseStringUTFChars(env, path, p);
+    if (n < 0 || n >= (int)sizeof f->path) { free(f); fail(env, "QA path too long"); return 0; }
+    return (jlong)(intptr_t)f;
+}
+JNIEXPORT void JNICALL F(closeWhisper)(JNIEnv *env, jobject self, jlong handle) { free((void *)(intptr_t)handle); }
+JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, jfloatArray audio) {
+    static const char *lines[] = {"朝の光。", "窓が開いた。", "風が入る。"};
+    Fixture *f = (Fixture *)(intptr_t)handle;
+    int i = ++f->group;
+    if (i > 3 || (*env)->GetArrayLength(env, audio) != 11200) { fail(env, "Unexpected QA group"); return NULL; }
+    char gate[PATH_MAX + 16];
+    snprintf(gate, sizeof gate, "%s.allow%d", f->path, i);
+    // Release files are local to this synthetic model directory, created only by the test.
+    // No sleeps are used by app code or to assume the UI has updated.
+    for (int retry = 0; access(gate, F_OK) != 0; ++retry) {
+        if (errno != ENOENT || retry >= 3000) { fail(env, "Timed out waiting for staged decoder release"); return NULL; }
+        usleep(20000);
+    }
+    // The x86_64 QA ABI is little-endian. One raw segment, 10..40 centiseconds, no token rows.
+    int32_t count = 1, length = (int32_t)strlen(lines[i-1]), tokens = 0;
+    int64_t start = 10, end = 40;
+    jbyte bytes[128];
+    memcpy(bytes, &count, 4); memcpy(bytes+4, &start, 8); memcpy(bytes+12, &end, 8);
+    memcpy(bytes+20, &length, 4); memcpy(bytes+24, lines[i-1], length); memcpy(bytes+24+length, &tokens, 4);
+    jbyteArray out = (*env)->NewByteArray(env, 28+length);
+    if (out) (*env)->SetByteArrayRegion(env, out, 0, 28+length, bytes);
+    return out;
+}
