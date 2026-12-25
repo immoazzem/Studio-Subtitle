@@ -343,7 +343,8 @@ fun StudioApp(vm: StudioViewModel) {
                             } else null,
                             onShareFormat = ::shareFormattedFile, subtitleActions = translationActions)
                     }
-                    if (overlay) ModalBottomSheet(onDismissRequest = { overlay = false }) {
+                    if (overlay) ModalBottomSheet(onDismissRequest = { overlay = false },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
                         Column(Modifier.fillMaxWidth().heightIn(max = 620.dp).verticalScroll(rememberScrollState())
                             .padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
                             StudioPerformanceMonitor()
@@ -454,7 +455,8 @@ fun StudioApp(vm: StudioViewModel) {
             confirmButton = { TextButton(onClick = { deleteWav = false; vm.deleteExtractedWav(project.id) }, enabled = available) { Text("Delete WAV") } },
             dismissButton = { TextButton(onClick = { deleteWav = false }) { Text("Cancel") } },
         )
-        if (overlay && !studioEditorVisible) ModalBottomSheet(onDismissRequest = { overlay = false }) {
+        if (overlay && !studioEditorVisible) ModalBottomSheet(onDismissRequest = { overlay = false },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             Column(Modifier.fillMaxWidth().heightIn(max = 620.dp).verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp).padding(bottom = 14.dp)) {
                 StudioPerformanceMonitor()

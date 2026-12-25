@@ -67,11 +67,20 @@ class PerformanceDashboardJourneyTest {
             val label = listOfNotNull(count.text, count.contentDescription).first { it.contains("logical CPU") }.toString()
             assertEquals(Runtime.getRuntime().availableProcessors(), label.substringBefore(' ').toInt())
             android.util.Log.i("StudioPerfQA", label)
+            // The short phone viewport should open the actual metrics, not half a background screen.
+            text("DEVICE GPU")
+            text("APP RAM")
             capture("summary")
             tap("Show core matrix")
             // Some vendors expose neither CPU IDs nor per-core counters. Never infer CPU0..N from the app count.
             val firstCore = await("Actual OS core ID or honest unavailable state") { it.matches(Regex("CPU [0-9]+")) || it == "Device CPU IDs unavailable" }
             android.util.Log.i("StudioPerfQA", "Matrix first visible: " + (firstCore.text ?: firstCore.contentDescription))
+            if (!listOfNotNull(firstCore.text, firstCore.contentDescription).any { it.toString() == "Device CPU IDs unavailable" }) {
+                val load = await("Visible measured core load or truthful unavailable value") {
+                    it == "Load unavailable" || it == "Sampling…" || it == "Offline" || it.matches(Regex("[0-9]{1,3}% busy"))
+                }
+                android.util.Log.i("StudioPerfQA", "Visible core reading: " + (load.text ?: load.contentDescription))
+            }
             capture("matrix")
             tap("Hide core matrix")
             text("Show core matrix")
