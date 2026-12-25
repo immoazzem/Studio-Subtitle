@@ -63,6 +63,8 @@ internal fun StudioPipelineWorkspace(
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Show the active worker's first-pass preview before the preset controls.
+                state.liveTranscript?.let { StudioLiveTranscriptCard(it) }
                 OutlinedCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         PresetStage("CURRENT PIPELINE")

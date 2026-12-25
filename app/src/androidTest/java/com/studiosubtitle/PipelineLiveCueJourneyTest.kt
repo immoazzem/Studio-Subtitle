@@ -127,7 +127,11 @@ class PipelineLiveCueJourneyTest {
         val shot = requireNotNull(ins.uiAutomation.takeScreenshot())
         File(app.cacheDir,"pipeline-live-neutral.png").outputStream().use { assertTrue(shot.compress(Bitmap.CompressFormat.PNG,100,it)) }
         shot.recycle()
-        release(3); await("successful completion") { !vm.state.value.running }
+        tap("Pause"); visible("Pausing…"); release(3)
+        await("final response paused before it is published") { vm.state.value.jobControl == StudioJobControl.PAUSED }
+        visible("Paused"); assertEquals(2, vm.state.value.liveTranscript?.total)
+        ui.onNodeWithText(third).assertDoesNotExist()
+        tap("Resume"); await("successful completion after Resume") { !vm.state.value.running }
         assertNull(vm.state.value.error); assertNull(vm.state.value.liveTranscript)
         ui.onNodeWithText("LIVE JAPANESE").assertDoesNotExist()
         val expected = listOf(Cue(1000,1300,first),Cue(3000,3300,second),Cue(5000,5300,third))
@@ -136,10 +140,11 @@ class PipelineLiveCueJourneyTest {
         assertEquals(expected,raw.map { it.copy(sourceId=null) })
         assertNull(disk.loadEnglish(project.id))
         assertFalse(vm.debugLogToCopy().contains(first))
-        Log.i("StudioLiveQA","Observed Pipeline before finish: 1 cue / 33%, then 2 cues / 66% after Home; newest first with exact timestamps; three final raw and edited cues, no stored preview.")
+        Log.i("StudioLiveQA","Observed Pipeline before finish: 1 cue / 33%, then 2 cues / 66% after Home; newest first with exact timestamps; Resume admitted the held third response; three final raw and edited cues, no stored preview.")
     }
 
     @Test fun pauseAndStopFromPipelineKeepPreviousRawJapaneseEditsAndEnglish() = journey(true) {
+        visible("Waiting for the first recognized line…")
         val before = data()
         assertTrue("Need original, saved Japanese and English on disk", before.size >= 3)
         release(1); stage(2,1); visible(first)
