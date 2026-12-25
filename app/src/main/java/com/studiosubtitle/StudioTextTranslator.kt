@@ -3,11 +3,20 @@ package com.studiosubtitle
 import kotlinx.coroutines.CancellationException
 import java.io.File
 
+internal interface SavedTrackTranslator {
+    val modelName: String
+    fun isReady(dir: File): Boolean
+    fun translate(model: File, source: List<Cue>, contextLines: Int,
+                  checkCancelled: () -> Unit, progress: (Int, Int) -> Unit): List<Cue>
+}
+
 /** Dedicated text-only inference; media and the speech recognizer are never opened here. */
-internal object StudioTextTranslator {
+internal object StudioTextTranslator : SavedTrackTranslator {
+    override val modelName get() = StudioTranslationModel.file.name
+    override fun isReady(dir: File) = StudioModels.isReady(dir, StudioTranslationModel.file)
     private val loadNative by lazy { System.loadLibrary("studiosubtitle_translate") }
 
-    fun translate(
+    override fun translate(
         model: File,
         source: List<Cue>,
         contextLines: Int,

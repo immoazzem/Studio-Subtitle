@@ -312,7 +312,8 @@ fun StudioApp(vm: StudioViewModel) {
                             saving = s.savingSubtitleCue,
                             onSaveCue = { index, expected, text, complete ->
                                 vm.saveSubtitleCue(project.id, index, expected, text, complete)
-                            }, translationActions = translationActions)
+                            }, onSaveOriginal = if (s.hasRawJapanese) { { saveRaw.launch(shortName + ".raw.ja.srt") } } else null,
+                            translationActions = translationActions)
                     }
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (editorVisible) {

@@ -41,10 +41,10 @@ jobs:
           adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          for method in importedSavedTrackKeepsOriginalIdentifiersAndOrderWhenExported; do
+          for method in importedSavedTrackKeepsOriginalIdentifiersAndOrderWhenExported editorTranslatesStoredJapaneseWithoutMediaOrModelAndKeepsRaw coldReopenExportsPairedTracksAndRejectsDamagedRetranslation identicalLegacyReimportRestoresOnlyProvableLabelsWithoutOverwritingEdits; do
             adb shell am force-stop com.studiosubtitle
-            adb shell am instrument -w -e class "com.studiosubtitle.PairedTrackIdentityTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/demux-$method.log"
-            grep -E '^OK \(1 test\)' "$RUNNER_TEMP/demux-$method.log"
+            adb shell am instrument -w -e class "com.studiosubtitle.PairedTrackIdentityTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/paired-$method.log"
+            grep -E '^OK \(1 test\)' "$RUNNER_TEMP/paired-$method.log"
           done
       - name: Run and summarize all host unit tests
         run: |

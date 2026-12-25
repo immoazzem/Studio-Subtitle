@@ -14,7 +14,7 @@ data class StudioEnglishTrack(
 }
 
 internal fun studioTranslatableCues(cues: List<Cue>): List<Cue> =
-    cues.filter { it.startMs >= 0 && it.endMs > it.startMs && it.text.isNotBlank() }.sortedBy { it.startMs }
+    cues.filter { it.startMs >= 0 && it.endMs > it.startMs && it.text.isNotBlank() }
 
 internal fun studioCueFingerprint(cues: List<Cue>): String {
     val hash = MessageDigest.getInstance("SHA-256")
@@ -26,7 +26,15 @@ internal fun studioCueFingerprint(cues: List<Cue>): String {
     }
     val source = studioTranslatableCues(cues)
     add(source.size.toLong())
+    // Preserve the original digest of legacy, chronologically stored projects without IDs.
+    val identified = source.any { it.sourceId != null }
+    if (identified) add(-1L)
     for (cue in source) {
+        if (identified) {
+            val id = cue.sourceId?.toByteArray(Charsets.US_ASCII)
+            add(id?.size?.toLong() ?: -1L)
+            if (id != null) hash.update(id)
+        }
         add(cue.startMs)
         add(cue.endMs)
         val text = cue.text.toByteArray(Charsets.UTF_8)

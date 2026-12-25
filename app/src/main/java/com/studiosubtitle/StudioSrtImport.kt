@@ -21,7 +21,10 @@ internal object StudioSrtImport {
     private val timeLike = Regex("""[ \t]*[0-9]+:[0-9]+:[0-9]+[,.][0-9]+[ \t]*-->.*""")
 
     /** The caller owns and closes input. Never uses ContentResolver length metadata as the bound. */
-    fun parse(input: InputStream, checkCancelled: () -> Unit = {}): List<Cue> {
+    fun parse(input: InputStream, checkCancelled: () -> Unit = {}): List<Cue> =
+        parse(readSource(input, checkCancelled), checkCancelled)
+
+    fun readSource(input: InputStream, checkCancelled: () -> Unit = {}): ByteArray {
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(16 * 1024)
         while (true) {
@@ -38,10 +41,15 @@ internal object StudioSrtImport {
                 out.write(buffer, 0, n)
             }
         }
-        return parse(out.toByteArray(), checkCancelled)
+        return out.toByteArray()
     }
 
-    fun parse(bytes: ByteArray, checkCancelled: () -> Unit = {}): List<Cue> {
+    fun parse(bytes: ByteArray, checkCancelled: () -> Unit = {}): List<Cue> = decode(bytes, false, checkCancelled)
+
+    fun parseProject(bytes: ByteArray, checkCancelled: () -> Unit = {}): List<Cue> =
+        decode(bytes, true, checkCancelled)
+
+    private fun decode(bytes: ByteArray, keepIds: Boolean, checkCancelled: () -> Unit): List<Cue> {
         checkCancelled()
         if (bytes.size > MAX_FILE_BYTES) throw Failure(null, "SRT files must be 4 MiB or smaller.")
         fun has(vararg prefix: Int) = bytes.size >= prefix.size &&
@@ -80,7 +88,8 @@ internal object StudioSrtImport {
             if (result.size == MAX_CUES) throw Failure(lineNum, "SRT files can contain up to 20,000 cues.")
             if (result.isEmpty() && (header.trim().startsWith("WEBVTT") || header.trim() == "[Script Info]"))
                 throw Failure(lineNum, "Only SubRip (.srt) files are supported, not WebVTT or ASS.")
-            if (index.matches(header.trim())) header = next()
+            val id = header.trim().takeIf(index::matches)
+            if (id != null) header = next()
                 ?: throw Failure(lineNum, "Missing timestamp after the cue number.")
             val match = timing.matchEntire(header)
                 ?: throw Failure(lineNum, "Expected an SRT time range such as 00:00:01,000 --> 00:00:03,000.")
@@ -112,10 +121,19 @@ internal object StudioSrtImport {
             textBytes += cueBytes
             if (textBytes > MAX_FILE_BYTES)
                 throw Failure(timingLine, "Decoded subtitle text exceeds 4 MiB.")
-            result += Cue(start, end, body.toString())
+            result += Cue(start, end, body.toString(), if (keepIds) id else null)
         }
         if (result.isEmpty()) throw Failure(null, "This SRT contains no subtitle cues.")
         checkCancelled()
-        return result
+        if (!keepIds || result.none { it.sourceId == null }) return result
+        // Unnumbered cues receive stable imported IDs once, avoiding all explicit source labels.
+        val used = result.mapNotNull { it.sourceId?.trimStart('0') }.toHashSet()
+        var candidate = 1
+        return result.map { cue ->
+            if (cue.sourceId != null) cue else {
+                while (candidate.toString() in used) candidate++
+                cue.copy(sourceId = (candidate++).toString())
+            }
+        }
     }
 }

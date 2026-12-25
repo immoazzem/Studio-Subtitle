@@ -39,6 +39,7 @@ internal fun StudioSubtitleOnlyScreen(
     onBack: () -> Unit,
     saving: Boolean,
     onSaveCue: (Int, Cue, String, (String?) -> Unit) -> Unit,
+    onSaveOriginal: (() -> Unit)?,
     translationActions: @Composable () -> Unit,
 ) {
     var editing by remember(project.id) { mutableStateOf<Int?>(null) }
@@ -58,6 +59,8 @@ internal fun StudioSubtitleOnlyScreen(
                     Text("${cues.size} cues · No media needed. Tap a cue to edit its text.",
                         color = StudioMuted, style = MaterialTheme.typography.bodySmall)
                     translationActions()
+                    if (onSaveOriginal != null)
+                        TextButton(onClick = onSaveOriginal, enabled = enabled) { Text("Save original Japanese SRT") }
                 }
             }
         }
@@ -66,7 +69,7 @@ internal fun StudioSubtitleOnlyScreen(
                 editing = index
             }) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("${index + 1}  ${subtitleOnlyClock(cue.startMs)} → ${subtitleOnlyClock(cue.endMs)}",
+                    Text("${cue.sourceId ?: (index + 1)}  ${subtitleOnlyClock(cue.startMs)} → ${subtitleOnlyClock(cue.endMs)}",
                         color = StudioBlue, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall)
                     Text(cue.text, style = MaterialTheme.typography.bodyMedium)
                 }
@@ -80,7 +83,7 @@ internal fun StudioSubtitleOnlyScreen(
         var saveError by remember(project.id, index) { mutableStateOf<String?>(null) }
         val valid = studioSubtitleEditTextValid(draft)
         AlertDialog(onDismissRequest = { if (!saving) editing = null },
-            title = { Text("Edit cue ${index + 1}") },
+            title = { Text("Edit cue ${cue.sourceId ?: (index + 1)}") },
             text = {
                 OutlinedTextField(draft, { draft = it; saveError = null }, label = { Text("Japanese text") },
                     enabled = enabled && !saving,

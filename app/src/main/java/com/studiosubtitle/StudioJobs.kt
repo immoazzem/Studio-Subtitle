@@ -114,10 +114,11 @@ class StudioStore(private val ctx: Context) {
     fun cachedCount() = audio.listFiles()?.count { it.extension == "wav" } ?: 0
     fun clearAudio() { audio.listFiles()?.forEach { check(it.delete() || !it.exists()) { "Could not remove cached audio." } } }
 
-    private fun atomicWrite(file: File, content: String, verify: Boolean = false) {
+    private fun atomicWrite(file: File, content: String, verify: Boolean = false) =
+        atomicWrite(file, content.toByteArray(Charsets.UTF_8), verify)
+    private fun atomicWrite(file: File, bytes: ByteArray, verify: Boolean) {
         val atomic = AtomicFile(file)
         val out = atomic.startWrite()
-        val bytes = content.toByteArray(Charsets.UTF_8)
         try {
             out.write(bytes)
             if (verify) out.fd.sync()
@@ -128,9 +129,9 @@ class StudioStore(private val ctx: Context) {
             throw java.io.IOException("Could not verify that the cue edits were saved.")
         }
     }
-    fun save(p: StudioProject) = atomicWrite(entry(p.id), JSONObject()
+    fun save(p: StudioProject, verify: Boolean = false) = atomicWrite(entry(p.id), JSONObject()
         .put("id", p.id).put("uri", p.uri).put("title", p.title).put("track", p.track)
-        .put("mode", p.mode.name).put("fingerprint", p.fingerprint).put("opened", p.opened).toString())
+        .put("mode", p.mode.name).put("fingerprint", p.fingerprint).put("opened", p.opened).toString(), verify)
     fun projects(): List<StudioProject> = projects.listFiles().orEmpty().filter { it.extension == "json" }.mapNotNull {
         runCatching {
             val j = JSONObject(AtomicFile(it).readFully().toString(Charsets.UTF_8))
@@ -144,12 +145,16 @@ class StudioStore(private val ctx: Context) {
         val a = JSONArray(AtomicFile(cueFile(id)).readFully().toString(Charsets.UTF_8))
         return List(a.length()) { i ->
             val j = a.getJSONObject(i)
-            Cue(j.getLong("start"), j.getLong("end"), j.getString("text"))
+            storedCue(j)
         }
     }
+    private fun storedCue(row: JSONObject) = Cue(row.getLong("start"), row.getLong("end"), row.getString("text"),
+        if (row.isNull("sourceId")) null else row.getString("sourceId"))
+    private fun cueRow(c: Cue) = JSONObject().put("start", c.startMs).put("end", c.endMs).put("text", c.text)
+        .apply { c.sourceId?.let { put("sourceId", it) } }
     fun saveCues(id: String, cues: List<Cue>, verify: Boolean = false) {
         val a = JSONArray()
-        cues.forEach { a.put(JSONObject().put("start", it.startMs).put("end", it.endMs).put("text", it.text)) }
+        cues.forEach { a.put(cueRow(it)) }
         atomicWrite(cueFile(id), a.toString(), verify)
     }
 
@@ -160,16 +165,16 @@ class StudioStore(private val ctx: Context) {
         StudioEnglishTrack(data.getString("japaneseRevision"), data.getString("model"),
             data.getInt("contextLines"), List(a.length()) { i ->
                 val cue = a.getJSONObject(i)
-                Cue(cue.getLong("start"), cue.getLong("end"), cue.getString("text"))
+                storedCue(cue)
             })
     } catch (_: java.io.FileNotFoundException) { null }
 
     fun saveEnglish(id: String, track: StudioEnglishTrack) {
         val a = JSONArray()
-        track.cues.forEach { a.put(JSONObject().put("start", it.startMs).put("end", it.endMs).put("text", it.text)) }
+        track.cues.forEach { a.put(cueRow(it)) }
         atomicWrite(englishFile(id), JSONObject().put("version", 1)
             .put("japaneseRevision", track.sourceFingerprint).put("model", track.model)
-            .put("contextLines", track.contextLines).put("cues", a).toString())
+            .put("contextLines", track.contextLines).put("cues", a).toString(), verify = true)
     }
 
     // Separate debug diagnostic namespace. Never a project cue or raw subtitle.
@@ -190,11 +195,21 @@ class StudioStore(private val ctx: Context) {
         info(uri, OpenableColumns.DISPLAY_NAME) ?: fallback
 
     /** Publish metadata last. Reimport of an identical source never overwrites local edits. */
-    fun storeSubtitleImport(p: StudioProject, cues: List<Cue>) = synchronized(this) {
+    fun storeSubtitleImport(p: StudioProject, cues: List<Cue>, original: ByteArray) = synchronized(this) {
         require(p.mode.subtitleOnly && p.uri.isEmpty() && cues.isNotEmpty())
         val existing = entry(p.id).isFile && hasCues(p.id)
-        if (!existing) saveCues(p.id, cues)
-        save(p)
+        if (rawJapaneseSrt(p.id) == null) atomicWrite(rawSrtFile(p.id), original, verify = true)
+        if (!existing) saveCues(p.id, cues, verify = true)
+        else {
+            // Older imports retained row order and timestamps but not labels. Bind only against
+            // the same original (URI + byte digest) and an exact boundary-by-boundary match.
+            val saved = loadCues(p.id)
+            if (saved.size == cues.size && saved.all { it.sourceId == null } &&
+                saved.indices.all { saved[it].startMs == cues[it].startMs && saved[it].endMs == cues[it].endMs }) {
+                saveCues(p.id, saved.mapIndexed { i, cue -> cue.copy(sourceId = cues[i].sourceId) }, verify = true)
+            }
+        }
+        save(p, verify = true)
     }
     private fun info(uri: Uri, column: String): String? = runCatching {
         ctx.contentResolver.query(uri, arrayOf(column), null, null, null)?.use {
@@ -264,7 +279,8 @@ object StudioModels {
 
 }
 
-class StudioViewModel(app: Application) : AndroidViewModel(app) {
+class StudioViewModel internal constructor(app: Application, private val savedTranslator: SavedTrackTranslator) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, StudioTextTranslator)
     private val ctx: Context = app
     private val store = StudioStore(ctx)
     private val transfers = StudioModelTransfer(ctx, store.models)
@@ -397,9 +413,10 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val digest = MessageDigest.getInstance("SHA-256")
         // Only read the file the person picked. The private project retains its own
         // text copy, not a persistent provider permission or a playback URI.
-        val cues = ctx.contentResolver.openInputStream(uri)?.use { input ->
-            java.security.DigestInputStream(input, digest).use { StudioSrtImport.parse(it, check) }
+        val original = ctx.contentResolver.openInputStream(uri)?.use { input ->
+            java.security.DigestInputStream(input, digest).use { StudioSrtImport.readSource(it, check) }
         } ?: error("Could not open the subtitle file.")
+        val cues = StudioSrtImport.parseProject(original, check)
         check()
         val fingerprint = digest.digest().joinToString("") { "%02x".format(it) }
         val id = sha256("srt:" + uri.toString() + ":" + fingerprint)
@@ -408,7 +425,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }.take(180).ifBlank { "Imported subtitles.srt" }
         val project = StudioProject(id, "", title, -1, StudioMode.SUBTITLE_ONLY,
             "srt:" + fingerprint, System.currentTimeMillis())
-        store.storeSubtitleImport(project, cues)
+        store.storeSubtitleImport(project, cues, original)
         showProject(project)
         _state.update { it.copy(info = "Subtitle project ready.") }
     }
@@ -590,7 +607,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun downloadCatalog() = studioBackupCatalog()
     private fun translationModelDir() = store.modelLocations(listOf(StudioTranslationModel.file))
-    private fun translationModelReady() = StudioModels.isReady(translationModelDir(), StudioTranslationModel.file)
+    private fun translationModelReady() = savedTranslator.isReady(translationModelDir())
 
     fun downloadTranslationModel() {
         if (translationModelReady()) {
@@ -1574,20 +1591,21 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val originalRevision = studioCueFingerprint(source)
         runWork("Loading the English translation model", background = true, translating = true, pausable = true) { check ->
             check(translationModelReady()) { "Download the offline English translation model first." }
-            val model = StudioTranslationModel.file
-            diagnostics.note("Offline text translation · " + StudioTranslationModel.label + " · " + source.size + " cues")
-            val output = StudioTextTranslator.translate(File(translationModelDir(), model.name), source, contextLines, check) { done, total ->
+            val model = savedTranslator.modelName
+            diagnostics.note("Offline text translation · " + model + " · " + source.size + " cues")
+            val output = savedTranslator.translate(File(translationModelDir(), model), source, contextLines, check) { done, total ->
                 progress("Translating to English · Line $done/$total", if (total > 0) done.toFloat() / total else null)
             }
             check()
             check(output.size == source.size && output.indices.all { index ->
-                output[index].startMs == source[index].startMs && output[index].endMs == source[index].endMs
-            }) { "English cue timing did not match the Japanese track. No files were changed." }
-            val track = StudioEnglishTrack(originalRevision, model.name, contextLines, output)
+                output[index].startMs == source[index].startMs && output[index].endMs == source[index].endMs &&
+                    output[index].sourceId == source[index].sourceId
+            }) { "English cue identity or timing did not match the Japanese track. No files were changed." }
+            val track = StudioEnglishTrack(originalRevision, model, contextLines, output)
             progress("Saving English track", null)
             synchronized(store) {
                 val current = _state.value
-                check(current.active?.id == project.id && track.matches(current.cues)) {
+                check(current.active?.id == project.id && track.matches(current.cues) && track.matches(store.loadCues(project.id))) {
                     "The Japanese track changed. Translate it again to update English."
                 }
                 check()
@@ -1603,7 +1621,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         runWork("Saving English SRT") { check ->
             check()
             ctx.contentResolver.openOutputStream(uri, "wt")?.use {
-                it.write(Subtitle.srt(track.cues).toByteArray(Charsets.UTF_8))
+                it.write(Subtitle.projectSrt(track.cues).toByteArray(Charsets.UTF_8))
             } ?: error("Could not open the export destination.")
             _state.update { it.copy(info = "English SRT saved.") }
         }
@@ -1656,7 +1674,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 if (audio) store.audioFile(p).inputStream().buffered().use { input ->
                     val b = ByteArray(128 * 1024)
                     while (true) { check(); val n = input.read(b); if (n < 0) break; out.write(b, 0, n) }
-                } else out.write(Subtitle.srt(s.cues, preserveRecognizerSpacing = p.mode.subtitleOnly).toByteArray(Charsets.UTF_8))
+                } else out.write((if (p.mode.subtitleOnly) Subtitle.projectSrt(s.cues, true) else Subtitle.srt(s.cues)).toByteArray(Charsets.UTF_8))
             } ?: error("Could not open the export destination.")
             _state.update { it.copy(info = if (audio) "Audio saved." else "SRT exported.") }
         }

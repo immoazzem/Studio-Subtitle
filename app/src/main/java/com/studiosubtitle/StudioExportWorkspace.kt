@@ -119,7 +119,9 @@ internal fun StudioExportWorkspace(
             ExportPanel("02 // SOURCE OUTPUTS", "Keep the first-pass transcript or a reusable local audio copy.") {
                 EditorButton("Save Raw Japanese SRT", EditorIcon.EXPORT, Modifier.fillMaxWidth().heightIn(min = 43.dp),
                     enabled = enabled && hasRaw, onClick = onRaw)
-                Text(if (hasRaw) "Recognizer pass 1, before cleanup, merging, or edits."
+                Text(if (project.mode.subtitleOnly && hasRaw) "Original imported SRT, before any edits; encoding and numbering are unchanged."
+                    else if (project.mode.subtitleOnly) "Reopen the original SRT to keep a byte-for-byte copy."
+                    else if (hasRaw) "Recognizer pass 1, before cleanup, merging, or edits."
                     else "Transcribe on a current build to capture raw Japanese.", color = StudioMuted,
                     style = MaterialTheme.typography.bodySmall)
                 EditorButton("Save Cleaned Japanese SRT", EditorIcon.EXPORT, Modifier.fillMaxWidth().heightIn(min = 43.dp),

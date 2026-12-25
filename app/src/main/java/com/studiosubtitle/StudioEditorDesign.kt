@@ -42,7 +42,7 @@ internal fun studioSidecar(
 ): StudioEditorExport {
     val valid = cues.filter { it.startMs >= 0 && it.endMs > it.startMs && it.text.isNotBlank() }.sortedBy { it.startMs }
     val contents = when (kind) {
-        StudioSidecar.SRT -> Subtitle.srt(valid)
+        StudioSidecar.SRT -> if (cues.any { it.sourceId != null }) Subtitle.projectSrt(cues, true) else Subtitle.srt(valid)
         StudioSidecar.VTT -> buildString {
             append("WEBVTT\n\n")
             valid.forEach { c ->
