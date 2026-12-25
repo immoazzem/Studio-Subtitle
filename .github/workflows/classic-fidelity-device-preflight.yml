@@ -1,0 +1,24 @@
+name: Native ARM64 Android runner capability survey
+on:
+  push:
+    branches: ['qa/classic-fidelity-device-preflight']
+    paths:
+      - 'tools/classic-fidelity-project-qa/arm64_runner_preflight.py'
+      - '.github/workflows/classic-fidelity-device-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  survey:
+    name: Read-only preflight · ${{ matrix.runner }}
+    if: github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - name: Inspect actual host, accelerator and installed ARM64 Android SDK tooling
+        run: python3 tools/classic-fidelity-project-qa/arm64_runner_preflight.py
