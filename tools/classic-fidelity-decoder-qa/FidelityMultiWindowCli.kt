@@ -48,7 +48,11 @@ internal object FidelityMultiWindowCli {
     }
     @JvmStatic fun main(args:Array<String>){
         val root=File(args.single());val d=File(root,"continuous")
-        val pcm=floats(File(d,"pcm.f32"));check(pcm.size==688800)
+        val original=floats(File(d,"pcm.f32"))
+        val (scene,vad)=FidelityGroupTimelineCli.embedded(original)
+        val span=StudioFidelityGroupTimeline.bounds(scene.size,16000,vad)!!
+        val pcm=StudioFidelityGroupTimeline.audio(scene,span)
+        check(pcm.contentEquals(original) && span.startSample==2000 && span.offset!=span.startSample/16000.0)
         val jni=StudioFidelityOpenAiMel.fromPcm(pcm)
         val torch=StudioFidelityOpenAiMel.Padded(pcm.size,floats(File(d,"mel-full.f32")))
         val backend=File(root,"align-cpu.txt").readText().trim()
@@ -89,6 +93,8 @@ internal object FidelityMultiWindowCli {
                     }
                     check(frozen==null || !frozen.hasNext())
                     verify(x,events,File(d,"events.tsv"),which,a::decodeText)
+                    val projected=events.flatMap{e-> e.segs.map{s->StudioFidelityGroupTimeline.Raw(s.start,s.end,s.text,e.dec.avg)} }
+                    FidelityGroupTimelineCli.verify(File(d,"group.tsv"),projected,pcm,which)
                 }
             }
         }

@@ -91,4 +91,6 @@ def main(source,ck,pcm_path,output):
     rows.append(('FINAL',b64(result['text']),sum(len(s['tokens']) for s in result['segments'])))
     (d/'frozen.tsv').write_text(''.join('\t'.join(map(str,r))+'\n' for r in frozen),encoding='utf-8')
     (d/'events.tsv').write_text(''.join('\t'.join(map(str,r))+'\n' for r in rows),encoding='utf-8')
+    from group_timeline_reference import run as group_oracle
+    group_oracle(ck.parent/'whisperjav',d/'group.tsv',actual=result,pcm=data)
     print('OFFICIAL_TINY_MULTIPLE_WINDOWS',len(windows),len(result['segments']),sum(len(s['words']) for s in result['segments']),flush=True)

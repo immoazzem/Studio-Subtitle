@@ -24,6 +24,11 @@ fetch https://raw.githubusercontent.com/immoazzem/Studio-Subtitle/f29c2de62424ed
 echo 'a2af1dca9ba5b6f5cad398d784d68fa0943af98c8dadaf204450c1ef053a530f  prepare_distinct_fleurs.py' | sha256sum -c -
 venv/bin/python prepare_distinct_fleurs.py
 echo '8bbe00f0d69a3996e6e7034c5949baf76c446af4c084e5c8bbb855c7d902b329  distinct-ja.f32' | sha256sum -c -
+venv/bin/pip install --disable-pip-version-check 'srt==3.5.3'
+up="https://raw.githubusercontent.com/meizhong986/WhisperJAV/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c/whisperjav"
+mkdir -p whisperjav/modules whisperjav/pipelines
+for file in modules/whisper_pro_asr.py modules/segment_filters.py modules/srt_stitching.py pipelines/fidelity_pipeline.py; do fetch "$up/$file" "whisperjav/$file"; done
+# The reference checks every source digest and the installed srt.py digest before use.
 venv/bin/python "$qa/reference.py" "$work/whisper" "$work/tiny.pt" "$work/neutral-ja.f32" "$work/gold"
 export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 cmake -S "$root/app/src/main/cpp/fidelity_logmel" -B native-logmel -G Ninja -DCMAKE_BUILD_TYPE=Release

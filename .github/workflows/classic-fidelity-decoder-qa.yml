@@ -1,7 +1,7 @@
-name: Classic Fidelity continuous Tiny transcription QA
+name: Classic Fidelity group + source timeline QA
 on:
   push:
-    branches: ['qa/classic-fidelity-multiwindow']
+    branches: ['qa/classic-fidelity-group-timeline']
     paths-ignore: ['**/*.md']
 
 permissions:
@@ -39,7 +39,7 @@ jobs:
       - name: Verify exact small detector, test and build (no large ASR checkpoint download)
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error --max-time 90 -o "$RUNNER_TEMP/stable-silero.onnx" https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx
+          curl --retry 3 --fail --silent --show-error --max-time 90 -o "$RUNNER_TEMP/stable-silero.onnx" https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx
           echo 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31  '"$RUNNER_TEMP/stable-silero.onnx" | sha256sum -c -
           test "$(wc -c < "$RUNNER_TEMP/stable-silero.onnx")" = 2204103
           export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Dstudio.stable.small.model.fixture=$RUNNER_TEMP/stable-silero.onnx"
@@ -70,5 +70,5 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless cmake ninja-build
-      - name: Compare real Tiny beam, named alignment attention, DTW and Japanese word times with official PyTorch
+      - name: Compare real Tiny and the group/scene/file timeline with pinned WhisperJAV
         run: bash tools/classic-fidelity-decoder-qa/run_host.sh "$RUNNER_TEMP/fidelity-tiny"
