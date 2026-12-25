@@ -253,7 +253,7 @@ fun StudioApp(vm: StudioViewModel) {
                 Column {
                     if (liveJob) {
                         StudioLiveJobStrip(s.stage, s.progress, s.downloading, onDetails = { jobDetails = true })
-                        StudioJobActions(s, vm::togglePause, vm::cancel)
+                        StudioJobActions(s, vm::togglePause, vm::cancel, vm::stopModelDownloads)
                     }
                     StudioNavigation(section) { section = it }
                 }
@@ -570,7 +570,7 @@ fun StudioApp(vm: StudioViewModel) {
                     TextButton(onClick = { jobDetails = false }, modifier = Modifier.align(Alignment.End).padding(end = 12.dp)) {
                         Text("Back to workspace")
                     }
-                    StudioJobActions(s, vm::togglePause, vm::cancel)
+                    StudioJobActions(s, vm::togglePause, vm::cancel, vm::stopModelDownloads)
                     StudioProgressScreen(stage = s.stage, progress = s.progress,
                         onCancel = null,
                         modifier = Modifier.heightIn(max = 550.dp),
@@ -703,10 +703,19 @@ private fun studioNotificationsAllowed(context: Context): Boolean {
 }
 
 @Composable
-private fun StudioJobActions(state: StudioState, onPause: () -> Unit, onStop: () -> Unit) {
+private fun StudioJobActions(state: StudioState, onPause: () -> Unit, onStop: () -> Unit, onStopDownloads: () -> Unit) {
     if (state.downloading) {
-        Text("Model downloads are managed by Android.", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.bodySmall)
+        var confirm by remember(state.jobStartedMs) { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (state.downloadStopping) "Stopping downloads…" else "Continues in background",
+                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { confirm = true }, enabled = !state.downloadStopping) { Text("Stop downloads") }
+        }
+        if (confirm && !state.downloadStopping) AlertDialog(onDismissRequest = { confirm = false },
+            title = { Text("Stop model downloads?") },
+            text = { Text("Verified models are kept. Unfinished files are discarded and will start from the beginning if you download them again.") },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Keep downloading") } },
+            confirmButton = { TextButton(onClick = { confirm = false; onStopDownloads() }) { Text("Discard unfinished") } })
         return
     }
     if (!state.backgroundWork) return

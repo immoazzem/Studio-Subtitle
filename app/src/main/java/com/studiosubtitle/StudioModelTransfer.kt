@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.StatFs
 import java.io.File
 import java.security.MessageDigest
+import java.util.UUID
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -21,7 +22,9 @@ internal class StudioModelTransfer(private val context: Context, private val dir
 
     fun hasPending(models: List<StudioModels.Model>): Boolean = models.any { preferences.contains(it.name) }
 
-    private fun lookup(id: Long): Row? = downloads.query(DownloadManager.Query().setFilterById(id))?.use {
+    private fun lookup(id: Long): Row? = checkNotNull(downloads.query(DownloadManager.Query().setFilterById(id))) {
+        "Android Downloads did not return a transfer status."
+    }.use {
         if (!it.moveToFirst()) return@use null
         Row(it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
             it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)),
@@ -31,11 +34,14 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     suspend fun fetch(
         models: List<StudioModels.Model>,
         continueOnly: Boolean,
+        checkStop: () -> Unit,
         report: (String, Float?) -> Unit
     ) {
-        if (!continueOnly) enqueueMissing(models)
+        checkStop()
+        if (!continueOnly) enqueueMissing(models, checkStop)
         for (model in models) {
             currentCoroutineContext().ensureActive()
+            checkStop()
             val destination = File(directory, model.name)
             val id = preferences.getLong(model.name, -1)
             if (StudioModels.isReady(directory, model)) {
@@ -44,18 +50,20 @@ internal class StudioModelTransfer(private val context: Context, private val dir
             }
             if (id < 0) continue
             val label = label(model)
-            val staged = File(directory, model.name + ".part")
+            val staged = stagedFile(model)
 
             while (true) {
                 currentCoroutineContext().ensureActive()
+                checkStop()
                 val row = lookup(id) ?: run {
-                    preferences.edit().remove(model.name).commit()
+                    clearRecord(model)
                     error("Android removed the " + label + " transfer. Tap Download models to retry.")
                 }
                 when (row.status) {
                     DownloadManager.STATUS_SUCCESSFUL -> {
                         report("Verifying " + label, null)
-                        val ok = verify(staged, model)
+                        val ok = verify(staged, model, checkStop)
+                        checkStop()
                         if (!ok) {
                             forget(model, id)
                             error(label + " did not pass verification. Tap Download models to retry.")
@@ -100,7 +108,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
 
     // Queue the whole explicitly requested model set while the user is here.
     // Android, not this observer, will keep both transfers alive in background.
-    private fun enqueueMissing(models: List<StudioModels.Model>) {
+    private fun enqueueMissing(models: List<StudioModels.Model>, checkStop: () -> Unit) {
         val pending = models.filterNot { StudioModels.isReady(directory, it) }.filter { model ->
             val prior = preferences.getLong(model.name, -1)
             if (prior < 0) true
@@ -118,8 +126,11 @@ internal class StudioModelTransfer(private val context: Context, private val dir
             "Not enough space for these models."
         }
         pending.forEach { model ->
-            val staged = File(directory, model.name + ".part")
-            check(!staged.exists() || staged.delete()) { "Could not clear a stale model transfer." }
+            checkStop()
+            // Android can finish unlinking a removed destination after remove() returns. A new
+            // attempt never reuses the old row's path, even when the user immediately retries.
+            val token = UUID.randomUUID().toString()
+            val staged = File(directory, model.name + "." + token + ".part")
             val request = DownloadManager.Request(Uri.parse(model.url))
                 .setTitle("Studio Subtitle: " + label(model))
                 .setDescription("Download continues if you leave the app")
@@ -127,25 +138,66 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationUri(Uri.fromFile(staged))
             val id = downloads.enqueue(request)
-            if (!preferences.edit().putLong(model.name, id).commit()) {
+            if (!preferences.edit().putLong(model.name, id).putString(stageKey(model), token).commit()) {
                 downloads.remove(id)
                 error("Could not save the model download state.")
             }
         }
     }
 
-    private fun forget(model: StudioModels.Model, id: Long) {
-        downloads.remove(id)
-        preferences.edit().remove(model.name).commit()
+    private fun stageKey(model: StudioModels.Model) = "stage:" + model.name
+    private fun stagedFile(model: StudioModels.Model): File {
+        // Downloads begun by previous app versions use the old fixed .part name.
+        val token = preferences.getString(stageKey(model), null)
+            ?: return File(directory, model.name + ".part")
+        check(runCatching { UUID.fromString(token).toString() == token }.getOrDefault(false)) {
+            "The staged model file could not be identified safely."
+        }
+        return File(directory, model.name + "." + token + ".part")
     }
 
-    private suspend fun verify(path: File, model: StudioModels.Model): Boolean {
+    private fun clearRecord(model: StudioModels.Model) {
+        check(preferences.edit().remove(model.name).remove(stageKey(model)).commit()) {
+            "Could not update the model download state."
+        }
+    }
+
+    private fun forget(model: StudioModels.Model, id: Long) {
+        downloads.remove(id)
+        clearRecord(model)
+    }
+
+    /** Only called by the single transfer worker after an explicit stop. Never cancel on Activity lifecycle. */
+    fun discardUnfinished(models: List<StudioModels.Model>): Int {
+        var discarded = 0
+        var unconfirmed = 0
+        for (model in models.distinctBy { it.name }) {
+            val id = preferences.getLong(model.name, -1)
+            if (id < 0) continue
+            try {
+                val staged = stagedFile(model)
+                downloads.remove(id)
+                check(lookup(id) == null) { "Android still lists the selected transfer." }
+                // The verified filename is never passed to remove/delete.
+                check(!staged.exists() || staged.delete() || !staged.exists()) { "The temporary file still exists." }
+                clearRecord(model)
+                discarded++
+            } catch (_: Exception) { unconfirmed++ } // try all other selected rows; retain failed records for retry
+        }
+        check(unconfirmed == 0) {
+            "Could not confirm that all selected downloads stopped. Open Pipeline and check the downloads again."
+        }
+        return discarded
+    }
+
+    private suspend fun verify(path: File, model: StudioModels.Model, checkStop: () -> Unit): Boolean {
         if (!path.isFile || path.length() != model.bytes) return false
         val sha = MessageDigest.getInstance("SHA-256")
         path.inputStream().buffered().use { input ->
             val buffer = ByteArray(256 * 1024)
             while (true) {
                 currentCoroutineContext().ensureActive()
+                checkStop()
                 val n = input.read(buffer)
                 if (n < 0) break
                 sha.update(buffer, 0, n)

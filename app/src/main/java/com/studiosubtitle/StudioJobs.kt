@@ -73,6 +73,7 @@ data class StudioState(
     val mergeStrategy: EnsembleMerge.Strategy = EnsembleMerge.Strategy.PASS1_PRIMARY,
     val savedPresets: List<StudioSavedPreset> = emptyList(),
     val hasAudio: Boolean = false, val modelsReady: Boolean = false, val running: Boolean = false,
+    val downloadStopping: Boolean = false,
     val downloading: Boolean = false, val stage: String = "", val progress: Float? = null, val error: String? = null,
     val info: String? = null, val storageAudioCount: Int = 0, val backgroundWork: Boolean = false,
     val jobStartedMs: Long = 0, val hasRawJapanese: Boolean = false,
@@ -326,6 +327,8 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     private val queue = StudioQueueStore(ctx)
     internal val batchEntries = queue.entries
     private var watcher: Job? = null
+    private val downloadRequestLock = Any()
+    private var activeDownloadStop: java.util.concurrent.atomic.AtomicBoolean? = null
     private var pendingEditorExport: StudioEditorExport? = null
     private val engineSettings = ctx.getSharedPreferences("studio_engine", Context.MODE_PRIVATE)
     private fun savedPresets(): List<StudioSavedPreset> = runCatching {
@@ -737,36 +740,67 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         }
     }
 
+    // The observer and Android's transfers have different lifetimes. Only this explicit UI command
+    // asks the single writer to discard system jobs. Ordinary lifecycle cancellation never does.
+    fun stopModelDownloads() {
+        synchronized(downloadRequestLock) {
+            if (activeDownloadStop?.compareAndSet(false, true) != true) return
+            _state.update { it.copy(downloadStopping = true, stage = "Stopping model downloads", progress = null,
+                jobTrace = it.recordJob(SystemClock.elapsedRealtime(), "Stopping model downloads")) }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun watchModels(restore: Boolean, translationOnly: Boolean = false) {
         if (_state.value.running || watcher?.isActive == true || _state.value.downloading) return
         val files = if (translationOnly) listOf(StudioTranslationModel.file) else missingModelFiles(_state.value)
         if (!restore && files.isEmpty()) return
-        _state.update { it.copy(downloading = true, jobStartedMs = SystemClock.elapsedRealtime(),
+        val selected = if (restore) downloadCatalog() else files
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        synchronized(downloadRequestLock) { activeDownloadStop = stop }
+        _state.update { it.copy(downloading = true, downloadStopping = false, jobStartedMs = SystemClock.elapsedRealtime(),
             jobTrace = listOf(StudioJobEvent(0, "Checking model downloads")),
             stage = "Checking model downloads", progress = null, error = null, info = null) }
-        watcher = viewModelScope.launch(Dispatchers.IO) {
+        watcher = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             diagnostics.begin("Model downloads", _state.value)
             var outcome = "Download tracking finished"
             try {
                 val pendingTranslation = transfers.hasPending(listOf(StudioTranslationModel.file))
-                transfers.fetch(if (restore) downloadCatalog() else files, continueOnly = restore, report = ::progress)
+                coroutineContext.ensureActive()
+                transfers.fetch(selected, continueOnly = restore, checkStop = {
+                    if (stop.get()) throw CancellationException("Explicit stop of selected model transfers")
+                }, report = ::progress)
                 if ((translationOnly || pendingTranslation) && translationModelReady()) {
                     _state.update { it.copy(info = "Translation model ready. Tap Translate to English.", translationModelReady = true) }
                 } else if (!translationOnly && missingModelFiles(_state.value).isEmpty()) {
                     _state.update { it.copy(info = "Models verified. Ready for offline transcription.") }
                 }
-            } catch (c: CancellationException) { outcome = "Download tracking stopped"; throw c }
-            catch (e: Exception) {
+            } catch (c: CancellationException) {
+                outcome = "Download tracking stopped"
+                if (!stop.get()) throw c
+            } catch (e: Exception) {
                 outcome = "Download failed: " + e.javaClass.simpleName
                 _state.update { it.copy(error = e.message ?: "Model download failed.") }
             } finally {
-                diagnostics.finish(outcome)
-                _state.update { current ->
-                    val end = current.error?.let { "Stopped: " + it } ?: current.info ?: "Download tracking ended"
-                    current.copy(downloading = false, stage = "", progress = null,
-                        jobTrace = current.recordJob(SystemClock.elapsedRealtime(), end))
+                // Seal admission before checking the flag; don't accept a late tap after finalization.
+                val requested = synchronized(downloadRequestLock) { activeDownloadStop = null; stop.get() }
+                if (requested) {
+                    try {
+                        val discarded = transfers.discardUnfinished(selected)
+                        outcome = if (discarded == 0) "No unfinished model transfers remained" else "Model downloads stopped"
+                        _state.update { it.copy(info = outcome + ". Verified models were kept.", error = null) }
+                    } catch (e: Exception) {
+                        outcome = "Model download stop not confirmed"
+                        _state.update { it.copy(info = null, error = e.message ?: "Could not confirm that downloads stopped.") }
+                    }
                 }
-                refresh()
+                try { diagnostics.finish(outcome); refresh() } finally {
+                    _state.update { current ->
+                        val end = current.error?.let { "Stopped: " + it } ?: current.info ?: "Download tracking ended"
+                        current.copy(downloading = false, downloadStopping = false, stage = "", progress = null,
+                            jobTrace = current.recordJob(SystemClock.elapsedRealtime(), end))
+                    }
+                }
             }
         }
     }
@@ -774,6 +808,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         val state = _state.value
         if (state.backgroundWork || state.downloading) diagnostics.phase(label)
         _state.update { current ->
+            if (current.downloadStopping) return@update current
             current.copy(stage = label, progress = value?.takeIf(Float::isFinite)?.coerceIn(0f, 1f),
                 jobTrace = if (current.backgroundWork || current.downloading)
                     current.recordJob(SystemClock.elapsedRealtime(), label) else current.jobTrace)
