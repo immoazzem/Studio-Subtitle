@@ -149,6 +149,46 @@ class ModelDownloadControlJourneyTest {
         } }
     }
 
+    @Test fun failedFileDoesNotHideItsStillTransferringSibling() {
+        launch().use { _ -> Fixture(failSpeech = true).use {
+            tap("Pipeline"); tap("Download selected models")
+            // A real HTTP 404 on the first of two queued files. Wait until the observer has
+            // consumed the failed row, not just until the second request was enqueued.
+            idle("first failure consumed, sibling still transferring") {
+                id(0) < 0 && id(1) >= 0 && (row(id(1)) ?: 0L) > 0
+            }
+            val surviving = id(1)
+            live()
+            tap("Studio"); live()
+            stop()
+            idle("still-running sibling actually stopped after the earlier file failed") {
+                row(surviving) == null && noUnfinished()
+            }
+            assertFalse(models.any { File(dir, it.name).exists() })
+            log("HTTP 404 on the first request did not hide its still-transferring sibling; Stop removed the survivor.")
+        } }
+    }
+
+    @Test fun goodSiblingPublishesWithoutClearingTheFirstHttpFailure() {
+        launch().use { _ -> Fixture(failSpeech = true).use { f ->
+            tap("Pipeline"); tap("Download selected models")
+            idle("failed first file, second Android row importing bytes") {
+                id(0) < 0 && id(1) >= 0 && (row(id(1)) ?: 0L) > 0
+            }
+            f.limit("vad",64)
+            val surviving = File(dir, models[1].name)
+            val vm = (ctx.applicationContext as StudioApplication).studio
+            idle("second file verified and original failure reported",32_000) {
+                !vm.state.value.downloading && vm.state.value.error.orEmpty().contains("HTTP 404") &&
+                    surviving.isFile && noUnfinished()
+            }
+            assertArrayEquals(payload(1), surviving.readBytes())
+            assertFalse(File(dir, models[0].name).exists())
+            assertFalse(vm.state.value.modelsReady)
+            log("The 4 MiB healthy sibling verified; the earlier HTTP 404 remained the result instead of a false models-ready state.")
+        } }
+    }
+
     @Test fun existingFixedPathTransferReattachesAndStops() {
         requireFixture()
         Fixture().use { _ ->
@@ -172,7 +212,7 @@ class ModelDownloadControlJourneyTest {
     }
 
     /** Bound to emulator loopback. A bounded sender gate makes the background and stop observations deterministic. */
-    private class Fixture : Closeable {
+    private class Fixture(private val failSpeech: Boolean = false) : Closeable {
         private val running = AtomicBoolean(true)
         private val levels = ConcurrentHashMap<String, AtomicInteger>()
         private val counts = ConcurrentHashMap<String, AtomicInteger>()
@@ -205,6 +245,10 @@ class ModelDownloadControlJourneyTest {
             counts.computeIfAbsent(key) { AtomicInteger() }.incrementAndGet()
             val n = levels.computeIfAbsent(key) { AtomicInteger(9) }
             val out = s.getOutputStream()
+            if (failSpeech && key == "speech") {
+                out.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush(); return
+            }
             out.write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: 4194304\r\n\r\n".toByteArray(Charsets.US_ASCII))
             val data = ByteArray(65_536) { if (key == "speech") 83.toByte() else 86.toByte() }
             for (i in 0 until 64) {
