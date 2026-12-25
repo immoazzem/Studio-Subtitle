@@ -12,7 +12,7 @@ The prior [preparation check](README.md) could inventory a directory of finished
 
 ## Using the entry point
 
-Use a private Linux worker with an **empty network namespace** (loopback only), Python 3.12, pinned OpenAI Whisper Git objects, and the CPU packages from the [branch workflow](../../../.github/workflows/classic-fidelity-checkpoint-conversion.yml). The workflow fetches source/dependencies *before* isolation, never a model. Fail closed instead of relaxing the network check if the environment cannot supply the namespace. The runtime version/architecture is recorded; byte stability has been proven across fresh processes on one pinned CI environment, not arbitrarily across toolchains or machines.
+Use a private Linux worker with an **empty network namespace** (loopback only), Python 3.12, pinned OpenAI Whisper Git objects, and the CPU packages from the [branch workflow](../../.github/workflows/classic-fidelity-checkpoint-conversion.yml). The workflow fetches source/dependencies *before* isolation, never a model. Fail closed instead of relaxing the network check if the environment cannot supply the namespace. The runtime version/architecture is recorded; byte stability has been proven across fresh processes on one pinned CI environment, not arbitrarily across toolchains or machines.
 
 Inside that isolated worker, with an existing authorized exact checkpoint only:
 
