@@ -31,8 +31,13 @@ internal object StudioFidelityTinyAligner{
             }
             require(lookup.all{it!=null})
         }
+        fun decodeText(ids:List<Int>):String {
+            val bytes=java.io.ByteArrayOutputStream()
+            ids.forEach{ require(it in lookup.indices); bytes.write(lookup[it]!!) }
+            return bytes.toByteArray().toString(Charsets.UTF_8)
+        }
         fun align(m:StudioFidelityTinyDecoder.Graphs,features:FloatArray,text:IntArray,melFrames:Int,probabilityLanes:Int=4):Trace {
-            require(text.size in 1..91 && text.all{it in 0 until 50257} && melFrames in 2..3000)
+            require(text.size in 1..224 && text.all{it in 0 until 50257} && melFrames in 2..3000)
             require(features.size==StudioFidelityTinyDecoder.encodedSize && features.all{it.isFinite()})
             // Never reuse decoder prompt, timestamps, or <|startofprev|> for supervised alignment.
             val ids=StudioFidelityTinyPolicy.initial(intArrayOf())+intArrayOf(50363)+text+intArrayOf(50257)

@@ -20,6 +20,10 @@ echo '826a0088803dc1b4d095c5e804921d9778864540ffffd83fb3f2f3e7a38f7ebd  neutral-
 python3.12 -m venv venv
 venv/bin/pip install --disable-pip-version-check --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu 'torch==2.11.0+cpu'
 venv/bin/pip install --disable-pip-version-check --only-binary=:all: 'onnx==1.20.1' 'numpy==2.5.5' 'tiktoken==0.14.0' 'numba==0.68.1' 'more-itertools==11.2.1' 'tqdm==4.70.2'
+fetch https://raw.githubusercontent.com/immoazzem/Studio-Subtitle/f29c2de62424ed92a01d53005acafe6ba9823c9f/tools/classic-balanced-large-v2-qa/prepare_distinct_fleurs.py prepare_distinct_fleurs.py
+echo 'a2af1dca9ba5b6f5cad398d784d68fa0943af98c8dadaf204450c1ef053a530f  prepare_distinct_fleurs.py' | sha256sum -c -
+venv/bin/python prepare_distinct_fleurs.py
+echo '8bbe00f0d69a3996e6e7034c5949baf76c446af4c084e5c8bbb855c7d902b329  distinct-ja.f32' | sha256sum -c -
 venv/bin/python "$qa/reference.py" "$work/whisper" "$work/tiny.pt" "$work/neutral-ja.f32" "$work/gold"
 export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 cmake -S "$root/app/src/main/cpp/fidelity_logmel" -B native-logmel -G Ninja -DCMAKE_BUILD_TYPE=Release

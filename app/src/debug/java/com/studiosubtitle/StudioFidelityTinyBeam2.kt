@@ -88,7 +88,7 @@ internal class StudioFidelityTinyBeam2(patience:Double) {
         fun recognize(model:StudioFidelityTinyDecoder.Graphs,features:FloatArray,prompt:IntArray,patience:Double,
                       sampleLimit:Int?=null, onFrame:(Frame)->Unit={}):Recognition {
             val p=StudioFidelityTinyPolicy;val initial=p.initial(prompt);val sot=initial.indexOf(p.sot)
-            val bound=StudioFidelityTinyDecoder.maxPrefix-initial.size+1
+            val bound=minOf(224,StudioFidelityTinyDecoder.maxPrefix-initial.size+1) // Whisper Tiny sample_len = n_text_ctx / 2
             require(bound>0 && (sampleLimit==null || sampleLimit in 1..bound))
             val search=StudioFidelityTinyBeam2(patience);val limit=sampleLimit?:bound
             var ns=Double.NaN

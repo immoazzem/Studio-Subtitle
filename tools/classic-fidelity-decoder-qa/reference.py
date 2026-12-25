@@ -133,3 +133,6 @@ with torch.inference_mode():compare_named(checkpoint,dest,source)
 from wordpost_reference import synthetic
 synthetic(source,dest)
 print('INDEPENDENT_OPENAI_WHISPER_TINY_REFERENCE_COMPLETE',flush=True)
+
+from multiwindow_reference import main as full_clip_reference
+full_clip_reference(source,checkpoint,checkpoint.parent/'distinct-ja.f32',dest)

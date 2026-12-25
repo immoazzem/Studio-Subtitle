@@ -12,7 +12,7 @@ import java.io.ByteArrayOutputStream
 internal object StudioFidelityTinyAlignment {
     data class Word(val text:String,val ids:List<Int>,val startTick:Int,val endTick:Int,val probability:Double)
     internal fun tokenProbs(logits:FloatArray,text:IntArray,vocab:Int=51865,eot:Int=50257,lanes:Int=4):FloatArray {
-        require(vocab in 2..51865 && eot in 1 until vocab && text.size in 1..91 && text.all{it in 0 until eot})
+        require(vocab in 2..51865 && eot in 1 until vocab && text.size in 1..224 && text.all{it in 0 until eot})
         require(lanes==4||lanes==8||lanes==16)
         require(logits.size==(text.size+5)*vocab && logits.all{it.isFinite()})
         return FloatArray(text.size){i->
@@ -40,7 +40,7 @@ internal object StudioFidelityTinyAlignment {
     }
     /** Output includes EOT boundary row: [number of text tokens + 1, melFrames / 2]. */
     internal fun matrix(raw:FloatArray,heads:Int,seq:Int,stride:Int,frames:Int):FloatArray {
-        require(heads in 1..6 && seq in 6..96 && stride in 1..1500 && frames in 2..stride*2+1)
+        require(heads in 1..6 && seq in 6..229 && stride in 1..1500 && frames in 2..stride*2+1)
         require(raw.size==heads*seq*stride && raw.all{it.isFinite()})
         val cols=frames/2
         val out=FloatArray((seq-4)*cols)
@@ -79,7 +79,7 @@ internal object StudioFidelityTinyAlignment {
     }
     // The CPU source chooses left in every tie; do not replace with Math.min.
     internal fun path(matrix:FloatArray,rows:Int,cols:Int):List<Pair<Int,Int>> {
-        require(rows in 2..92 && cols in 1..1500 && matrix.size==rows*cols && matrix.all{it.isFinite()})
+        require(rows in 2..225 && cols in 1..1500 && matrix.size==rows*cols && matrix.all{it.isFinite()})
         val width=cols+1;val cost=FloatArray((rows+1)*width){Float.POSITIVE_INFINITY}
         val direction=ByteArray(cost.size);cost[0]=0f
         for(c in 1..cols)for(r in 1..rows){
@@ -101,7 +101,7 @@ internal object StudioFidelityTinyAlignment {
      * decodable; text must be valid UTF-8 here. Refuse literal U+FFFD / invalid tails instead of
      * silently discarding or fabricating a replacement. EOT contributes a final tick, not a word. */
     internal fun words(ids:IntArray,probs:FloatArray,path:List<Pair<Int,Int>>,token:(Int)->ByteArray):List<Word>{
-        require(ids.size in 1..91 && ids.all{it in 0 until 50257} && probs.size==ids.size && probs.all{it in 0f..1f})
+        require(ids.size in 1..224 && ids.all{it in 0 until 50257} && probs.size==ids.size && probs.all{it in 0f..1f})
         val ticks=IntArray(ids.size+1){-1}
         var prev=-1 to -1
         for((r,c) in path){
