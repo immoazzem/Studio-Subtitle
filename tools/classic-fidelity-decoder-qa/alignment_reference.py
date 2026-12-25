@@ -88,4 +88,6 @@ def compare_named(checkpoint, dest,source):
         (d/'align-words.tsv').write_text(''.join('\t'.join(map(str,(base64.b64encode(w.word.encode()).decode(),','.join(map(str,w.tokens)),
             round(w.start*50),round(w.end*50),w.probability)))+'\n' for w in words))
         assert [x for w in words for x in w.tokens]==text
+        from wordpost_reference import actual
+        actual(model,tok,mel,source,d,ids,n)
         print('OFFICIAL_FIND_ALIGNMENT',case,'heads',len(model.alignment_heads.values()),'frames',n//2,'text',len(text),'words',len(words),flush=True)

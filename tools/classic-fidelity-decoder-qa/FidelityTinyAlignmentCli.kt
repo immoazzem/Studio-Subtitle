@@ -41,6 +41,14 @@ internal object FidelityTinyAlignmentCli {
                         check(recog.natural && recog.result.padded==0)
                         val tokens=recog.result.candidates[recog.result.winner].ids.filter{it<50257}.toIntArray()
                         val trace=a.align(m,features,tokens,window.framesRead,lanes)
+                        val allIds=recog.result.candidates[recog.result.winner].ids
+                        val q=StudioFidelityWordPost.commit(allIds,0,window.framesRead)
+                        val owned=when {
+                            q.text.isEmpty()->emptyList()
+                            q.text==tokens.toList()->trace.words
+                            else->a.align(m,features,q.text.toIntArray(),window.framesRead,lanes).words
+                        }
+                        FidelityWordPostCli.actual(case,which,d,q,owned)
                         val dq=maxError(trace.qk,floats(File(d,"align-qk.f32")))
                         val dm=maxError(trace.matrix,floats(File(d,"align-matrix.f32")))
                         check(dq<=0.01 && dm<=0.001){"QK/matrix comparison failed: "+listOf(case,which,dq,dm)}

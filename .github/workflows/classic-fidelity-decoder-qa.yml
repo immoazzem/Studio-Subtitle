@@ -1,7 +1,7 @@
-name: Classic Fidelity named Tiny word-alignment QA
+name: Classic Fidelity committed word postprocessing QA
 on:
   push:
-    branches: ['qa/classic-fidelity-tiny-alignment']
+    branches: ['qa/classic-fidelity-word-postprocess']
     paths-ignore: ['**/*.md']
 
 permissions:

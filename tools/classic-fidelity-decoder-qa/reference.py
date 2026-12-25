@@ -130,4 +130,6 @@ with torch.inference_mode():
     oracle_case('quiet-prompt','音声の確認。',np.zeros(16000,dtype='<f4'))
 from alignment_reference import compare_named
 with torch.inference_mode():compare_named(checkpoint,dest,source)
+from wordpost_reference import synthetic
+synthetic(source,dest)
 print('INDEPENDENT_OPENAI_WHISPER_TINY_REFERENCE_COMPLETE',flush=True)
