@@ -123,4 +123,59 @@ class VideoDemuxAutosaveTest {
             assertTrue(vm.state.value.hasAudio);assertTrue(exports("AudioImport.Control.wav").isEmpty())
         }
     }
+
+    @Test fun savedEditorDeletesAndRestoresWithoutChangingEitherSubtitleTrack() {
+        val p=savedProject(); val store=StudioStore(app)
+        val edited=listOf(Cue(10,800,"Edited cue"));val raw=listOf(Cue(5,900,"Original cue"))
+        val en=StudioEnglishTrack(studioCueFingerprint(edited),"test",0,listOf(Cue(10,800,"English cue")))
+        store.saveCues(p.id,edited);store.saveRawJapanese(p.id,raw);store.saveEnglish(p.id,en)
+        val rawBefore=store.rawJapaneseSrt(p.id);val cache=store.audioFile(p);val preBytes=cache.readBytes()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openSaved()
+            ui.onNodeWithContentDescription("Project tools").performClick()
+            ui.onNodeWithText("Delete saved WAV").performClick()
+            ui.onNodeWithText("Delete WAV").performClick()
+            ui.waitUntil(20_000) { !vm.state.value.running && vm.state.value.savedExtractedWav==null }
+            assertTrue(exports(outputName).isEmpty())
+            ui.onNodeWithContentDescription("Project tools").performClick()
+            ui.onNodeWithText("Save WAV").performClick()
+            ui.waitUntil(20_000) { !vm.state.value.running && vm.state.value.savedExtractedWav!=null }
+            namedExport(p,outputName)
+            assertArrayEquals(preBytes,cache.readBytes())
+            assertEquals(edited,store.loadCues(p.id));assertEquals(rawBefore,store.rawJapaneseSrt(p.id))
+            assertEquals(en,store.loadEnglish(p.id))
+        }
+    }
+
+    // Recreate and persist the exact Android state left by a process death during streaming:
+    // one private project + a receipted IS_PENDING public row with only a few bytes.
+    @Test fun stageInterruptedPublicWrite() {
+        val uri=video("Interrupted.mp4")
+        ActivityScenario.launch(MainActivity::class.java).use {
+            open(uri,StudioMode.EXTRACT);val receiptKey=vm.state.value.active!!.id
+            open(uri,StudioMode.VIDEO)
+            val values=ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME,"Interrupted.wav");put(MediaStore.MediaColumns.MIME_TYPE,"audio/wav")
+                put(MediaStore.MediaColumns.RELATIVE_PATH,"Music/Studio Subtitle/");put(MediaStore.MediaColumns.IS_PENDING,1)
+            }
+            val pending=requireNotNull(resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),values))
+            resolver.openOutputStream(pending)!!.use { stream -> stream.write(byteArrayOf(1,2,3)) }
+            assertTrue(app.getSharedPreferences("extracted_audio_receipts",0).edit().putString(receiptKey,pending.toString()).commit())
+            assertTrue(exports("Interrupted.wav").isEmpty())
+        }
+    }
+    @Test fun freshProcessRecoversInterruptedPublicWrite() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            val p=StudioStore(app).projects().single{it.title=="Interrupted.mp4" && it.mode==StudioMode.VIDEO}
+            val oldKey=StudioStore(app).projects().single{it.title==p.title && it.mode==StudioMode.EXTRACT}.id
+            val old=Uri.parse(app.getSharedPreferences("extracted_audio_receipts",0).getString(oldKey,null)!!)
+            val original=bytes(Uri.parse(p.uri))
+            startVm { vm.open(p) };assertNull(vm.state.value.savedExtractedWav)
+            startVm { vm.start() }
+            assertTrue(vm.state.value.error.orEmpty().contains("speech models")); val new=namedExport(p,"Interrupted.wav")
+            assertNotEquals(old,new)
+            assertEquals(0,resolver.query(old,arrayOf(MediaStore.MediaColumns._ID),null,null,null)!!.use{c->c.count})
+            assertArrayEquals(original,bytes(Uri.parse(p.uri)))
+        }
+    }
 }

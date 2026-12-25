@@ -14,7 +14,7 @@ Studio Subtitle is a native Android port in progress of [WhisperJAV v1.10.4](htt
 4. Review the cues in **Studio → Script** and save from **Export**. Choose **Japanese SRT** for the current edited track, or **Raw Japanese SRT** for pass 1 before cleanup, merge, or edits. Re-transcribe older projects if they lack a raw track.
 5. For English, use **Translate to English** in Script or Export. Download the optional **Hy-MT2 1.8B Q4_K_M** model (about **1.13 GB**) first. Translation reads the completed Japanese cues, not the original audio. It preserves cue times and saves English alongside Japanese. Review the translation before sharing it.
 
-To keep the extracted audio independently, choose **Extract Audio**. On Android 10+, the finished WAV is saved automatically to **Music → Studio Subtitle** with the source file’s base name. **Delete saved WAV** removes only that exported copy after confirmation; **Save WAV** brings it back from recovery audio. Android 9 uses the manual file picker. Once models are installed, locally accessible media works offline.
+On Android 10+, **Video → Subtitles** and **Extract Audio** automatically save the finished 16 kHz mono WAV in **Music → Studio Subtitle** with the opened file’s base name (e.g. `Interview.take2.mp4` → `Interview.take2.wav`). From a video project, **Extract and save WAV** works without speech models. The two modes reuse the same saved copy for the same source revision and audio track. **Delete saved WAV** asks first, removes only the public copy, and stays deleted on transcription retries; **Save WAV** restores it from recovery without retranscribing. Android 9 uses the manual file picker. Once models are installed, locally accessible media works offline.
 
 ## What works today
 
@@ -45,7 +45,7 @@ During transcription or translation, the job strip and Job Details show **Pause*
 
 ## Storage and privacy
 
-Source media stays where you picked it. Studio keeps working WAVs and projects in app-managed storage. Subtitle and manual audio exports use Android's file picker. The automatic WAV export for **Extract Audio** uses Android's shared media library and does not require broad storage access. Ordinary video-to-subtitle jobs only keep working audio in recovery storage. **Clear cached audio** removes the working WAV copies, not your exported files or subtitle edits.
+Source media stays where you picked it. Studio keeps working WAVs and projects in app-managed storage. Subtitle and manual audio exports use Android's file picker. Automatic video WAV saving uses Android's shared media library without broad storage access. Audio-only and subtitle-only imports do not make extra public audio copies. **Clear cached audio** removes the working WAV copies, not your exported files or subtitle edits.
 
 In **Pipeline → Model backups**, back up one model or all installed models to a shared folder such as **Downloads → Studio Models**, not the app's own folder. After reinstalling, use **Restore model files**; Studio checks each file before using it. **Model backups do not include projects, subtitle tracks, audio, or media.** Export important tracks separately.
 

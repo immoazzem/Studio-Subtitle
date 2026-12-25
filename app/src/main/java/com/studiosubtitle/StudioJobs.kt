@@ -89,7 +89,7 @@ data class StudioState(
     val semanticScenes: Boolean = false,
     val auditokScenes: Boolean = false,
     val chronosWhisperTiming: Boolean = false,
-    val savedExtractedWav: String? = null,
+    val savedExtractedWav: String? = null, val audioSaveWarning: String? = null,
     val fasterQaStatus: String? = null, val fasterQaRawText: String? = null,
     val fastQaStatus: String? = null, val fastQaRawText: String? = null,
     val fidelityTinyQa: StudioFidelitySummary? = null,
@@ -443,7 +443,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             fasterQaStatus = qa.getOrNull()?.statusText ?: if (qa.isFailure) "Saved Faster QA diagnostic could not be opened." else null,
             fasterQaRawText = qa.getOrNull()?.rawDisplay,
             hasAudio = !p.mode.subtitleOnly && validAudio(p), hasRawJapanese = store.rawJapaneseSrt(p.id) != null,
-            savedExtractedWav = savedExtractedWav(p),
+            savedExtractedWav = savedExtractedWav(p), audioSaveWarning = null,
             englishTrack = track, englishStale = track?.matches(cues) == false,
             error = if (english.isFailure) "The saved English track could not be opened." else null, info = null) }
     }
@@ -742,14 +742,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         if (selection.savedCues || store.hasCues(p.id)) return
         runWork("Preparing Classic preview audio", background = true, pausable = true) { check ->
             check(StudioClassicCt2.available) { "Classic preview is not included in this build." }
-            val wav = store.audioFile(p)
-            if (!validAudio(p)) {
-                val uri = Uri.parse(p.uri)
-                check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again." }
-                StudioMedia.prepare(ctx, uri, p.track, wav, { progress("Extracting Classic preview audio", it) }, check)
-            }
-            val samples = StudioMedia.wavSampleCount(wav)
-            _state.update { if (it.active?.id == p.id) it.copy(hasAudio = samples > 0) else it }
+            val (wav, samples) = prepareProjectAudio(p, check)
+            autoSaveVideoAudio(p, wav, check)
             check(samples in 1..480_000L) {
                 "Classic CT2 Tiny preview needs a Japanese clip of 30 seconds or less. The audio was not trimmed."
             }
@@ -1109,14 +1103,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 check()
                 check(StudioClassicCt2.available) { "Classic preview is not included in this build." }
-                val wav = store.audioFile(p)
-                if (!validAudio(p)) {
-                    val uri = Uri.parse(p.uri)
-                    check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again." }
-                    StudioMedia.prepare(ctx, uri, p.track, wav, { progress("Extracting Classic preview audio", it) }, check)
-                }
-                val samples = StudioMedia.wavSampleCount(wav)
-                _state.update { if (it.active == p) it.copy(hasAudio = samples > 0) else it }
+                val (wav, samples) = prepareProjectAudio(p, check)
+                autoSaveVideoAudio(p, wav, check)
                 check(if (balanced) samples in 1L..1_920_000L else samples in 480_001L..1_920_000L) {
                     if (balanced) "Classic Balanced QA accepts Japanese clips up to 2 minutes. Your audio was not trimmed."
                     else "Classic long preview needs a Japanese clip over 30 seconds and no longer than 2 minutes. Your audio was not trimmed."
@@ -1205,8 +1193,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun processProject(p: StudioProject, selection: StudioState, check: () -> Unit): String {
-        _state.update { it.copy(liveTranscript = if (p.mode == StudioMode.EXTRACT) null else StudioLiveTranscript(p.title)) }
+    private fun prepareProjectAudio(p: StudioProject, check: () -> Unit): Pair<File, Long> {
+        check()
         val out = store.audioFile(p)
         val reusable = validAudio(p)
         diagnostics.note(if (reusable) "Using completed recovery audio" else "Preparing new audio")
@@ -1219,23 +1207,49 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         check(samples > 0) { "Audio extraction did not produce a complete file." }
         diagnostics.note("Normalized audio: " + debugElapsed(samples * 1000 / 16000))
         _state.update { if (it.active?.id == p.id) it.copy(hasAudio = true) else it }
+        return out to samples
+    }
+
+    // AUDIO and subtitle import never publish a second public copy of an input.
+    // EXTRACT's legacy receipt ID is retained; VIDEO uses the same source revision/track key.
+    private fun audioReceiptKey(p: StudioProject): String = if (p.mode == StudioMode.EXTRACT) p.id
+        else sha256(p.fingerprint + ":" + p.track + ":" + StudioMode.EXTRACT.name)
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun publishProjectAudio(p: StudioProject, out: File, check: () -> Unit): String {
+        progress("Saving extracted WAV", null)
+        val export = checkNotNull(automaticAudio).save(audioReceiptKey(p), out, p.title, check) { fraction ->
+            progress("Saving extracted WAV", fraction)
+        }
+        _state.update { if (it.active?.id == p.id) it.copy(savedExtractedWav = export.name, audioSaveWarning = null) else it }
+        return if (export.reused) "Already saved in Music/Studio Subtitle: " + export.name
+            else "Saved to Music/Studio Subtitle: " + export.name
+    }
+
+    private fun autoSaveVideoAudio(p: StudioProject, out: File, check: () -> Unit) {
+        if (p.mode != StudioMode.VIDEO || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        try {
+            if (checkNotNull(automaticAudio).shouldAutoSave(audioReceiptKey(p))) publishProjectAudio(p, out, check)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (e: Exception) {
+            // Failure of the optional public copy must not throw away a sound checkpoint
+            // or prevent transcription. The separate Save button can retry without ASR.
+            diagnostics.note("Automatic WAV save failed: " + e.javaClass.simpleName)
+            _state.update { if (it.active?.id == p.id)
+                it.copy(audioSaveWarning = "Audio is kept for recovery, but wasn't saved to Music. Tap Save WAV to retry, or choose a folder in Export.")
+                else it }
+        }
+    }
+
+    private suspend fun processProject(p: StudioProject, selection: StudioState, check: () -> Unit): String {
+        _state.update { it.copy(liveTranscript = if (p.mode == StudioMode.EXTRACT) null else StudioLiveTranscript(p.title)) }
+        val (out, samples) = prepareProjectAudio(p, check)
         if (p.mode == StudioMode.EXTRACT) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
                 return "Audio is ready. Use Save WAV to choose where to store it."
-            progress("Saving extracted WAV", null)
-            val export = try {
-                checkNotNull(automaticAudio).save(p.id, out, p.title, check) { fraction ->
-                    progress("Saving extracted WAV", fraction)
-                }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                diagnostics.note("Automatic WAV save failed: " + error.javaClass.simpleName)
-                throw IllegalStateException("Audio is ready, but it couldn't be saved to Music. Use Export to pick a folder.", error)
-            }
-            _state.update { if (it.active?.id == p.id) it.copy(savedExtractedWav = export.name) else it }
-            return if (export.reused) "Already saved in Music/Studio Subtitle: " + export.name
-                else "Saved to Music/Studio Subtitle: " + export.name
+            return publishProjectAudio(p, out, check)
         }
+        autoSaveVideoAudio(p, out, check)
         check(missingModelFiles(selection).isEmpty()) { "Download the speech models first." }
         val passes = listOf(selection.preset to selection.sensitivity) +
             listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
@@ -1596,23 +1610,36 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun savedExtractedWav(p: StudioProject): String? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && p.mode == StudioMode.EXTRACT)
-            automaticAudio?.savedName(p.id) else null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && p.mode.video)
+            automaticAudio?.savedName(audioReceiptKey(p)) else null
 
     fun refreshExtractedWav() {
-        val project = _state.value.active?.takeIf { it.mode == StudioMode.EXTRACT } ?: return
+        val before = _state.value
+        val project = before.active?.takeIf { it.mode.video } ?: return
+        if (before.running) return
         viewModelScope.launch(Dispatchers.IO) {
             val name = savedExtractedWav(project)
-            _state.update { if (it.active?.id == project.id && !it.running) it.copy(savedExtractedWav = name) else it }
+            _state.update { if (it.active?.id == project.id && !it.running && it.savedExtractedWav == before.savedExtractedWav)
+                it.copy(savedExtractedWav = name) else it }
+        }
+    }
+
+    fun saveExtractedWav(projectId: String) {
+        val p = _state.value.active?.takeIf { it.id == projectId && it.mode.video } ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        runWork("Preparing extracted WAV", background = true, pausable = true) { check ->
+            val (out, _) = prepareProjectAudio(p, check)
+            val result = publishProjectAudio(p, out, check)
+            _state.update { if (it.active?.id == p.id) it.copy(info = result) else it }
         }
     }
 
     fun deleteExtractedWav(projectId: String) {
-        val project = _state.value.active?.takeIf { it.id == projectId && it.mode == StudioMode.EXTRACT } ?: return
+        val project = _state.value.active?.takeIf { it.id == projectId && it.mode.video } ?: return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         runWork("Deleting saved WAV") { check ->
             check()
-            automaticAudio?.deleteSaved(project.id)
+            checkNotNull(automaticAudio).deleteSaved(audioReceiptKey(project))
             _state.update { if (it.active?.id == project.id)
                 it.copy(savedExtractedWav = null, info = "Saved WAV deleted. Original media and cached audio were kept.")
                 else it }

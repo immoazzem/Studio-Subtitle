@@ -41,7 +41,7 @@ jobs:
           adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          for method in ordinaryVideoPublishesBeforeRecognitionWithoutDuplicates modelFreeProjectSaves freshProcessDeletesOnlyPublishedWav freshProcessRestoresFromCacheWithoutTranscribing audioInputIsNotAutomaticallyRepublished; do
+          for method in ordinaryVideoPublishesBeforeRecognitionWithoutDuplicates modelFreeProjectSaves freshProcessDeletesOnlyPublishedWav freshProcessRestoresFromCacheWithoutTranscribing savedEditorDeletesAndRestoresWithoutChangingEitherSubtitleTrack stageInterruptedPublicWrite freshProcessRecoversInterruptedPublicWrite audioInputIsNotAutomaticallyRepublished; do
             adb shell am force-stop com.studiosubtitle
             adb shell am instrument -w -e class "com.studiosubtitle.VideoDemuxAutosaveTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/demux-$method.log"
             grep -E '^OK \(1 test\)' "$RUNNER_TEMP/demux-$method.log"

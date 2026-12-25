@@ -163,6 +163,22 @@ fun StudioApp(vm: StudioViewModel) {
     val project = s.active
     var deleteWav by rememberSaveable(project?.id) { mutableStateOf(false) }
     val audioExportName = studioAudioExportName(project?.title)
+    val sharedVideoWav = project?.mode?.video == true && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+    val wavAction = when {
+        sharedVideoWav && s.savedExtractedWav != null -> "Delete saved WAV"
+        sharedVideoWav && s.hasAudio -> "Save WAV"
+        sharedVideoWav && project?.mode == StudioMode.VIDEO -> "Extract and save WAV"
+        s.hasAudio -> if (project?.mode == StudioMode.EXTRACT) "Save WAV" else "Save audio as WAV"
+        else -> null
+    }
+    fun manageProjectWav() {
+        val p = project ?: return
+        when {
+            sharedVideoWav && s.savedExtractedWav != null -> deleteWav = true
+            sharedVideoWav -> vm.saveExtractedWav(p.id)
+            s.hasAudio -> saveAudio.launch(audioExportName)
+        }
+    }
     val liveJob = s.backgroundWork || s.downloading
     // A model download doesn't touch saved cues. A media job can replace
     // them, so leave Studio on the project screen until the job finishes.
@@ -356,6 +372,16 @@ fun StudioApp(vm: StudioViewModel) {
                                 Text(if (s.hasAudio) "Recovery audio available" else "Audio track " + (project.track + 1),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
+                            if (sharedVideoWav) {
+                                Text(s.savedExtractedWav?.let { "Music / Studio Subtitle / $it" }
+                                    ?: if (s.hasAudio) "No saved copy in Music / Studio Subtitle." else "Audio will be saved to Music / Studio Subtitle after extraction.",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            s.audioSaveWarning?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            wavAction?.let { label ->
+                                OutlinedButton(onClick = ::manageProjectWav, enabled = available,
+                                    modifier = Modifier.fillMaxWidth()) { Text(label) }
+                            }
                             if (project.mode != StudioMode.EXTRACT) {
                                 ModelCard(s, ::startModelDownloads, onPresets = { section = StudioSection.PIPELINE })
                             }
@@ -401,19 +427,6 @@ fun StudioApp(vm: StudioViewModel) {
                                     maybeAskForJobNotifications()
                                 }, qaStatus = s.fastQaStatus, qaRawText = s.fastQaRawText)
                             }
-                            val savedWav = s.savedExtractedWav
-                            if (project.mode == StudioMode.EXTRACT && savedWav != null) {
-                                Text("Music / Studio Subtitle / " + savedWav, style = MaterialTheme.typography.bodySmall)
-                                OutlinedButton(onClick = { deleteWav = true }, enabled = available,
-                                    modifier = Modifier.fillMaxWidth()) { Text("Delete saved WAV") }
-                            } else if (s.hasAudio) {
-                                OutlinedButton(onClick = {
-                                    if (project.mode == StudioMode.EXTRACT && android.os.Build.VERSION.SDK_INT >= 29) runMediaJob()
-                                    else saveAudio.launch(audioExportName)
-                                }, enabled = available, modifier = Modifier.fillMaxWidth()) {
-                                    Text(if (project.mode == StudioMode.EXTRACT) "Save WAV" else "Save audio as WAV")
-                                }
-                            }
                             Text("Studio Subtitle keeps finished extraction for recovery, so you can skip it next time.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -448,8 +461,10 @@ fun StudioApp(vm: StudioViewModel) {
                 TextButton(onClick = { projectTools = false; section = StudioSection.PIPELINE }, enabled = available) { Text("Transcription presets") }
                 if (!s.modelsReady) TextButton(onClick = { projectTools = false; startModelDownloads() },
                     enabled = available) { Text("Download selected models") }
-                if (s.hasAudio) TextButton(onClick = { projectTools = false; saveAudio.launch(audioExportName) },
-                    enabled = available) { Text("Save audio as WAV") }
+                s.audioSaveWarning?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                wavAction?.let { label ->
+                    TextButton(onClick = { projectTools = false; manageProjectWav() }, enabled = available) { Text(label) }
+                }
                 if (s.hasRawJapanese) TextButton(onClick = { projectTools = false; saveRaw.launch(shortName + ".raw.ja.srt") },
                     enabled = available) { Text("Save Raw Japanese SRT") }
                 else if (s.savedCues) Text("Transcribe again to capture a raw Japanese version.",
