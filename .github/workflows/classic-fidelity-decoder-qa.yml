@@ -1,7 +1,7 @@
 name: Classic Fidelity multi-scene source-clock QA
 on:
   push:
-    branches: ['qa/classic-fidelity-multiscene','qa/classic-fidelity-arm-logsoftmax']
+    branches: ['qa/classic-fidelity-multiscene','qa/classic-fidelity-arm-logsoftmax','qa/classic-fidelity-heldout-scenes']
     paths-ignore: ['**/*.md']
 
 permissions:
@@ -60,6 +60,8 @@ jobs:
       - name: Verify debug-only real tiny graph entry points and 16 KiB ARM64 runtime (no model packaged)
         run: python3 scripts/verify-android-fidelity-tiny.py app/build/outputs/apk/debug/app-debug.apk
   real-tiny-arm:
+    env:
+      STUDIO_FIDELITY_HELDOUT: ${{ github.ref_name == 'qa/classic-fidelity-heldout-scenes' && '1' || '0' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:

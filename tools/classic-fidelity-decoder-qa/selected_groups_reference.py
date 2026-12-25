@@ -1,6 +1,6 @@
 """Use the pinned upstream Semantic/FireRed group selection, named Whisper Tiny and actual
 WhisperProASR/SRTStitcher methods. Reference outputs are ephemeral, not Kotlin inputs."""
-import ast, datetime, hashlib, importlib.util, sys, tempfile, zlib
+import ast, datetime, hashlib, importlib.util, os, sys, tempfile, zlib
 from pathlib import Path
 import numpy as np
 import torch
@@ -29,7 +29,9 @@ def main(source, checkpoint, upstream, fixtures, out):
     model=whisper.load_model('tiny',device='cpu',download_root=str(checkpoint.parent)).float().eval()
     rows=[]
     def put(*fields):rows.append('\t'.join(map(str,fields)))
-    for name in ['neutral-9s','neutral-long-silence','neutral-multiscene-104s']:
+    names=['neutral-9s','neutral-long-silence','neutral-multiscene-104s']
+    if os.environ.get("STUDIO_FIDELITY_HELDOUT")=="1": names.append('neutral-heldout-94s')
+    for name in names:
         d=fixtures/name
         with tempfile.TemporaryDirectory() as tmp:
             count=[0,0,0]; files=[]; by_scene=[];tmp=Path(tmp)
@@ -87,6 +89,12 @@ def main(source, checkpoint, upstream, fixtures, out):
                 assert any(c.end<=first_end for c in cues) and any(c.start>=late_start for c in cues)
                 assert all(c.end<=first_end or c.start>=late_start for c in cues),'Cue in the silent middle'
                 print('UPSTREAM_MULTISCENE source_seconds=104 groups_kept_per_scene=',by_scene,'source_CUE_ms=',[(c.start//datetime.timedelta(milliseconds=1),c.end//datetime.timedelta(milliseconds=1)) for c in cues],flush=True)
+            elif name=='neutral-heldout-94s':
+                # Multi-scene, non-silent output on both sides of the unforced speaker change.
+                assert [t for _,t in files]==[0.,53.504] and len(by_scene)==2 and all(g>0 and k>0 for g,k in by_scene),by_scene
+                assert any(c.end<=datetime.timedelta(seconds=53.664) for c in cues)
+                assert any(c.start>=datetime.timedelta(seconds=53.664) for c in cues)
+                print('UPSTREAM_HELDOUT groups_kept_per_scene=',by_scene,'source_CUE_ms=',[(c.start//datetime.timedelta(milliseconds=1),c.end//datetime.timedelta(milliseconds=1)) for c in cues],flush=True)
             else:
                 expected=(1,2) if name=='neutral-9s' else (1,8)
                 assert (len(files),count[0])==expected,(name,len(files),count[0])

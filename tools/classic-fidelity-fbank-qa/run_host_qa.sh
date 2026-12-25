@@ -54,6 +54,10 @@ native="$work/native-fbank/libstudiosubtitle_firered_fbank.so"
 test -f "$native"
 readelf -lW "$native" | awk '/^[[:space:]]*LOAD / {n++; if ($NF!="0x4000") bad=1} END {exit !(n&&!bad)}'
 test "$(nm -D --defined-only "$native" | awk '{print $NF}')" = Java_com_studiosubtitle_StudioFidelityFireRedFeatures_nativeRawFbank
+if [[ "${STUDIO_FIDELITY_HELDOUT:-0}" == "1" ]]; then
+    venv/bin/python "$source/tools/classic-fidelity-decoder-qa/test_heldout_inputs.py"
+    venv/bin/python "$source/tools/classic-fidelity-decoder-qa/prepare_heldout.py" "$work/heldout-ja.f32"
+fi
 venv/bin/python "$qa/actual_fidelity_model.py" "$work/pinned" "$work/package" "$work/model" "$work/neutral-ja.f32" "$work/real"
 # Independently validated current Kotlin compiler and native Java ORT binding:
 mkdir -p compiler

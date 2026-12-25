@@ -4,7 +4,7 @@ Compare actual Torch with an independent ONNX CPU runtime; emit genuine source
 features/probabilities and semantic/padding/group fixtures for native Java ORT.
 No large-v2 ASR model or user media is accessed, no weights are bundled.
 """
-import argparse,ast,hashlib,importlib.util,logging,sys,types
+import argparse,ast,hashlib,importlib.util,logging,os,sys,types
 from pathlib import Path
 from typing import List,Tuple
 import numpy as np
@@ -72,6 +72,10 @@ multiscene=np.concatenate([np.tile(speech,4),np.zeros(32*16000,np.float32),np.ti
 cases=[('neutral-9s','scenes',speech),('neutral-long-silence','scenes',long),('neutral-multiscene-104s','scenes',multiscene),
        ('quiet-neutral','scenes',speech*.1),('true-silence','direct',np.zeros(32678,np.float32)),
        ('two-frame-audio','direct',speech[32000:32560]),('fractional-tail','direct',speech[:32769])]
+if os.environ.get("STUDIO_FIDELITY_HELDOUT")=="1":
+    path=work.parent/'heldout-ja.f32'
+    exact(path,'7496292c34b533ec81d113dc6f257ac7a498bcb74677ac1027fc3a39ece7c9a2')
+    cases.append(('neutral-heldout-94s','scenes',np.fromfile(path,'<f4')))
 case_rows=[];native_rows=0;max_delta=0.
 def official_features(d,audio):
     global native_rows,max_delta
@@ -105,6 +109,8 @@ for name,mode,raw in cases:
         assert hashlib.sha256((d/'source.f32').read_bytes()).hexdigest()=='a896ff28f8f8595f1fadd6fc9022d2abfcefab30e8725a6239e7080cc5c7fd0a'
     if name=='neutral-multiscene-104s':
         assert len(audio)==1664000 and hashlib.sha256((d/'source.f32').read_bytes()).hexdigest()=='e1e6ee85a492082525369726b6c61fa58f22a2ed9c139d231128231d527dfe0b'
+    if name=='neutral-heldout-94s':
+        assert len(audio)==1512000 and hashlib.sha256((d/'source.f32').read_bytes()).hexdigest()=='c20e39a25808d0deac1e0c898077966c09d376d182080040099e570ee53838f4'
     if mode=='direct':official_features(d,audio)
     else:
         meta=d/'semantic.json'
@@ -123,6 +129,11 @@ for name,mode,raw in cases:
             pcm.astype('<f4').tofile(scene/'scene.f32');official_features(scene,pcm)
             rows.append(f'{i}\t{start}\t{end}\t{first}\t{last}')
         assert rows
+        if name=='neutral-heldout-94s':
+            cuts=[(s['timestamps']['start'],s['timestamps']['end']) for s in obj.semantic_metadata['segments']]
+            # Output assertions only. Neither detector receives boundaries or speaker labels.
+            assert cuts==[(0.,53.664),(53.664,94.5)],cuts
+            print('PINNED_HELDOUT_DETECTED',cuts,flush=True)
         (d/'scenes.tsv').write_text('\n'.join(rows)+'\n')
         print('FIDELITY_PINNED_SEMANTIC',name,rows,flush=True)
     case_rows.append(f'{name}\t{mode}')
