@@ -16,10 +16,11 @@ internal fun studioBackupCatalog(): List<StudioModels.Model> =
     (StudioPreset.allFiles + StudioTranslationModel.file).distinctBy { it.name }
 
 /** A user-chosen folder is outside Android's app-specific, uninstallable files. */
-internal class StudioModelBackup(private val context: Context, private val store: StudioStore) {
+internal class StudioModelBackup(private val context: Context, private val store: StudioStore,
+    private val catalog: List<StudioModels.Model> = studioBackupCatalog()) {
     private val resolver get() = context.contentResolver
 
-    fun installed(): List<StudioBackupAsset> = studioBackupCatalog().mapNotNull { model ->
+    fun installed(): List<StudioBackupAsset> = catalog.mapNotNull { model ->
         if (!StudioModels.isReady(store.modelLocations(listOf(model)), model)) return@mapNotNull null
         val label = when (model) {
             StudioModels.vad -> "FireRed speech detector"
@@ -35,7 +36,7 @@ internal class StudioModelBackup(private val context: Context, private val store
 
     fun saveToFolder(key: String, folder: Uri, checkCancelled: () -> Unit,
         progress: (Long, Long) -> Unit): String {
-        val model = studioBackupCatalog().firstOrNull { it.name == key } ?: error("Unknown model.")
+        val model = catalog.firstOrNull { it.name == key } ?: error("Unknown model.")
         val source = File(store.modelLocations(listOf(model)), model.name)
         check(source.isFile && source.length() == model.bytes) { "This model is not ready. Verify or download it first." }
         checkCancelled()
@@ -81,7 +82,6 @@ internal class StudioModelBackup(private val context: Context, private val store
     }
 
     fun restore(uri: Uri, checkCancelled: () -> Unit, progress: (Long, Long?) -> Unit): StudioModels.Model {
-        val catalog = studioBackupCatalog()
         val size = documentSize(uri)
         val name = documentName(uri)
         val named = name?.let { value -> catalog.filter { it.name.equals(value, ignoreCase = true) } }.orEmpty()
