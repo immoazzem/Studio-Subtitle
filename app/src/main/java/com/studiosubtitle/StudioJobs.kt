@@ -215,8 +215,12 @@ class StudioStore(private val ctx: Context) {
         check(entry(p.id).isFile && hasCues(p.id)) { "There are no saved subtitle cues to back up." }
         val saved = loadCues(p.id)
         check(saved.isNotEmpty() && saved == visibleCues) { "Cue edits are still saving. Try again after they finish." }
+        val raw = rawSrtFile(p.id)
+        check(!raw.exists() || raw.isFile && raw.length() > 0L) { "The stored original is damaged. No backup was made." }
         val original = rawJapaneseSrt(p.id)?.inputStream()?.use { StudioSrtImport.readSource(it) }
-        PortableSubtitleProject(p.title, saved, original, loadEnglish(p.id))
+        val english = loadEnglish(p.id)
+        check(!englishFile(p.id).exists() || english != null) { "The stored English track could not be read. No backup was made." }
+        PortableSubtitleProject(p.title, saved, original, english)
     }
 
     /** Never accept an ID or storage location from the backup. Metadata is the visibility marker;
@@ -1726,7 +1730,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 ?: error("Could not open this project backup.")
             val p = store.restorePortable(record,check)
             showProject(p)
-            _state.update { it.copy(info = "Restored as a new subtitle project. Existing projects were not changed.") }
+            _state.update { it.copy(info = "Restored as a new subtitle project. Tap Studio to edit. Existing projects were not changed.") }
         }
     }
     fun prepareEditorExport(output: StudioEditorExport) { pendingEditorExport = output }

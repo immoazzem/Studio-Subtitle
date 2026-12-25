@@ -1,0 +1,9 @@
+# Subtitle project backups (QA branch)
+
+In **Export**, open a project, choose **Save project backup**, then select a writable folder in Android Files. The app creates a new `.ssproject` file; it reports success only after reopening that file and verifying its byte count and SHA-256. Use a folder you control: a backup is not encrypted.
+
+To recover a project, open **Export → Restore project backup** on any installation supporting format 1, then select the file. Restoring creates a **new subtitle-only project**, even when a project with the same title already exists. Tap **Studio** to edit the restored captions. The original project and other backups are never replaced. Cancellation or invalid input does not switch the active project. No storage permission prompt is needed beyond the system picker.
+
+Includes the title, immutable Japanese SRT bytes when present (including encoding and line endings), every saved editable cue in file order with its original identifier and millisecond boundaries, and the saved English track with its translator name, context setting and original Japanese revision. If the Japanese changed after translation, English stays marked stale. No model or network access is needed to restore it. Source media/URIs, audio, models, appearance presets, jobs and diagnostics are intentionally **not** copied. Use the separate audio and model export controls for those files.
+
+Format 1 is a closed binary record, not a ZIP file: no paths, external URLs or executable entries are resolved from it. The entire file must fit in 16 MiB (20,000 cues per track, 16 KiB text per cue, up to 128 digits per original identifier, original SRT ≤4 MiB). Invalid framing, unsupported versions, an incomplete file or a mismatched checksum are rejected before publication. The checksum detects damage; it does not authenticate who created a file. If power is cut while writing outside the app, remove an incomplete backup only after verifying another copy.

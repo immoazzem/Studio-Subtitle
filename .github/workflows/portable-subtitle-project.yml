@@ -42,7 +42,7 @@ jobs:
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           adb shell mkdir -p /sdcard/Download/StudioProjectQa
-          for method in exportScreenCanRestoreIntoAnEmptyInstall saveThroughRealFolderPickerBeforeUninstall restoreTwiceThroughRealFilePickerAfterReinstall; do
+          for method in exportScreenCanRestoreIntoAnEmptyInstall saveThroughRealFolderPickerBeforeUninstall restoreTwiceThroughRealFilePickerAfterReinstall cancellationDuringPrivateStagingKeepsAllPreviouslyVisibleProjects; do
             if [[ "$method" == *AfterReinstall ]]; then
               adb uninstall com.studiosubtitle.test
               adb uninstall com.studiosubtitle
@@ -51,6 +51,11 @@ jobs:
             fi
             adb shell am instrument -w -e class "com.studiosubtitle.StudioProjectArchiveJourneyTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/archive-$method.log"
             grep -E '^OK \(1 test\)' "$RUNNER_TEMP/archive-$method.log"
+          done
+          for sibling in 'PairedTrackIdentityTest#importedSavedTrackKeepsOriginalIdentifiersAndOrderWhenExported' 'VideoDemuxAutosaveTest#ordinaryVideoPublishesBeforeRecognitionWithoutDuplicates'; do
+            adb shell am force-stop com.studiosubtitle
+            adb shell am instrument -w -e class "com.studiosubtitle.$sibling" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/archive-sibling.log"
+            grep -E '^OK \(1 test\)' "$RUNNER_TEMP/archive-sibling.log"
           done
       - name: Run and summarize all host unit tests
         run: |

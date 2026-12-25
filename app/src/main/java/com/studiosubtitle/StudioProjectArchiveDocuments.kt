@@ -28,7 +28,8 @@ internal object StudioProjectArchiveDocuments {
         val doc=DocumentsContract.createDocument(resolver,DocumentsContract.buildDocumentUriUsingTree(tree,root),
             "application/octet-stream",name) ?: error("Could not create the new project backup.")
         val id=DocumentsContract.getDocumentId(doc)
-        check(doc.authority==tree.authority && doc.scheme==tree.scheme && id!=root && id !in before &&
+        check(doc.authority==tree.authority && doc.scheme==tree.scheme &&
+            (!DocumentsContract.isTreeUri(doc) || DocumentsContract.getTreeDocumentId(doc)==root) && id!=root && id !in before &&
             list()[id]==name) { "The provider did not identify a new file. No existing file was opened." }
         var verified=false
         try {

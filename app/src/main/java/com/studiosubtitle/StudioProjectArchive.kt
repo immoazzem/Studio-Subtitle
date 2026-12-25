@@ -100,7 +100,7 @@ internal object StudioProjectArchive {
             override fun read(b:ByteArray,off:Int,len:Int): Int {
                 if (len==0) return 0
                 if (remaining==0) { if (buffered.read()==-1) return -1; invalid() }
-                val n=buffered.read(b,off,minOf(len,remaining)); if(n>0) remaining-=n
+                val n=buffered.read(b,off,minOf(len,remaining)); if(n==0) invalid(); if(n>0) remaining-=n
                 return n
             }
         }

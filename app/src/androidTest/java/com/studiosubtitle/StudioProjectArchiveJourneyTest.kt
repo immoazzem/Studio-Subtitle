@@ -111,7 +111,7 @@ class StudioProjectArchiveJourneyTest {
                 repeat(2) {
                     val known=ids.toSet()
                     ui.onNodeWithText("Restore project backup").performClick()
-                    tapPicker { s -> s.endsWith(".ssproject") }
+                    tapPicker { s -> s.endsWith(".ssproject") || s.startsWith("Morning QA-") }
                     ui.waitUntil(20_000){
                         val state=vm.state.value
                         state.error!=null || (!state.running && state.active?.id?.let { it !in known } == true)
@@ -131,5 +131,23 @@ class StudioProjectArchiveJourneyTest {
             assertEquals(old, vm.state.value.active?.id); assertEquals(2, store.projects().size)
             ids.forEach(::assertRestored)
         }
+    }
+
+    @Test fun cancellationDuringPrivateStagingKeepsAllPreviouslyVisibleProjects() {
+        val disk=store
+        val keep=StudioProject("qa-keep-existing","","Keep.srt",-1,StudioMode.SUBTITLE_ONLY,"old",1L)
+        disk.storeSubtitleImport(keep,before,raw)
+        val first=disk.projects().map { it.id }.toSet()
+        val payload=PortableSubtitleProject(title,edited,raw,english)
+        var checks=0
+        val stop=runCatching { disk.restorePortable(payload) {
+            if(++checks==3) throw java.util.concurrent.CancellationException("QA stopped during staging")
+        } }.exceptionOrNull()
+        assertTrue(stop is java.util.concurrent.CancellationException)
+        assertEquals(first,disk.projects().map { it.id }.toSet())
+        assertEquals(before,disk.loadCues(keep.id)); assertArrayEquals(raw,disk.rawJapaneseSrt(keep.id)?.readBytes())
+        val broken=File(app.filesDir,"studio/projects/"+keep.id+".raw-ja.srt")
+        broken.writeBytes(byteArrayOf())
+        assertNotNull(runCatching { disk.portableSnapshot(keep,before) }.exceptionOrNull())
     }
 }
