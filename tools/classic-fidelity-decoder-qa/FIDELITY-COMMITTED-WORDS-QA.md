@@ -101,3 +101,6 @@ debug entry classes including the new word timing stage, the expected
 16 KiB-compatible ARM64 libraries and no ASR weights/graphs. This checks
 packaging, not on-device recognition. Both CI jobs are green on the
 source commit linked above; this subsequent change is documentation only.
+
+Follow-up: [the genuine 43.05 s continuous Tiny differential](FIDELITY-MULTIWINDOW-QA.md)
+checks two independently selected decoder windows and the final committed word timeline.
