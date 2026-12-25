@@ -54,10 +54,13 @@ jobs:
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           result=0
-          for case in backgroundProgressDeclineThenStop actualVerifiedModelSurvivesStopAndRetry; do
+          for case in backgroundProgressDeclineThenStop actualVerifiedModelSurvivesStopAndRetry existingFixedPathTransferReattachesAndStops; do
             adb shell pm clear com.studiosubtitle
             adb shell am instrument -w -e modelFixture loopback -e class "com.studiosubtitle.ModelDownloadControlJourneyTest#$case" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/$case.log"
             grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$case.log" || result=1
           done
+          adb shell pm clear com.studiosubtitle
+          adb shell am instrument -w -e class 'com.studiosubtitle.PairedTrackIdentityTest#tapPauseResumeAndStopAtAcknowledgedTranslationCheckpoints' com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/translation-controls.log"
+          grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/translation-controls.log" || result=1
           adb logcat -d -s StudioTransferQA:I
           exit "$result"

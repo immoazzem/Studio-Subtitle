@@ -240,6 +240,58 @@ class PairedTrackIdentityTest {
         }
     }
 
+    /** Controller proof, not an inference benchmark: the fixture delays only a single decoder response. */
+    @Test fun tapPauseResumeAndStopAtAcknowledgedTranslationCheckpoints() {
+        val disk = StudioStore(app)
+        val raw = source.toByteArray()
+        val ja = StudioSrtImport.parseProject(raw)
+        val p = StudioProject("qa-paused-translation", "", "two-lines.srt", -1, StudioMode.SUBTITLE_ONLY, "qa-two", 1L)
+        disk.storeSubtitleImport(p, ja, raw)
+        val previous = StudioEnglishTrack("different saved revision", "previous local run", 2,
+            ja.mapIndexed { i,c -> c.copy(text = if(i == 0) "Earlier morning." else "Earlier sky.") })
+        disk.saveEnglish(p.id, previous)
+        val release = List(2) { java.util.concurrent.CountDownLatch(1) }
+        val entered = List(2) { java.util.concurrent.CountDownLatch(1) }
+        val calls = java.util.concurrent.atomic.AtomicInteger(0)
+        val translator = FixtureTranslator(whenTranslating = {
+            val index = calls.getAndIncrement()
+            check(index in entered.indices)
+            entered[index].countDown()
+            check(release[index].await(20, java.util.concurrent.TimeUnit.SECONDS)) { "Test decoder did not yield" }
+        })
+        try {
+            mounted(translator) { vm ->
+                action(vm) { vm.open(p) }
+                ui.onNodeWithText("Update English").performScrollTo().performClick()
+                assertTrue("First cue entered the decoder", entered[0].await(12, java.util.concurrent.TimeUnit.SECONDS))
+                ui.onNodeWithText("Pause").performClick()
+                ui.waitUntil(12_000) { vm.state.value.jobControl == StudioJobControl.PAUSING }
+                // Merely requesting Pause cannot claim the decoder has yielded yet.
+                ui.onNodeWithText("Pausing…").assertIsDisplayed()
+                release[0].countDown()
+                ui.waitUntil(12_000) { vm.state.value.jobControl == StudioJobControl.PAUSED }
+                ui.onNodeWithText("Paused").assertIsDisplayed()
+                assertFalse("Advanced to the next cue while paused", entered[1].await(600, java.util.concurrent.TimeUnit.MILLISECONDS))
+                ui.onNodeWithText("Resume").performClick()
+                assertTrue("Resume did not let the second cue run", entered[1].await(12, java.util.concurrent.TimeUnit.SECONDS))
+                ui.onNodeWithText("Pause").performClick()
+                ui.waitUntil(12_000) { vm.state.value.jobControl == StudioJobControl.PAUSING }
+                release[1].countDown()
+                ui.waitUntil(12_000) { vm.state.value.jobControl == StudioJobControl.PAUSED }
+                // Stop while the worker is actually blocked; it must wake without publishing a partial pair.
+                ui.onNodeWithText("Stop").performClick()
+                ui.waitUntil(12_000) { !vm.state.value.running }
+                idle(vm)
+                assertEquals(2, calls.get())
+                assertTrue(vm.state.value.info.orEmpty().contains("cancelled", ignoreCase = true))
+                assertEquals(ja, disk.loadCues(p.id))
+                assertEquals(previous, disk.loadEnglish(p.id))
+                assertArrayEquals(raw, requireNotNull(disk.rawJapaneseSrt(p.id)).readBytes())
+                android.util.Log.i("StudioTransferQA", "Translation worker: requested/acknowledged pause, no next cue, resume entered cue 2, stop from an acknowledged second pause preserved both tracks and raw.")
+            }
+        } finally { release.forEach { it.countDown() } }
+    }
+
     @Test fun androidTranslationValidationAcceptsPlainJapaneseAndRejectsAssStyleBeforeInference() {
         val old = """(?i)</?(?:font|[bius])(?:\s[^<>]*)?>|\{\\[^{}]+}"""
         val cause=runCatching { java.util.regex.Pattern.compile(old) }.exceptionOrNull()

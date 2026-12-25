@@ -59,11 +59,14 @@ class ModelDownloadControlJourneyTest {
     }
     private fun id(i: Int) = prefs.getLong(models[i].name, -1)
     private fun live() = text("MODEL DOWNLOAD")
-    private fun launch(): ActivityScenario<MainActivity> {
+    private fun requireFixture() {
         assumeTrue("Only on the synthetic, localhost-only test configuration",
             InstrumentationRegistry.getArguments().getString("modelFixture") == "loopback")
         assertEquals(listOf("http://127.0.0.1:37371/speech","http://127.0.0.1:37371/vad"), models.map { it.url })
         assertTrue(models.all { it.bytes == 4_194_304L })
+    }
+    private fun launch(): ActivityScenario<MainActivity> {
+        requireFixture()
         // Leave Android notification permission unchanged; the transfer must work without it.
         ctx.getSharedPreferences("studio_notice_choice", 0).edit().putBoolean("asked", true).commit()
         return ActivityScenario.launch(MainActivity::class.java)
@@ -144,6 +147,28 @@ class ModelDownloadControlJourneyTest {
             assertEquals("verified speech file redownloaded", speechGets, f.served("speech"))
             log("Verified 4 MiB model kept byte-for-byte. Immediate explicit retry fetched only the other 4 MiB file; both final outputs verified.")
         } }
+    }
+
+    @Test fun existingFixedPathTransferReattachesAndStops() {
+        requireFixture()
+        Fixture().use { _ ->
+            // Model transfer identity persisted by the preceding app version: Long ID, no per-attempt token.
+            val partial = File(dir, models[0].name + ".part")
+            val transfer = dm.enqueue(DownloadManager.Request(Uri.parse(models[0].url)).setDestinationUri(Uri.fromFile(partial)))
+            try {
+                assertTrue(prefs.edit().putLong(models[0].name, transfer).commit())
+                idle("legacy transfer already running before Activity launch") { (row(transfer) ?: 0L) > 0 }
+                launch().use {
+                    live(); tap("Pipeline"); live()
+                    stop()
+                    idle("the original legacy row and its fixed staging file removed") {
+                        row(transfer) == null && !partial.exists() && noUnfinished()
+                    }
+                    assertFalse(File(dir, models[0].name).exists())
+                    log("Already-running pre-upgrade transfer reattached on normal app entry and stopped; no duplicate or installed partial.")
+                }
+            } finally { dm.remove(transfer) }
+        }
     }
 
     /** Bound to emulator loopback. A bounded sender gate makes the background and stop observations deterministic. */
