@@ -46,17 +46,21 @@ def main(source, checkpoint, upstream, fixtures, out):
                 segs=[x.split(',') for x in tab[7].split(';')] if tab[7]!='-' else []
                 groups=[x.split(',') for x in tab[8].split(';')] if tab[8]!='-' else []
                 kept=[]
-                for indexes,a,b,lo,hi,crc in groups:
+                for gi,(indexes,a,b,lo,hi,crc) in enumerate(groups):
                     spans=[{'start_sec':float(segs[k][0]),'end_sec':float(segs[k][1])} for k in map(int,indexes.split('.'))]
                     put('GROUP',a,b,lo,hi,crc)
                     def infer(view,_):
                         buf=view.astype('<f4',copy=False).tobytes()
                         assert f'{zlib.crc32(buf):08x}'==crc and len(view)==int(hi)-int(lo)
-                        with torch.inference_mode():
+                        probe=(name=='neutral-multiscene-104s' and i=='2' and gi==0)
+                        from contextlib import nullcontext
+                        from multiscene_probe import observe_first_window, capture
+                        with torch.inference_mode(), (observe_first_window(model) if probe else nullcontext()) as observed:
                             result=model.transcribe(view,language='ja',task='transcribe',word_timestamps=True,
                                 condition_on_previous_text=False,temperature=(0.0,),beam_size=2,patience=1.0,fp16=False,
                                 max_initial_timestamp=0.0,no_speech_threshold=.72,logprob_threshold=-1.,
                                 compression_ratio_threshold=2.2,verbose=None)
+                        if probe: capture(model,view,observed,out.parent/'multiscene-probe')
                         for s in result['segments']:
                             put('RAW',s['id'],s['seek'],s['start'],s['end'],s['avg_logprob'],b64(s['text']),
                                 ','.join(map(str,s['tokens'])) or '-',len(s['words']))

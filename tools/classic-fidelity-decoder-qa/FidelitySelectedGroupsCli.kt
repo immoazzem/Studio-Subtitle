@@ -32,6 +32,8 @@ internal object FidelitySelectedGroupsCli {
                     val pcm=floats(File(fb,"real/$name/source.f32").readBytes())
                     results[name]=StudioFidelitySelectedGroups.run(pcm,File(fb,"model/cmvn.ark"),
                         File(fb,"real/firered-offline.onnx"),m,a,lanes)
+                    if(name=="neutral-multiscene-104s"){val p=results.getValue(name).prepared
+                        FidelityMultiSceneProbe.run(File(expectedFile.parentFile,"multiscene-probe"),p.materialize(2,p.scenes[2].vad.groups.first()),m)}
                 }
             }
         }
