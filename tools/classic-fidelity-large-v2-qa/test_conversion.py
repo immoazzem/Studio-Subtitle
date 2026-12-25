@@ -61,6 +61,7 @@ class Convert(unittest.TestCase):
     def test_all_three_graphs_vs_independent_eager_for_distinct_prefix_lengths(self):
         import numpy as np, torch, onnxruntime as ort
         from whisper.model import disable_sdpa
+        ort.disable_telemetry_events()
         so=ort.SessionOptions(); so.intra_op_num_threads=1; so.inter_op_num_threads=1
         sessions={r:ort.InferenceSession(str(self.out/"graphs"/(r+".onnx")),so,providers=["CPUExecutionProvider"]) for r in ("encoder","decoder","alignment")}
         torch.set_num_threads(1)

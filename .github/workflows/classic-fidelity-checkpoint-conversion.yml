@@ -26,11 +26,12 @@ jobs:
           python3.12 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" -q install --only-binary=:all: 'torch==2.11.0' --index-url https://download.pytorch.org/whl/cpu
           "$RUNNER_TEMP/venv/bin/pip" -q install --only-binary=:all: 'onnx==1.20.1' 'onnxruntime==1.32.0' 'numpy==2.2.6' tiktoken more-itertools tqdm numba
-      - name: Verify two independent exports, tamper rejection and all three real runtime outputs
+      - name: Network-isolated rebuild, tamper rejection and all three real runtime outputs
         shell: bash
         run: |
           set -euo pipefail
-          export WHISPER_SOURCE="$RUNNER_TEMP/whisper" PYTHONHASHSEED=0 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-          "$RUNNER_TEMP/venv/bin/python" tools/classic-fidelity-large-v2-qa/test_conversion.py -v
-          "$RUNNER_TEMP/venv/bin/python" tools/classic-fidelity-large-v2-qa/test_bundle.py -v
-          "$RUNNER_TEMP/venv/bin/python" tools/classic-fidelity-large-v2-qa/test_official.py -v
+          # Ephemeral process namespace; no host routing, firewall, repository or device settings change.
+          sudo /usr/bin/unshare --net -- /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            /usr/bin/env -i PATH=/usr/bin:/bin HOME="$HOME" WHISPER_SOURCE="$RUNNER_TEMP/whisper" \
+            PYTHONHASHSEED=0 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+            bash tools/classic-fidelity-large-v2-qa/check_conversion_offline.sh "$RUNNER_TEMP/venv/bin/python"

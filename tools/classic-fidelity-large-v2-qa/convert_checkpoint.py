@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import platform
 import re
-import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -200,6 +200,8 @@ def run():
     for name in ("source","checkpoint","output"):p.add_argument("--"+name,type=Path,required=True)
     p.add_argument("--fixture-sha256",help="test fixture only; never accepted for an official model")
     a=p.parse_args()
+    need(sys.platform=="linux" and not any(n!="lo" for _,n in socket.if_nameindex()),
+         "offline conversion requires a Linux network namespace with no external interfaces")
     if a.action=="build":need(not os.path.lexists(a.output),"output already exists")
     with tempfile.TemporaryDirectory(prefix=".fidelity-convert-",dir=a.output.parent) as job:
         tmp=Path(job); pkg=tmp/"source";pkg.mkdir(); result=tmp/"result";result.mkdir()
