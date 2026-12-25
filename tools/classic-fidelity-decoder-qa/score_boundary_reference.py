@@ -34,3 +34,7 @@ with torch.inference_mode():result=task.run(mel)[0]
 assert len(lines)==34 and len(result.tokens)==33 and lines[-1].startswith('1\t')
 (d/'steps.tsv').write_text('\n'.join(lines)+'\n');(d/'top.tsv').write_text('\n'.join(tops)+'\n');(d/'winner.txt').write_text(','.join(map(str,result.tokens)))
 print('SCORE_BOUNDARY_REFERENCE frames',len(lines),'winningIDs',len(result.tokens),'source_audio_SHA256',sha(view.tobytes()))
+
+if '--strict' in sys.argv[5:]:
+    from score_heldout import write_checks
+    write_checks(d,model,x)
