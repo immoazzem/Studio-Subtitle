@@ -16,6 +16,8 @@ Studio Subtitle is a native Android port in progress of [WhisperJAV v1.10.4](htt
 
 On Android 10+, **Video → Subtitles** and **Extract Audio** automatically save the finished 16 kHz mono WAV in **Music → Studio Subtitle** with the opened file’s base name (e.g. `Interview.take2.mp4` → `Interview.take2.wav`). From a video project, **Extract and save WAV** works without speech models. The two modes reuse the same saved copy for the same source revision and audio track. **Delete saved WAV** asks first, removes only the public copy, and stays deleted on transcription retries; **Save WAV** restores it from recovery without retranscribing. Android 9 uses the manual file picker. Once models are installed, locally accessible media works offline.
 
+[Video demux autosave: Android verification](docs/VIDEO-DEMUX-AUTOSAVE-QA.md)
+
 ## What works today
 
 | Workflow | Android support |
