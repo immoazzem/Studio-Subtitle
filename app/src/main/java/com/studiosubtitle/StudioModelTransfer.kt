@@ -7,6 +7,7 @@ import android.os.StatFs
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -38,64 +39,81 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         report: (String, Float?) -> Unit
     ) {
         checkStop()
-        if (!continueOnly) enqueueMissing(models, checkStop)
+        var firstFailure: Exception? = null
+        if (!continueOnly) {
+            try { enqueueMissing(models, checkStop) }
+            catch (c: CancellationException) { throw c }
+            catch (e: Exception) { firstFailure = e } // A previous enqueue may already have succeeded.
+        }
         for (model in models) {
+            try { observe(model, checkStop, report) }
+            catch (c: CancellationException) { throw c }
+            catch (e: Exception) {
+                // Android enqueues the selected set together. A failed file must not detach the
+                // observer from another running transfer or leave its complete staging file unverified.
+                if (firstFailure == null) firstFailure = e
+                report("Download incomplete · " + label(model), null)
+            }
+        }
+        firstFailure?.let { throw it }
+    }
+
+    private suspend fun observe(model: StudioModels.Model, checkStop: () -> Unit, report: (String, Float?) -> Unit) {
+        currentCoroutineContext().ensureActive()
+        checkStop()
+        val destination = File(directory, model.name)
+        val id = preferences.getLong(model.name, -1)
+        if (StudioModels.isReady(directory, model)) {
+            if (id >= 0) forget(model, id)
+            return
+        }
+        if (id < 0) return
+        val label = label(model)
+        val staged = stagedFile(model)
+
+        while (true) {
             currentCoroutineContext().ensureActive()
             checkStop()
-            val destination = File(directory, model.name)
-            val id = preferences.getLong(model.name, -1)
-            if (StudioModels.isReady(directory, model)) {
-                if (id >= 0) forget(model, id)
-                continue
+            val row = lookup(id) ?: run {
+                clearRecord(model)
+                error("Android removed the " + label + " transfer. Tap Download models to retry.")
             }
-            if (id < 0) continue
-            val label = label(model)
-            val staged = stagedFile(model)
-
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                checkStop()
-                val row = lookup(id) ?: run {
-                    clearRecord(model)
-                    error("Android removed the " + label + " transfer. Tap Download models to retry.")
-                }
-                when (row.status) {
-                    DownloadManager.STATUS_SUCCESSFUL -> {
-                        report("Verifying " + label, null)
-                        val ok = verify(staged, model, checkStop)
-                        checkStop()
-                        if (!ok) {
-                            forget(model, id)
-                            error(label + " did not pass verification. Tap Download models to retry.")
-                        }
-                        check(staged.renameTo(destination)) { "Could not save the verified " + label + "." }
+            when (row.status) {
+                DownloadManager.STATUS_SUCCESSFUL -> {
+                    report("Verifying " + label, null)
+                    val ok = verify(staged, model, checkStop)
+                    checkStop()
+                    if (!ok) {
                         forget(model, id)
-                        report(label + " is ready", 1f)
-                        break
+                        error(label + " did not pass verification. Tap Download models to retry.")
                     }
-                    DownloadManager.STATUS_FAILED -> {
-                        forget(model, id)
-                        val reason = when (row.reason) {
-                            DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough storage"
-                            DownloadManager.ERROR_CANNOT_RESUME -> "The server could not resume the interrupted transfer"
-                            DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Model storage is unavailable"
-                            in 400..599 -> "Server returned HTTP " + row.reason
-                            else -> "Android download error " + row.reason
-                        }
-                        error(reason + " for " + label + ". Tap Download models to retry.")
-                    }
-                    DownloadManager.STATUS_PAUSED -> {
-                        val why = when (row.reason) {
-                            DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "Waiting for network"
-                            DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "Waiting for Wi-Fi"
-                            else -> "Waiting to retry"
-                        }
-                        report(why + " · " + label, modelProgress(row.bytes, model.bytes))
-                    }
-                    else -> report("Downloading " + label, modelProgress(row.bytes, model.bytes))
+                    check(staged.renameTo(destination)) { "Could not save the verified " + label + "." }
+                    forget(model, id)
+                    report(label + " is ready", 1f)
+                    break
                 }
-                delay(1000)
+                DownloadManager.STATUS_FAILED -> {
+                    forget(model, id)
+                    val reason = when (row.reason) {
+                        DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough storage"
+                        DownloadManager.ERROR_CANNOT_RESUME -> "The server could not resume the interrupted transfer"
+                        DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Model storage is unavailable"
+                        in 400..599 -> "Server returned HTTP " + row.reason
+                        else -> "Android download error " + row.reason
+                    }
+                    error(reason + " for " + label + ". Tap Download models to retry.")
+                }
+                DownloadManager.STATUS_PAUSED -> {
+                    val why = when (row.reason) {
+                        DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "Waiting for network"
+                        DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "Waiting for Wi-Fi"
+                        else -> "Waiting to retry"
+                    }
+                    report(why + " · " + label, modelProgress(row.bytes, model.bytes))
+                }
+                else -> report("Downloading " + label, modelProgress(row.bytes, model.bytes))
             }
+            delay(1000)
         }
     }
 

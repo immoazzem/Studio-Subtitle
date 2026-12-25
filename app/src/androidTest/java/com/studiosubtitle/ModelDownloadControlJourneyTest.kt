@@ -36,7 +36,16 @@ class ModelDownloadControlJourneyTest {
     private fun idle(label: String, max: Long = 20_000, condition: () -> Boolean) {
         val until = SystemClock.elapsedRealtime() + max
         do { if (condition()) return; SystemClock.sleep(90) } while (SystemClock.elapsedRealtime() < until)
-        throw AssertionError("Did not observe: " + label)
+        val top = ins.uiAutomation.rootInActiveWindow
+        val found = mutableListOf<String>()
+        fun snapshot(n: AccessibilityNodeInfo?) {
+            if (n == null || found.size >= 45 || n.packageName?.toString() != ctx.packageName) return
+            if (n.isVisibleToUser) listOfNotNull(n.text, n.contentDescription).forEach { found.add(it.toString().take(75)) }
+            for (i in 0 until n.childCount) snapshot(n.getChild(i))
+        }
+        // This suite only runs on a clean emulator with synthetic data. Never inspect another app's UI.
+        snapshot(top)
+        throw AssertionError("Did not observe: " + label + "; package=" + top?.packageName + "; visible=" + found)
     }
     private fun node(root: AccessibilityNodeInfo?, s: String): AccessibilityNodeInfo? {
         if (root == null) return null
@@ -111,6 +120,8 @@ class ModelDownloadControlJourneyTest {
                 live(); tap("Pipeline"); live()
                 log("Foreground -> Home -> app: same transfer; bytes " + before + " -> " + after)
                 tap("Job details")
+                // Confirm the newly opened details window rather than targeting a stale strip during the transition.
+                text("Back to workspace"); text("Continues in background")
                 tap("Stop downloads"); text("Stop model downloads?"); tap("Keep downloading")
                 assertNotNull(row(first)); assertNotNull(row(second))
                 stop()
