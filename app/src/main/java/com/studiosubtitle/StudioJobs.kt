@@ -211,6 +211,33 @@ class StudioStore(private val ctx: Context) {
         }
         save(p, verify = true)
     }
+    internal fun portableSnapshot(p: StudioProject, visibleCues: List<Cue>): PortableSubtitleProject = synchronized(this) {
+        check(entry(p.id).isFile && hasCues(p.id)) { "There are no saved subtitle cues to back up." }
+        val saved = loadCues(p.id)
+        check(saved.isNotEmpty() && saved == visibleCues) { "Cue edits are still saving. Try again after they finish." }
+        val original = rawJapaneseSrt(p.id)?.inputStream()?.use { StudioSrtImport.readSource(it) }
+        PortableSubtitleProject(p.title, saved, original, loadEnglish(p.id))
+    }
+
+    /** Never accept an ID or storage location from the backup. Metadata is the visibility marker;
+     * interrupted staging files therefore cannot appear as a restored project. */
+    internal fun restorePortable(v: PortableSubtitleProject, checkCancelled: () -> Unit = {}): StudioProject = synchronized(this) {
+        val id = sha256("portable:" + java.util.UUID.randomUUID())
+        val files = listOf(entry(id), cueFile(id), englishFile(id), rawSrtFile(id))
+        check(files.none { f -> listOf(f,File(f.path + ".bak"),File(f.path + ".new")).any { it.exists() } })
+        val p = StudioProject(id, "", v.title, -1, StudioMode.SUBTITLE_ONLY, id, System.currentTimeMillis())
+        try {
+            checkCancelled()
+            v.original?.let { atomicWrite(rawSrtFile(id), it, verify = true) }
+            checkCancelled(); saveCues(id, v.japanese, verify = true)
+            v.english?.let { checkCancelled(); saveEnglish(id, it) }
+            checkCancelled(); save(p, verify = true)
+            p
+        } catch(t: Throwable) {
+            files.forEach { AtomicFile(it).delete() }
+            throw t
+        }
+    }
     private fun info(uri: Uri, column: String): String? = runCatching {
         ctx.contentResolver.query(uri, arrayOf(column), null, null, null)?.use {
             if (it.moveToFirst() && !it.isNull(0)) it.getString(0) else null
@@ -1682,6 +1709,24 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 } else out.write(Subtitle.projectSrt(s.cues, preserveRecognizerSpacing = p.mode.subtitleOnly).toByteArray(Charsets.UTF_8))
             } ?: error("Could not open the export destination.")
             _state.update { it.copy(info = if (audio) "Audio saved." else "SRT exported.") }
+        }
+    }
+    fun backupSubtitleProject(expectedId: String, folder: Uri) {
+        val current = _state.value
+        val p = current.active?.takeIf { it.id == expectedId } ?: return
+        runWork("Backing up subtitle project") { check ->
+            val record = store.portableSnapshot(p, current.cues)
+            val name = StudioProjectArchiveDocuments.save(ctx.contentResolver, folder, record, check)
+            _state.update { it.copy(info = "Project backup verified: $name") }
+        }
+    }
+    fun restoreSubtitleProject(source: Uri) {
+        runWork("Restoring subtitle project") { check ->
+            val record = ctx.contentResolver.openInputStream(source)?.use { StudioProjectArchive.read(it,check) }
+                ?: error("Could not open this project backup.")
+            val p = store.restorePortable(record,check)
+            showProject(p)
+            _state.update { it.copy(info = "Restored as a new subtitle project. Existing projects were not changed.") }
         }
     }
     fun prepareEditorExport(output: StudioEditorExport) { pendingEditorExport = output }

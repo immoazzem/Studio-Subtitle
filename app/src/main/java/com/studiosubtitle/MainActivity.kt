@@ -129,6 +129,15 @@ fun StudioApp(vm: StudioViewModel) {
     val multiPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
         vm.addBatchFiles(batchMode, files)
     }
+    var backupProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    val projectBackupFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val id = backupProjectId
+        backupProjectId = null
+        if (id != null && uri != null) vm.backupSubtitleProject(id, uri)
+    }
+    val projectRestoreFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.restoreSubtitleProject(uri)
+    }
     val saveAudio = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
         if (uri != null) vm.export(uri, true)
     }
@@ -304,7 +313,10 @@ fun StudioApp(vm: StudioViewModel) {
                         onSave = { saveFormattedFile(it) }, onShare = ::shareFormattedFile,
                         onRaw = { saveRaw.launch(shortName + ".raw.ja.srt") },
                         onWav = { saveAudio.launch(audioExportName) },
-                        onClean = vm::prepareClassicCleanup, translationActions = translationActions)
+                        onClean = vm::prepareClassicCleanup,
+                        onBackupProject = { project?.let { backupProjectId = it.id; projectBackupFolder.launch(null) } },
+                        onRestoreProject = { projectRestoreFile.launch(arrayOf("*/*")) },
+                        translationActions = translationActions)
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (project != null && project.mode.subtitleOnly) {
                     key(project.id) {

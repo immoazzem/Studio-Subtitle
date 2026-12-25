@@ -38,6 +38,8 @@ internal fun StudioExportWorkspace(
     onRaw: () -> Unit,
     onWav: () -> Unit,
     onClean: () -> Unit,
+    onBackupProject: () -> Unit,
+    onRestoreProject: () -> Unit,
     translationActions: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -57,6 +59,14 @@ internal fun StudioExportWorkspace(
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        ExportPanel("PROJECT BACKUP", "Keep the original Japanese, edited captions and saved English together. Media, models and styling are not included.") {
+            OutlinedButton(onClick = onBackupProject, enabled = enabled && project != null && cues.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()) { Text("Save project backup") }
+            OutlinedButton(onClick = onRestoreProject, enabled = enabled,
+                modifier = Modifier.fillMaxWidth()) { Text("Restore project backup") }
+            Text("Restore creates a new subtitle project without changing existing projects.",color=StudioMuted,
+                style=MaterialTheme.typography.bodySmall)
+        }
         ExportPanel("EXPORT & DELIVERY", if (project == null) "Choose a local project to export."
             else "Keep captions and recovered audio as separate files.") {
             if (project == null) {
