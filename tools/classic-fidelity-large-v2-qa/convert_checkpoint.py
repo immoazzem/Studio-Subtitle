@@ -124,7 +124,11 @@ def emit(graph_dir,model,d,heads):
     mel=torch.zeros((1,d["n_mels"],d["n_audio_ctx"]*2))
     features=torch.zeros((1,d["n_audio_ctx"],d["n_audio_state"]))
     tokens=torch.tensor([[1,2,3]],dtype=torch.long)
-    with torch.inference_mode(),disable_sdpa():
+    name="weights.bin"
+    # Keep model tensors alive across all three exports. Reuse only the exact same tensor object,
+    # never equal-looking names, dimensions, addresses of temporaries or heuristic content matches.
+    seen={}
+    with torch.inference_mode(),disable_sdpa(),(graph_dir/name).open("xb") as side:
         for role,module,args in [("encoder",model.encoder,(mel,)),("decoder",Decoder(model.decoder),(tokens,features)),
                                  ("alignment",Alignment(model.decoder),(tokens,features))]:
             module.eval()
@@ -141,26 +145,32 @@ def emit(graph_dir,model,d,heads):
             # ONNX graph weight inputs refer to the source module's actual named parameters/buffers.
             arrays=dict(module.named_parameters(remove_duplicate=False))
             arrays.update(module.named_buffers(remove_duplicate=False))
-            name=role+".bin"
             weight_inputs=[v for v in g.graph.input if v.name not in ins]
             need(weight_inputs,"no model parameters found in graph")
-            with (graph_dir/name).open("xb") as side:
-                for v in weight_inputs:
-                    need(v.name in arrays,"unbound source parameter: "+v.name)
-                    arr=arrays[v.name].detach().cpu().contiguous().numpy()
-                    expected=onnx.helper.np_dtype_to_tensor_dtype(arr.dtype)
-                    need(expected==v.type.tensor_type.elem_type and
-                         tuple(dim.dim_value for dim in v.type.tensor_type.shape.dim)==arr.shape,
-                         "source parameter type/shape differs: "+v.name)
+            for v in weight_inputs:
+                need(v.name in arrays,"unbound source parameter: "+v.name)
+                tensor=arrays[v.name]; arr=tensor.detach().cpu().contiguous().numpy()
+                expected=onnx.helper.np_dtype_to_tensor_dtype(arr.dtype)
+                need(expected==v.type.tensor_type.elem_type and
+                     tuple(dim.dim_value for dim in v.type.tensor_type.shape.dim)==arr.shape,
+                     "source parameter type/shape differs: "+v.name)
+                key=id(tensor)
+                if key in seen:
+                    original,offset,shape,dtype,size=seen[key]
+                    need(original is tensor and (shape,dtype,size)==(arr.shape,expected,arr.nbytes),
+                         "inconsistent shared source parameter")
+                else:
                     offset=side.tell()
-                    # Each write uses a bounded slice of a view. No parameter-sized bytes blob or giant protobuf.
+                    # Each write uses a bounded slice of a view, never a parameter-sized bytes blob.
                     view=memoryview(arr).cast("B")
                     for pos in range(0,len(view),1024*1024): side.write(view[pos:pos+1024*1024])
-                    t=g.graph.initializer.add(); t.name=v.name; t.data_type=expected
-                    t.dims.extend(arr.shape); t.data_location=onnx.TensorProto.EXTERNAL
-                    for k,x in (("location",name),("offset",offset),("length",arr.nbytes)):
-                        e=t.external_data.add(); e.key=k;e.value=str(x)
-                need(side.tell()>0,"empty graph parameter file")
+                    seen[key]=(tensor,offset,arr.shape,expected,arr.nbytes)
+                t=g.graph.initializer.add(); t.name=v.name; t.data_type=expected
+                t.dims.extend(arr.shape); t.data_location=onnx.TensorProto.EXTERNAL
+                for k,x in (("location",name),("offset",offset),("length",arr.nbytes)):
+                    e=t.external_data.add(); e.key=k;e.value=str(x)
+            need(side.tell()>0,"empty parameter file")
+            side.flush()  # ONNX checker opens the relative sidecar while the writer is still open.
             for v in weight_inputs: g.graph.input.remove(v)
             # Legacy exporter can leave known, static OUTPUT dimensions symbolically named.
             item=g.graph.output[0]; wanted=outs[output][1]; shape=item.type.tensor_type.shape
