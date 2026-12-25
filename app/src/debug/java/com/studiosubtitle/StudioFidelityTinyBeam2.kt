@@ -1,8 +1,5 @@
 package com.studiosubtitle
 
-import kotlin.math.exp
-import kotlin.math.ln
-
 /**
  * Debug-only, single-window Fidelity diagnostic. Width=2, T=0, no length penalty.
  * Port of OpenAI Whisper's MIT BeamSearchDecoder / MaximumLikelihoodRanker at
@@ -40,10 +37,7 @@ internal class StudioFidelityTinyBeam2(patience:Double) {
         // including an impossible (-Inf) candidate needed to pad a short row.
         require(top[2]>=0){"Insufficient finite candidates; no beam result."}
         val max=row[top[0]]
-        var norm=0.0
-        for(v in row) if(v.isFinite())norm+=exp((v-max).toDouble())
-        // FP32 score accumulation like upstream; compare cumulative scores numerically in the oracle.
-        val lognorm=ln(norm).toFloat()
+        val lognorm=StudioFidelityArmLogSoftmax.logSum(row,max)
         val lp=top.map{token->if(token<0)Float.NEGATIVE_INFINITY else (row[token]-max)-lognorm}
         // PyTorch calls topk AFTER FP32 log_softmax. Distinct raw logits can tie after rounding.
         require((1..3).all{lp[it-1]>lp[it]}){"Ambiguous FP32 ranked candidates; no beam result."}
