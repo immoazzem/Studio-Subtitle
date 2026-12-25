@@ -59,11 +59,10 @@ internal object StudioFidelityTinyAligner{
         }
     }
     fun <T> use(attention:File,ranks:File,checkCancelled:()->Unit={},body:(Runtime)->T):T{
-        val bytes=StudioFidelityTinyDecoder.graphBytes(attention,attentionSha,125*1024*1024,checkCancelled)
         val vocab=StudioFidelityTinyDecoder.graphBytes(ranks,ranksSha,1024*1024,checkCancelled)
         return OrtSession.SessionOptions().use{o->
             o.setIntraOpNumThreads(1);o.setInterOpNumThreads(1);o.setCPUArenaAllocator(false)
-            env.createSession(bytes,o).use{s->checkCancelled();body(Runtime(s,vocab))}
+            StudioFidelityTinyDecoder.verifiedSession(attention,attentionSha,125*1024*1024,o,checkCancelled){s->body(Runtime(s,vocab))}
         }
     }
 }

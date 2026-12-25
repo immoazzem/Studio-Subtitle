@@ -30,6 +30,7 @@ internal object StudioFidelityProjectBridge {
     }
     fun run(dir: File, audio: FloatArray, check: ()->Unit): JSONObject {
         preflight(dir,check)
+        StudioFidelityTinyDecoder.clearOldStages(dir)
         // Four lanes is the pinned ARM default reference, not automatic device-specific calibration.
         val r = StudioFidelityTinyDecoder.use(File(dir,names[0]),File(dir,names[1]),check) { m ->
             StudioFidelityTinyAligner.use(File(dir,names[2]),File(dir,names[3]),check) { a ->

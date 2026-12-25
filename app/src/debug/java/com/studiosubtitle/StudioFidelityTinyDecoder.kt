@@ -54,6 +54,63 @@ internal object StudioFidelityTinyDecoder {
         require(computed == sha) { "Official fixture graph checksum mismatch." }
         return bytes
     }
+    /** A real Tiny decoder graph is larger than a normal Android managed heap. Verify while
+     * streaming to a private, distinct inode; ORT opens those exact bytes, not the mutable
+     * source path. No full-weight Java byte array, graph substitution, or largeHeap setting. */
+    internal fun <T> withVerifiedFile(f: File, expected: String, limit: Int, checkCancelled: () -> Unit,
+                                      body: (File) -> T): T {
+        require(expected.matches(Regex("[0-9a-f]{64}")))
+        val original = f.toPath().toAbsolutePath()
+        require(Files.isRegularFile(original, LinkOption.NOFOLLOW_LINKS))
+        val length = Files.size(original)
+        require(length in 1..limit.toLong()) { "Unexpected graph size." }
+        val dir = original.parent.resolve(".fidelity-verified-stage")
+        Files.createDirectories(dir)
+        require(Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS))
+        checkCancelled()
+        val tmp = Files.createTempFile(dir, "weight-", ".partial")
+        try {
+            val hash = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(65536)
+            Files.newInputStream(original, LinkOption.NOFOLLOW_LINKS).use { src ->
+                Files.newOutputStream(tmp).use { out ->
+                    var remaining = length
+                    while (remaining > 0) {
+                        checkCancelled()
+                        val n = src.read(buf, 0, minOf(remaining,buf.size.toLong()).toInt())
+                        require(n > 0) { "Truncated model graph." }
+                        hash.update(buf,0,n); out.write(buf,0,n); remaining -= n
+                    }
+                    require(src.read() == -1) { "The model graph grew while being verified." }
+                }
+            }
+            val actual = hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+            require(actual == expected) { "Official fixture graph checksum mismatch." }
+            checkCancelled()
+            return body(tmp.toFile())
+        } finally { Files.deleteIfExists(tmp) }
+    }
+    /** Only the single Android project job calls this at startup, before any session opens.
+     * A killed process may have left its bounded staging file behind. */
+    internal fun clearOldStages(root: File) {
+        val dir = root.toPath().resolve(".fidelity-verified-stage")
+        if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) return
+        require(Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS))
+        Files.newDirectoryStream(dir, "weight-*.partial").use { entries ->
+            for (entry in entries) Files.deleteIfExists(entry)
+        }
+    }
+    internal fun <T> verifiedSession(f: File, sha: String, limit: Int, opts: OrtSession.SessionOptions,
+                                     checkCancelled: ()->Unit, body: (OrtSession)->T): T =
+        withVerifiedFile(f,sha,limit,checkCancelled) { verified ->
+            env.createSession(verified.absolutePath,opts).use { session ->
+                // Known self-contained graphs. An open mapping remains valid after unlink.
+                Files.delete(verified.toPath())
+                checkCancelled()
+                body(session)
+            }
+        }
+
     private fun verify(info: Any?, t: OnnxJavaType, shape: LongArray) {
         require(info is TensorInfo && info.type == t && info.shape.contentEquals(shape)) {
             "Unexpected official Whisper tiny graph tensor ABI."
@@ -99,8 +156,8 @@ internal object StudioFidelityTinyDecoder {
     fun <T> use(encoder: File, decoder: File, checkCancelled: ()->Unit = {}, block: (Graphs)->T): T {
         return OrtSession.SessionOptions().use { opts ->
             opts.setIntraOpNumThreads(1); opts.setInterOpNumThreads(1); opts.setCPUArenaAllocator(false)
-            env.createSession(graphBytes(encoder, encoderSha, 64*1024*1024, checkCancelled),opts).use { enc ->
-                env.createSession(graphBytes(decoder, decoderSha, 192*1024*1024, checkCancelled),opts).use { dec ->
+            verifiedSession(encoder,encoderSha,64*1024*1024,opts,checkCancelled) { enc ->
+                verifiedSession(decoder,decoderSha,192*1024*1024,opts,checkCancelled) { dec ->
                     checkCancelled(); block(Graphs(enc, dec))
                 }
             }
