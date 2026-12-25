@@ -58,6 +58,31 @@ class Convert(unittest.TestCase):
             self.assertEqual(p["files"][role+".onnx"]["sha256"],sha(self.out/"graphs"/(role+".onnx")))
         for name,info in p["files"].items():
             self.assertEqual(info["sha256"],sha(self.out/"graphs"/name))
+    def test_alignment_reuses_decoder_parameter_spans(self):
+        import onnx
+        def inventory(role):
+            g=onnx.load(self.out/"graphs"/(role+".onnx"),load_external_data=False)
+            return {x.name:{i.key:i.value for i in x.external_data} for x in g.graph.initializer}
+        dec,al=inventory("decoder"),inventory("alignment")
+        self.assertTrue(al)
+        self.assertTrue(set(al)<=set(dec))
+        self.assertEqual({k:dec[k] for k in al}, al,
+                         "the alignment graph reserialized decoder weights instead of referencing identical spans")
+        self.assertEqual([p.name for p in (self.out/"graphs").glob("*.bin")],["weights.bin"])
+        allspans=[v for role in ("encoder","decoder","alignment") for v in inventory(role).values()]
+        unique={(v["location"],int(v["offset"]),int(v["length"])) for v in allspans}
+        stored=sum(n for _,_,n in unique); unshared=sum(int(v["length"]) for v in allspans)
+        self.assertEqual(stored,(self.out/"graphs"/"weights.bin").stat().st_size)
+        self.assertGreater(unshared,stored)
+        print("Synthetic parameter bytes: stored once",stored,"separate graphs",unshared,"saved",unshared-stored)
+    def test_same_length_false_official_checkpoint_is_rejected(self):
+        fake=self.root/"not-publisher-tiny.pt"
+        with fake.open("wb") as f: f.truncate(75572083)
+        out=self.root/"not-official"
+        r=call("build","--profile","tiny","--checkpoint",fake,"--source",SOURCE,"--output",out)
+        self.assertNotEqual(r.returncode,0)
+        self.assertIn("does not match requested identity",r.stderr)
+        self.assertFalse(out.exists())
     def test_all_three_graphs_vs_independent_eager_for_distinct_prefix_lengths(self):
         import numpy as np, torch, onnxruntime as ort
         from whisper.model import disable_sdpa
