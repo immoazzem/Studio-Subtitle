@@ -51,8 +51,22 @@ class VideoDemuxAutosaveTest {
     private fun startVm(action:()->Unit) { inst.runOnMainSync { action() }; idle() }
     private fun open(uri:Uri, mode:StudioMode) {
         inst.runOnMainSync { vm.select(uri,mode) } // real URI at the system file-picker return boundary
-        ui.waitUntil(20_000) { vm.state.value.pick!=null && !vm.state.value.running }
-        val track = vm.state.value.pick!!.tracks.single()
+        val idle = runCatching { ui.waitUntil(20_000) {
+            val state = vm.state.value
+            !state.running && (state.pick != null || state.error != null)
+        } }
+        val state = vm.state.value
+        if (idle.isFailure || state.pick == null) {
+            // Diagnostic only after failure; do not warm MediaExtractor or retry selection.
+            // This test only publishes its own tiny synthetic MediaStore fixture.
+            val storedBytes = runCatching { bytes(uri).size }.getOrDefault(-1)
+            val direct = runCatching { StudioMedia.audioTracks(app, uri).size.toString() }
+                .getOrElse { it.javaClass.simpleName + ": " + it.message }
+            throw AssertionError("Synthetic media selection failed: bytes=$storedBytes, directAudioTracks=$direct, " +
+                "running=" + state.running + ", downloading=" + state.downloading +
+                ", stage=" + state.stage + ", error=" + state.error, idle.exceptionOrNull())
+        }
+        val track = state.pick!!.tracks.single()
         ui.onNodeWithText(track.label).performClick()
         ui.waitUntil(20_000) { vm.state.value.active?.mode==mode && !vm.state.value.running }
     }

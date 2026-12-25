@@ -58,6 +58,7 @@ jobs:
             grep -E '^OK \(1 test\)' "$RUNNER_TEMP/archive-sibling.log"
           done
       - name: Run and summarize all host unit tests
+        if: always()
         run: |
           bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest
           python3 - <<'PY'
