@@ -71,6 +71,12 @@ def emit_graphs():
             (dest/(n+'.sha')).write_text(sha(p)+'\n')
             print('PINNED_TINY_GRAPH',n,p.stat().st_size,sha(p),flush=True)
 emit_graphs()
+if __import__('os').environ.get('STUDIO_ANDROID_GRAPHS_ONLY') == '1':
+    from alignment_reference import export_alignment
+    # Named loader applies the official Tiny alignment-head mask; the checkpoint is already pinned above.
+    export_alignment(whisper.load_model('tiny', device='cpu', download_root=str(checkpoint.parent)).float().eval(), dest)
+    (dest/'multilingual.tiktoken').write_bytes((source/'whisper/assets/multilingual.tiktoken').read_bytes())
+    sys.exit(0)
 def csv(items):return ','.join(map(str,items)) or '-'
 def flat(t,p):t.detach().numpy().astype('<f4',copy=False).tofile(p)
 def oracle_case(case, prompt, pcm):

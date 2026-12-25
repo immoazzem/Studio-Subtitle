@@ -92,6 +92,7 @@ data class StudioState(
     val savedExtractedWav: String? = null,
     val fasterQaStatus: String? = null, val fasterQaRawText: String? = null,
     val fastQaStatus: String? = null, val fastQaRawText: String? = null,
+    val fidelityTinyQa: StudioFidelitySummary? = null,
 )
 
 private fun sha256(input: String): String = MessageDigest.getInstance("SHA-256")
@@ -176,6 +177,7 @@ class StudioStore(private val ctx: Context) {
     internal fun saveFasterQa(report: StudioFasterQaHistory.Report, gate: StudioFasterQaHistory.CommitGate, check: () -> Unit) =
         StudioFasterQaHistory.publish(File(root, "faster-qa"), report, gate, check)
 
+    internal fun fidelityQaRoot() = File(root, "fidelity-tiny-qa")
     internal fun fastQaRoot() = File(root, "fast-qa")
     internal fun loadFastQa(id: String) = StudioFastQaHistory.load(fastQaRoot(), id)
 
@@ -313,6 +315,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val revisions = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val classicLongPreviewGate = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.atomic.AtomicInteger?>()
     private val fasterQaGate = java.util.concurrent.atomic.AtomicReference<StudioFasterQaHistory.CommitGate?>()
+    private val fidelityQaGate = java.util.concurrent.atomic.AtomicReference<StudioFasterQaHistory.CommitGate?>()
     private val fastQaGate = java.util.concurrent.atomic.AtomicReference<StudioFasterQaHistory.CommitGate?>()
 
     init {
@@ -431,7 +434,9 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val fastQa: Result<StudioFastQaHistory.Report?> = if ((p.mode == StudioMode.AUDIO || p.mode == StudioMode.VIDEO) &&
             (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
             runCatching { store.loadFastQa(p.id) } else Result.success(null)
-        _state.update { it.copy(active = p, pick = null, cues = cues, savedCues = store.hasCues(p.id),
+        val fidelity = if (!p.mode.subtitleOnly && (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+            runCatching { StudioFidelityProjectHistory.read(store.fidelityQaRoot(), p.id) }.getOrNull() else null
+        _state.update { it.copy(active = p, pick = null, cues = cues, savedCues = store.hasCues(p.id), fidelityTinyQa = fidelity,
             fastQaStatus = fastQa.getOrNull()?.let(StudioClassicFastProjectQa::statusText)
                 ?: if (fastQa.isFailure) "Saved Fast QA diagnostic could not be opened." else null,
             fastQaRawText = fastQa.getOrNull()?.let(StudioClassicFastProjectQa::rawDisplay),
@@ -445,7 +450,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
     fun open(p: StudioProject) = runWork("Opening project") { showProject(p) }
     fun home() { if (!_state.value.running && !_state.value.savingSubtitleCue) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false, hasRawJapanese = false,
-        englishTrack = null, englishStale = false, fasterQaStatus = null, fasterQaRawText = null, fastQaStatus = null, fastQaRawText = null) } }
+        englishTrack = null, englishStale = false, fidelityTinyQa = null, fasterQaStatus = null, fasterQaRawText = null, fastQaStatus = null, fastQaRawText = null) } }
     fun setPreset(preset: StudioPreset) {
         if (_state.value.running || _state.value.downloading) return
         engineSettings.edit().putString("preset", preset.name).apply()
@@ -899,6 +904,53 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 check(!result.subtitleExportAllowed)
             } finally {
                 fastQaGate.compareAndSet(gate, null)
+            }
+        }
+    }
+
+    /** Explicit QA action only; never a model picker, ordinary ASR job or subtitle writer. */
+    internal fun startClassicFidelityTinyQa() {
+        if ((ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return
+        val p = _state.value.active?.takeIf { it.mode == StudioMode.AUDIO || it.mode == StudioMode.VIDEO } ?: return
+        val gate = StudioFasterQaHistory.CommitGate()
+        runWork("Checking Fidelity Tiny QA assets", background = true, pausable = true) { check ->
+            check(fidelityQaGate.compareAndSet(null, gate))
+            try {
+                val dir = File(ctx.filesDir, "fidelity-tiny-models")
+                StudioFidelityProjectBridge.preflight(dir, check)
+                StudioClassicFastProjectQa.validateIdentity(StudioClassicFastProjectQa.Identity(p.id, p.fingerprint, p.track, p.mode.name))
+                val uri = Uri.parse(p.uri)
+                fun current() {
+                    check()
+                    check(_state.value.active == p && store.fingerprint(uri) == p.fingerprint) {
+                        "The selected source changed. The previous diagnostic was kept."
+                    }
+                }
+                current()
+                val wav = store.audioFile(p)
+                if (!validAudio(p)) StudioMedia.prepare(ctx, uri, p.track, wav,
+                    { progress("Preparing Fidelity Tiny QA audio", it) }, check)
+                check()
+                val samples = StudioMedia.wavSampleCount(wav)
+                require(samples in 1..StudioClassicFidelityPlan.maxQaSamples) {
+                    "Fidelity Tiny QA accepts up to two minutes. No audio was trimmed."
+                }
+                val audio = StudioMedia.readWavWindow(wav, 0, samples.toInt())
+                check(audio.size.toLong() == samples)
+                _state.update { if (it.active == p) it.copy(hasAudio = true) else it }
+                progress("Running Fidelity Tiny diagnostic (not large-v2)", null)
+                val report = StudioFidelityProjectBridge.run(dir, audio, check)
+                current()
+                check(StudioMedia.wavSampleCount(wav) == samples &&
+                    StudioMedia.readWavWindow(wav, 0, samples.toInt()).contentEquals(audio)) {
+                    "The prepared audio changed. The previous diagnostic was kept."
+                }
+                val result = StudioFidelityProjectHistory.publish(store.fidelityQaRoot(), p.id, report, check) { publish ->
+                    gate.commit { current(); publish() }
+                }
+                _state.update { if (it.active == p) it.copy(fidelityTinyQa = result, info = result.status) else it }
+            } finally {
+                fidelityQaGate.compareAndSet(gate, null)
             }
         }
     }
@@ -1445,6 +1497,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         classicLongPreviewGate.get()?.compareAndSet(0, 1)
         fasterQaGate.get()?.cancel()
         fastQaGate.get()?.cancel()
+        fidelityQaGate.get()?.cancel()
         pauseGate.stop { work?.cancel() }
     }
     fun saveSubtitleCue(

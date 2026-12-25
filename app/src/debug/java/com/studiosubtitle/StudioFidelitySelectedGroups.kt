@@ -31,13 +31,13 @@ internal object StudioFidelitySelectedGroups {
 
     private fun decode(audio:FloatArray,m:StudioFidelityTinyDecoder.Graphs,a:StudioFidelityTinyAligner.Runtime,
                        lanes:Int,check:()->Unit):GroupResult {
-        val mel=StudioFidelityOpenAiMel.fromPcm(audio)
+        val mel=StudioFidelityOpenAiMel.fromPcm(audio,check)
         val x=StudioFidelityMultiWindow(mel.contentFrames)
         var windows=0;val records=mutableListOf<Segment>()
         while(x.frames>0) {
             check();check(++windows<=12){"Unexpected Fidelity seek loop; no candidate."}
             val seek=x.seek;val frames=x.frames
-            val window=checkNotNull(mel.window(seek))
+            val window=checkNotNull(mel.window(seek, checkCancelled=check))
             check(window.framesRead==frames)
             val features=m.encode(window.values)
             val beam=StudioFidelityTinyBeam2.recognize(m,features,x.prompt.toIntArray(),1.0,onFrame={check()})

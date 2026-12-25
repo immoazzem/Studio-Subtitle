@@ -30,22 +30,25 @@ internal object StudioFidelityTinyDecoder {
     private val melShape = longArrayOf(1, 80, 3000)
     private val encodedShape = longArrayOf(1, 1500, 384)
 
-    internal fun graphBytes(f: File, sha: String, limit: Int): ByteArray {
+    internal fun graphBytes(f: File, sha: String, limit: Int, checkCancelled: ()->Unit = {}): ByteArray {
         require(sha.matches(Regex("[0-9a-f]{64}")))
         val p = f.toPath()
         require(Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+        checkCancelled()
         val n = Files.size(p)
         require(n in 1..limit.toLong()) { "Unexpected graph size." }
         val bytes = ByteArray(n.toInt())
         Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS).use { input ->
             var pos = 0
             while (pos < bytes.size) {
+                checkCancelled()
                 val read = input.read(bytes, pos, minOf(65536, bytes.size - pos))
                 require(read > 0)
                 pos += read
             }
             require(input.read() == -1)
         }
+        checkCancelled()
         val computed = MessageDigest.getInstance("SHA-256").digest(bytes)
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         require(computed == sha) { "Official fixture graph checksum mismatch." }
@@ -93,12 +96,12 @@ internal object StudioFidelityTinyDecoder {
             }
         }
     }
-    fun <T> use(encoder: File, decoder: File, block: (Graphs)->T): T {
+    fun <T> use(encoder: File, decoder: File, checkCancelled: ()->Unit = {}, block: (Graphs)->T): T {
         return OrtSession.SessionOptions().use { opts ->
             opts.setIntraOpNumThreads(1); opts.setInterOpNumThreads(1); opts.setCPUArenaAllocator(false)
-            env.createSession(graphBytes(encoder, encoderSha, 64*1024*1024),opts).use { enc ->
-                env.createSession(graphBytes(decoder, decoderSha, 192*1024*1024),opts).use { dec ->
-                    block(Graphs(enc, dec))
+            env.createSession(graphBytes(encoder, encoderSha, 64*1024*1024, checkCancelled),opts).use { enc ->
+                env.createSession(graphBytes(decoder, decoderSha, 192*1024*1024, checkCancelled),opts).use { dec ->
+                    checkCancelled(); block(Graphs(enc, dec))
                 }
             }
         }

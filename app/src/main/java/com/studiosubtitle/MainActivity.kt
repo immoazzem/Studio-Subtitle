@@ -385,6 +385,7 @@ fun StudioApp(vm: StudioViewModel) {
                             }
                             if ((context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
                                 (project.mode == StudioMode.VIDEO || project.mode == StudioMode.AUDIO)) {
+                                StudioFidelityProjectAction(available, s.fidelityTinyQa) { vm.startClassicFidelityTinyQa(); maybeAskForJobNotifications() }
                                 StudioClassicFasterInputCard(enabled = available, onConfirm = {
                                     vm.startClassicFasterInputPlan()
                                     maybeAskForJobNotifications()
@@ -438,6 +439,12 @@ fun StudioApp(vm: StudioViewModel) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Project tools", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                if ((context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
+                    (project.mode == StudioMode.VIDEO || project.mode == StudioMode.AUDIO)) {
+                    StudioFidelityProjectAction(available, s.fidelityTinyQa) {
+                        projectTools = false; vm.startClassicFidelityTinyQa(); maybeAskForJobNotifications()
+                    }
+                }
                 TextButton(onClick = { projectTools = false; section = StudioSection.PIPELINE }, enabled = available) { Text("Transcription presets") }
                 if (!s.modelsReady) TextButton(onClick = { projectTools = false; startModelDownloads() },
                     enabled = available) { Text("Download selected models") }

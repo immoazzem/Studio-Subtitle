@@ -1,0 +1,62 @@
+name: Fidelity Tiny Android project entry
+on:
+  push:
+    branches: ['qa/classic-fidelity-debug-project-job']
+    paths-ignore: ['**/*.md']
+permissions:
+  contents: read
+jobs:
+  emulator:
+    name: Android API 35 x86_64 · real project job and separately supplied Tiny graphs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+      - name: Build real Android JNI frontends and tests (QA emulator ABI only)
+        run: |
+          python3 tools/classic-fidelity-project-qa/test_entry_contract.py
+          bash tools/classic-fidelity-project-qa/emulator-libs.sh
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Start Android emulator; verify no model is bundled
+        run: |
+          set -euo pipefail
+          if unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -Ei '\.(onnx|tiktoken|pt|ark)$'; then echo "Unexpected model packaged"; exit 1; fi
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager "$image" >/dev/null
+          echo no | avdmanager create avd -n fidelity -k "$image" --force > /dev/null
+          printf '\nhw.ramSize=4096\nvm.heapSize=768\n' >> "$HOME/.android/avd/fidelity.avd/config.ini"
+          sudo chmod a+rw /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd fidelity -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
+          adb shell input keyevent 82; adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0; adb shell settings put global animator_duration_scale 0
+          adb install -g app/build/outputs/apk/debug/app-debug.apk
+          adb install -g app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell getprop ro.product.cpu.abi; adb shell getprop ro.build.version.sdk
+      - name: Use actual UI to verify missing/corrupt graph rejection and preservation of existing tracks
+        run: |
+          set -euo pipefail
+          for method in missingAssetsFromNewProject wrongGraphFromSavedEditorKeepsAllTracks; do
+            adb shell am instrument -w -e class "com.studiosubtitle.FidelityProjectEntryTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/test.log"
+            grep -E '^OK \(1 test\)' "$RUNNER_TEMP/test.log"
+          done
+      - name: Build six pinned QA assets; supply outside APK to the disposable test app
+        run: |
+          bash tools/classic-fidelity-project-qa/provision.sh "$RUNNER_TEMP/fidelity-assets"
+          set -euo pipefail
+          adb shell run-as com.studiosubtitle mkdir -p files/fidelity-tiny-models files/fidelity-test
+          for name in encoder.onnx decoder.onnx alignment.onnx multilingual.tiktoken cmvn.ark firered-offline.onnx; do
+            adb shell -T "run-as com.studiosubtitle sh -c 'cat > files/fidelity-tiny-models/$name'" < "$RUNNER_TEMP/fidelity-assets/graphs/$name"
+          done
+          adb shell -T "run-as com.studiosubtitle sh -c 'cat > files/fidelity-test/neutral.wav'" < "$RUNNER_TEMP/fidelity-assets/neutral.wav"
+      - name: Real 9 s speech through project action; compare reference counts, original-clock bounds, cancel rerun
+        run: |
+          set -euo pipefail
+          adb shell am instrument -w -e class com.studiosubtitle.FidelityProjectEntryTest#realSeparateGraphsAndCancellationKeepAllTracks com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/real-result.log"
+          grep -E '^OK \(1 test\)' "$RUNNER_TEMP/real-result.log"
+          adb logcat -d -s FidelityQa:I '*:S'

@@ -58,12 +58,12 @@ internal object StudioFidelityTinyAligner{
             return Trace(qk,matrix,path,words)
         }
     }
-    fun <T> use(attention:File,ranks:File,body:(Runtime)->T):T{
-        val bytes=StudioFidelityTinyDecoder.graphBytes(attention,attentionSha,125*1024*1024)
-        val vocab=StudioFidelityTinyDecoder.graphBytes(ranks,ranksSha,1024*1024)
+    fun <T> use(attention:File,ranks:File,checkCancelled:()->Unit={},body:(Runtime)->T):T{
+        val bytes=StudioFidelityTinyDecoder.graphBytes(attention,attentionSha,125*1024*1024,checkCancelled)
+        val vocab=StudioFidelityTinyDecoder.graphBytes(ranks,ranksSha,1024*1024,checkCancelled)
         return OrtSession.SessionOptions().use{o->
             o.setIntraOpNumThreads(1);o.setInterOpNumThreads(1);o.setCPUArenaAllocator(false)
-            env.createSession(bytes,o).use{s->body(Runtime(s,vocab))}
+            env.createSession(bytes,o).use{s->checkCancelled();body(Runtime(s,vocab))}
         }
     }
 }

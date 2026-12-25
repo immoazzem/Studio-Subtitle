@@ -50,6 +50,9 @@ assert graph.read_bytes()==second.read_bytes(),'Nonreproducible ONNX graph'
 sha=hashlib.sha256(graph.read_bytes()).hexdigest()
 (work/'graph.sha').write_text(sha)
 print('OFFICIAL_FIRERED_GRAPH deterministic SHA256',sha,'bytes',graph.stat().st_size,flush=True)
+if os.environ.get('STUDIO_ANDROID_GRAPHS_ONLY') == '1':
+    assert sha == '4b28743468c1b93e3ec4877b1b04000bbc4038d05021ea6bc21585880be58047'
+    sys.exit(0)
 opts=ort.SessionOptions();opts.intra_op_num_threads=1;opts.inter_op_num_threads=1;opts.enable_cpu_mem_arena=False
 session=ort.InferenceSession(str(graph),sess_options=opts,providers=['CPUExecutionProvider'])
 assert session.get_inputs()[0].name=='features' and session.get_inputs()[0].shape==[1,'frames',80]
