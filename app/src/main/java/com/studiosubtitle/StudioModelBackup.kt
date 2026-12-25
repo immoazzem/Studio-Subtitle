@@ -43,41 +43,72 @@ internal class StudioModelBackup(private val context: Context, private val store
         val parentId = DocumentsContract.getTreeDocumentId(folder)
         val parent = DocumentsContract.buildDocumentUriUsingTree(folder, parentId)
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, parentId)
-        val names: Set<String> = resolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-            null, null, null)?.use { cursor ->
-            buildSet<String> {
-                while (cursor.moveToNext()) cursor.getString(0)?.let { add(it.lowercase(Locale.ROOT)) }
-            }
-        } ?: error("Could not list the chosen folder. Try a local folder.")
-        // Do not overwrite an existing backup. Keep the original extension for later restore.
-        val base = model.name.substringBeforeLast('.')
-        val ext = model.name.substringAfterLast('.', "")
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
-        var name = model.name
-        var copy = 0
-        while (name.lowercase(Locale.ROOT) in names) {
-            copy++
-            name = "$base-$stamp-$copy.$ext"
-        }
-        checkCancelled()
-        val staged = DocumentsContract.createDocument(resolver, parent, "application/octet-stream",
-            "studio-model-${UUID.randomUUID()}.partial") ?: error("Cannot write to this backup folder.")
-        var published = false
-        try {
-            resolver.openOutputStream(staged, "wt")?.buffered()?.use { output ->
-                source.inputStream().buffered().use { input ->
-                    VerifiedModelCopy.copyVerified(input, output, model.bytes, model.sha, checkCancelled, progress)
+        fun listChildren(): Map<String, String> =
+            resolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { cursor ->
+                buildMap {
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(0) ?: error("The folder did not identify its files.")
+                        val display = cursor.getString(1) ?: error("The folder did not identify its file names.")
+                        put(id, display)
+                    }
                 }
-            } ?: error("Could not open the backup file for writing.")
-            checkCancelled()
-            val done = try { DocumentsContract.renameDocument(resolver, staged, name) }
-                catch (_: UnsupportedOperationException) { null }
-                ?: error("This folder cannot finish a verified backup. Choose a local folder.")
-            published = true
-            return runCatching { documentName(done) }.getOrNull() ?: name
+            } ?: error("Could not list the chosen folder. Try a local folder.")
+        val existing = listChildren().toMutableMap()
+        fun idInsideFolder(uri: Uri): String? {
+            if (uri.scheme != folder.scheme || uri.authority != folder.authority) return null
+            return runCatching {
+                if (DocumentsContract.isTreeUri(uri) && DocumentsContract.getTreeDocumentId(uri) != parentId) null
+                else DocumentsContract.getDocumentId(uri).takeIf { it.isNotEmpty() && it != parentId }
+            }.getOrNull()
+        }
+        val stageName = "studio-model-${UUID.randomUUID()}.partial"
+        val staged = DocumentsContract.createDocument(resolver, parent, "application/octet-stream",
+            stageName) ?: error("Cannot write to this backup folder.")
+        val stageId = idInsideFolder(staged)
+        check(stageId != null && stageId !in existing) { "The folder did not create a new backup file. No existing file was opened." }
+        val createdName = listChildren()[stageId]
+        check(createdName == stageName || createdName?.startsWith("$stageName.") == true) {
+            "The new backup could not be identified in the chosen folder. No existing file was opened."
+        }
+        var owned = staged
+        var verified = false
+        var requestedName = model.name
+        try {
+            val done = VerifiedModelBackupReceipt.save(model.bytes,model.sha,
+                readInstalled = { source.inputStream() },
+                writeStaged = { resolver.openOutputStream(staged,"wt") ?: error("Could not open the new backup for writing.") },
+                publish = {
+                    // Re-list after the potentially long copy: don't rename over a new sibling.
+                    val current = listChildren()
+                    check(stageId in current) { "The new backup is no longer in the selected folder." }
+                    existing.putAll(current.filterKeys { it != stageId })
+                    val names = existing.values.mapTo(hashSetOf()) { it.lowercase(Locale.ROOT) }
+                    val base = model.name.substringBeforeLast('.')
+                    val ext = model.name.substringAfterLast('.', "")
+                    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
+                    var copy = 0
+                    while (requestedName.lowercase(Locale.ROOT) in names) {
+                        requestedName = "$base-$stamp-${++copy}" + if (ext.isEmpty()) "" else ".$ext"
+                    }
+                    checkCancelled()
+                    val finalUri = try { DocumentsContract.renameDocument(resolver, staged, requestedName) }
+                        catch (_: UnsupportedOperationException) { null }
+                        ?: error("This folder cannot finish a verified backup. Choose a local folder.")
+                    val finalId = idInsideFolder(finalUri)
+                    check(finalId != null && finalId !in existing && finalId in listChildren()) {
+                        "The folder returned an unexpected existing file. The backup was not verified."
+                    }
+                    // Some providers return a new URI after rename. Only clean up our new document.
+                    owned = finalUri
+                    finalUri
+                },
+                readPublished = { resolver.openInputStream(it) },
+                checkCancelled = checkCancelled, progress = progress)
+            verified = true
+            return runCatching { documentName(done) }.getOrNull() ?: requestedName
         } finally {
-            // Only the document we just created is eligible for cleanup.
-            if (!published) runCatching { DocumentsContract.deleteDocument(resolver, staged) }
+            if (!verified) runCatching { DocumentsContract.deleteDocument(resolver, owned) }
         }
     }
 

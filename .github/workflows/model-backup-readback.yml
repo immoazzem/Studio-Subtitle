@@ -41,9 +41,20 @@ jobs:
           adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          for method in rejectProviderThatSilentlyTruncatesOnPublishAndKeepPreviousBackup sameLengthWrongBytesAndDeniedReadAreNotSuccessfulBackups createVerifiedBackupAndRemoveOnlySyntheticInstalledCopy freshProcessRestoresVerifiedExternalFixtureWithoutDownloading; do
+          for method in rejectProviderThatSilentlyTruncatesOnPublishAndKeepPreviousBackup sameLengthWrongBytesAndDeniedReadAreNotSuccessfulBackups neverTouchExistingDocumentEvenIfProviderReturnsItsId cancellationDuringReadbackPreservesExistingCopies damagedRestoreNeverReplacesInstalledCopy createVerifiedBackupAndRemoveOnlySyntheticInstalledCopy freshProcessRestoresVerifiedExternalFixtureWithoutDownloading; do
             adb shell am force-stop com.studiosubtitle
             adb shell am instrument -w -e requireColdReopen true -e class "com.studiosubtitle.ModelBackupReadbackTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/backup-$method.log"
+            grep -E '^OK \(1 test\)' "$RUNNER_TEMP/backup-$method.log"
+          done
+          adb shell mkdir -p /sdcard/Documents/StudioVerifiedBackupQa
+          for method in selectRealDocumentsFolderAndExportBeforeUninstall selectRealDocumentsFolderAndRestoreAfterCleanReinstall; do
+            if [[ "$method" == *AfterCleanReinstall ]]; then
+              adb uninstall com.studiosubtitle.test
+              adb uninstall com.studiosubtitle
+              adb install app/build/outputs/apk/debug/app-debug.apk
+              adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            fi
+            adb shell am instrument -w -e class "com.studiosubtitle.RealModelBackupFolderTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/backup-$method.log"
             grep -E '^OK \(1 test\)' "$RUNNER_TEMP/backup-$method.log"
           done
       - name: Run and summarize all host unit tests

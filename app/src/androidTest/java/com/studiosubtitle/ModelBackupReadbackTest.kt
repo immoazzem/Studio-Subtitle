@@ -17,7 +17,6 @@ import android.provider.OpenableColumns
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
-import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import org.junit.Assert.*
@@ -73,6 +72,40 @@ class ModelBackupReadbackTest {
         }
     }
 
+    @Test fun neverTouchExistingDocumentEvenIfProviderReturnsItsId() {
+        reset()
+        val existing = File(root,model.name).apply { writeText("unrelated existing file") }
+        val p = FixtureProvider(root,"old-id")
+        assertNotNull(runCatching { client(p).saveToFolder(model.name,folder,{}, { _,_ -> }) }.exceptionOrNull())
+        assertTrue(p.renamed)
+        assertEquals("unrelated existing file",existing.readText())
+        assertArrayEquals(bytes,source.readBytes())
+        assertEquals(listOf(model.name),root.list()!!.sorted())
+    }
+
+    @Test fun cancellationDuringReadbackPreservesExistingCopies() {
+        reset()
+        val old = File(root,model.name).apply { writeText("previous backup") }
+        val p = FixtureProvider(root,"")
+        val result = runCatching {
+            client(p).saveToFolder(model.name,folder,{ if(p.finalReads > 0) throw CancellationException("stop") }, { _,_ -> })
+        }
+        assertTrue(result.exceptionOrNull() is CancellationException)
+        assertArrayEquals(bytes,source.readBytes())
+        assertEquals("previous backup",old.readText())
+        assertEquals(listOf(model.name),root.list()!!.sorted())
+    }
+
+    @Test fun damagedRestoreNeverReplacesInstalledCopy() {
+        reset()
+        val damaged = File(root,model.name).apply { writeBytes(bytes.copyOf().also { it[1] = (it[1]+1).toByte() }) }
+        val uri = DocumentsContract.buildDocumentUriUsingTree(folder,damaged.name)
+        assertTrue(runCatching { client(FixtureProvider(root,"")).restore(uri,{}, { _,_ -> }) }.isFailure)
+        assertArrayEquals(bytes,source.readBytes())
+        assertTrue(damaged.isFile)
+        assertFalse(store.models.list().orEmpty().any { it.startsWith(".studio-model-restore-") })
+    }
+
     @Test fun createVerifiedBackupAndRemoveOnlySyntheticInstalledCopy() {
         reset()
         val previous = File(root, model.name).apply { writeText("existing file") }
@@ -122,6 +155,10 @@ class ModelBackupReadbackTest {
                     reply(DocumentsContract.buildDocumentUriUsingTree(inUri,target.name))
                 }
                 "android:renameDocument" -> {
+                    if (fault == "old-id") {
+                        renamed = true
+                        return reply(DocumentsContract.buildDocumentUriUsingTree(inUri,"studio-qa-small-model.bin"))
+                    }
                     val src = file(DocumentsContract.getDocumentId(inUri))
                     val target = file(extras.getString(Document.COLUMN_DISPLAY_NAME)!!)
                     check(!target.exists() && src.renameTo(target))

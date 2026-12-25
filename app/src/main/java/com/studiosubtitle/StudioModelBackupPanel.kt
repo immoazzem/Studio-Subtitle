@@ -36,7 +36,7 @@ internal fun StudioModelBackupPanel(
             Text("Keep a copy of your models", style = MaterialTheme.typography.titleMedium)
             Text("Choose a folder outside Studio, such as a Studio Models subfolder in Downloads. You can also copy the backups to your PC.",
                 color = StudioMuted, style = MaterialTheme.typography.bodySmall)
-            Text("This copies model weights, not projects, subtitles, or audio.",
+            Text("Wait for “Model backup saved” before uninstalling. Studio reopens the saved file to check it. This backs up models, not projects, subtitles, or audio.",
                 color = StudioMuted, style = MaterialTheme.typography.bodySmall)
             if (!enabled) {
                 Text("Backup and restore are available when the current job finishes.",
