@@ -73,7 +73,11 @@ def main(source, checkpoint, upstream, fixtures, out):
             stitched=tmp/'all.srt';S().stitch(files,stitched); cues=list(srt.parse(stitched.read_text()))
             for s in cues:put('CUE',s.start//datetime.timedelta(milliseconds=1),s.end//datetime.timedelta(milliseconds=1),b64(s.content))
             assert count[0]>0 and count[2]>0 and cues
-            if name=='neutral-long-silence':assert len(files)>1 and count[0]>1
+            # The pinned detector demonstrably groups both recordings as ONE Semantic scene;
+            # the long silence creates eight FireRed groups, not a scene boundary.
+            expected=(1,2) if name=='neutral-9s' else (1,8)
+            assert (len(files),count[0])==expected,(name,len(files),count[0])
+            if name=='neutral-long-silence':assert any(s.start>=datetime.timedelta(seconds=45) for s in cues)
             print('SELECTED_REFERENCE',name,'scenes/groups/raw/words/cues',len(files),*count,len(cues),flush=True)
             put('END')
     out.write_text('\n'.join(rows)+'\n')

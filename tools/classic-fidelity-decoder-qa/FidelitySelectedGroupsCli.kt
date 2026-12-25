@@ -80,7 +80,8 @@ internal object FidelitySelectedGroupsCli {
                 cue.text==text(r[3])){"$name: stitched original-clock cue differs"};lastMs=cue.endMs}
             row("END")
             check(expectedGroups>0 && raw>0 && nw>0 && out.cues.isNotEmpty())
-            if(name=="neutral-long-silence") check(p.scenes.size>1 && expectedGroups>1 && out.cues.any{it.startMs>=30_000})
+            check(p.scenes.size==1 && expectedGroups==(if(name=="neutral-9s")2 else 8))
+            if(name=="neutral-long-silence")check(out.cues.any{it.startMs>=45_000})
             println("VERIFIED_SELECTED_GROUPS case=$name scenes=${p.scenes.size} groups=$expectedGroups windows=$windows raw=$raw committedIds=$tokenCount words=$nw cues=${out.cues.size} lastCueMs=$lastMs logprobRejected=$lp nonverbalRejected=$nv maxScoreDelta=$maxLP maxWordPDelta=$maxP export=false")
         }
         check(pos==ref.size)
