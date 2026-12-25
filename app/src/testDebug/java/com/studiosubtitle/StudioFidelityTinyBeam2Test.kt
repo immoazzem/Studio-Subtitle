@@ -15,6 +15,15 @@ class StudioFidelityTinyBeam2Test {
         assertEquals(listOf(1,1),frame.sources)
         assertTrue(frame.finished.isEmpty())
     }
+    @Test fun fusedAdvSimdRoundingOnPreApi33IsNotDoubleRounding() {
+        val a=1.5f; val b=Float.fromBits(0x3f800001); val tiny=Math.scalb(1f,-70)
+        val atMidpoint=(a.toDouble()*b).toFloat()
+        val lo=Math.nextAfter(atMidpoint,Double.NEGATIVE_INFINITY)
+        assertEquals(lo.toRawBits(),StudioFidelityArmLogSoftmax.fma(a,b,-tiny).toRawBits())
+        assertEquals(atMidpoint.toRawBits(),StudioFidelityArmLogSoftmax.fma(a,b,tiny).toRawBits())
+        assertEquals((-lo).toRawBits(),StudioFidelityArmLogSoftmax.fma(-a,b,tiny).toRawBits())
+        assertEquals((-atMidpoint).toRawBits(),StudioFidelityArmLogSoftmax.fma(-a,b,-tiny).toRawBits())
+    }
     @Test fun duplicatePrefillsAndPrematureThirdPlaceEot() {
         val b=StudioFidelityTinyBeam2(1.0);start(b)
         // EOT is below two active sequences: upstream stops scanning, so it must NOT become finished.

@@ -11,7 +11,21 @@ package com.studiosubtitle
  * 2010-2024; ARM Ltd. 2010-2024. See notices/FIDELITY-SCORE-SLEEF-LICENSE.txt.
  */
 internal object StudioFidelityArmLogSoftmax {
-    private fun fma(x:Float,y:Float,z:Float)=Math.fma(x,y,z)
+    // Android 28–32 does not expose Math.fma(float). A Float product is exact in
+    // Double, but blindly narrowing the Double sum can double-round at a Float
+    // midpoint. Resolve just that case using the exact binary64 TwoSum residual.
+    internal fun fma(x:Float,y:Float,z:Float):Float {
+        val product=x.toDouble()*y.toDouble();val addend=z.toDouble()
+        val sum=product+addend;val rounded=sum.toFloat()
+        if(kotlin.math.abs(sum)>=java.lang.Float.MIN_NORMAL.toDouble() &&
+            (sum.toRawBits() and 0x1fffffffL)!=0x10000000L)return rounded
+        if(sum==rounded.toDouble()||!rounded.isFinite())return rounded
+        val other=Math.nextAfter(rounded,sum)
+        if(sum-rounded.toDouble()!=(other.toDouble()-rounded.toDouble())*0.5)return rounded
+        val b=sum-product
+        val residual=(product-(sum-b))+(addend-b)
+        return if((sum>rounded.toDouble() && residual>0.0)||(sum<rounded.toDouble() && residual<0.0))other else rounded
+    }
     private fun pow2(exponent:Int)=Float.fromBits((exponent+127) shl 23)
 
     private fun expNonpositive(x:Float):Float {
