@@ -26,10 +26,14 @@ jobs:
           set -euo pipefail
           if unzip -Z1 app/build/outputs/apk/debug/app-debug.apk | grep -Ei '\.(onnx|tiktoken|pt|ark)$'; then echo "Unexpected model packaged"; exit 1; fi
           image='system-images;android-35;google_apis;x86_64'
-          sdkmanager "$image" >/dev/null
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          test -x "$manager"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          "$manager" "emulator" "$image" >/dev/null
           echo no | avdmanager create avd -n fidelity -k "$image" --force > /dev/null
           printf '\nhw.ramSize=4096\nvm.heapSize=768\n' >> "$HOME/.android/avd/fidelity.avd/config.ini"
-          sudo chmod a+rw /dev/kvm
+          test -c /dev/kvm; sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           "$ANDROID_HOME/emulator/emulator" -avd fidelity -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
           timeout 300 adb wait-for-device
           timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
