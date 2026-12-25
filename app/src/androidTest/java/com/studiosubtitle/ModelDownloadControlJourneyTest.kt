@@ -1,0 +1,197 @@
+package com.studiosubtitle
+
+import android.accessibilityservice.AccessibilityService
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.Closeable
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+
+/** Real launcher activity, system Downloads rows and HTTP; only the two model payloads are synthetic. */
+@RunWith(AndroidJUnit4::class)
+class ModelDownloadControlJourneyTest {
+    private val ins get() = InstrumentationRegistry.getInstrumentation()
+    private val ctx get() = ins.targetContext
+    private val dm get() = ctx.getSystemService(DownloadManager::class.java)
+    private val prefs get() = ctx.getSharedPreferences("studio_model_downloads_v1", Context.MODE_PRIVATE)
+    private val models = listOf(StudioModels.speech, StudioModels.vad)
+    private val dir get() = StudioStore(ctx).models
+    private fun idle(label: String, max: Long = 20_000, condition: () -> Boolean) {
+        val until = SystemClock.elapsedRealtime() + max
+        do { if (condition()) return; SystemClock.sleep(90) } while (SystemClock.elapsedRealtime() < until)
+        throw AssertionError("Did not observe: " + label)
+    }
+    private fun node(root: AccessibilityNodeInfo?, s: String): AccessibilityNodeInfo? {
+        if (root == null) return null
+        if (root.isVisibleToUser && (root.text?.toString() == s || root.contentDescription?.toString() == s)) return root
+        for (i in 0 until root.childCount) node(root.getChild(i), s)?.let { return it }
+        return null
+    }
+    private fun text(s: String) = idle("visible " + s, 9_000) { node(ins.uiAutomation.rootInActiveWindow, s) != null }
+    private fun tap(s: String) = idle("actionable " + s, 9_000) {
+        var n = node(ins.uiAutomation.rootInActiveWindow, s)
+        while (n != null) {
+            if (n.isEnabled && n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return@idle true
+            n = n.parent
+        }
+        false
+    }
+    // A null byte count means the row is absent, never just a hidden or zero-length progress bar.
+    private fun row(id: Long): Long? = dm.query(DownloadManager.Query().setFilterById(id))?.use {
+        if (it.moveToFirst()) it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)) else null
+    }
+    private fun id(i: Int) = prefs.getLong(models[i].name, -1)
+    private fun live() = text("MODEL DOWNLOAD")
+    private fun launch(): ActivityScenario<MainActivity> {
+        assumeTrue("Only on the synthetic, localhost-only test configuration",
+            InstrumentationRegistry.getArguments().getString("modelFixture") == "loopback")
+        assertEquals(listOf("http://127.0.0.1:37371/speech","http://127.0.0.1:37371/vad"), models.map { it.url })
+        assertTrue(models.all { it.bytes == 4_194_304L })
+        // Leave Android notification permission unchanged; the transfer must work without it.
+        ctx.getSharedPreferences("studio_notice_choice", 0).edit().putBoolean("asked", true).commit()
+        return ActivityScenario.launch(MainActivity::class.java)
+    }
+    private fun start() {
+        tap("Pipeline")
+        tap("Download selected models")
+        live()
+    }
+    private fun stop() {
+        tap("Stop downloads")
+        text("Stop model downloads?")
+        tap("Discard unfinished")
+    }
+    private fun noUnfinished() = models.none { prefs.contains(it.name) } &&
+        dir.listFiles().orEmpty().none { it.name.endsWith(".part") }
+    private fun payload(i: Int) = ByteArray(4_194_304) { if (i == 0) 83.toByte() else 86.toByte() }
+    private fun log(s: String) { android.util.Log.i("StudioTransferQA", s) }
+
+    @Test fun backgroundProgressDeclineThenStop() {
+        launch().use { _ -> Fixture().use { f ->
+            val otherDest = File(requireNotNull(ctx.getExternalFilesDir(null)), "qa-independent.part")
+            val other = dm.enqueue(DownloadManager.Request(Uri.parse("http://127.0.0.1:37371/other"))
+                .setDestinationUri(Uri.fromFile(otherDest)))
+            try {
+                start()
+                idle("both OS IDs, with transferred bytes") { id(0) >= 0 && id(1) >= 0 && (row(id(0)) ?: 0L) > 0 }
+                val first = id(0); val second = id(1)
+                tap("Studio"); live()
+                assertTrue(ins.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+                idle("the launcher, not this activity") {
+                    val p = ins.uiAutomation.rootInActiveWindow?.packageName?.toString()
+                    p != null && p != ctx.packageName
+                }
+                val before = requireNotNull(row(first))
+                f.limit("speech", 40)
+                idle("the same OS transfer making progress while the launcher is in front") {
+                    (row(first) ?: -1L) >= before + 131_072 && ins.uiAutomation.rootInActiveWindow?.packageName?.toString() != ctx.packageName
+                }
+                val after = requireNotNull(row(first))
+                ctx.startActivity(requireNotNull(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                live(); tap("Pipeline"); live()
+                log("Foreground -> Home -> app: same transfer; bytes " + before + " -> " + after)
+                tap("Job details")
+                tap("Stop downloads"); text("Stop model downloads?"); tap("Keep downloading")
+                assertNotNull(row(first)); assertNotNull(row(second))
+                stop()
+                idle("both selected OS jobs and their partial files removed") { row(first) == null && row(second) == null && noUnfinished() }
+                assertNotNull("A transfer outside Studio's active set must survive", row(other))
+                assertTrue(models.none { File(dir, it.name).exists() })
+                log("Decline preserved both IDs; confirmed Stop cleared both selected rows and staging, retained unrelated OS transfer.")
+            } finally { dm.remove(other) }
+        } }
+    }
+    @Test fun actualVerifiedModelSurvivesStopAndRetry() {
+        launch().use { _ -> Fixture().use { f ->
+            f.limit("speech",64)
+            start()
+            val firstFile = File(dir, models[0].name)
+            idle("first model verified/published while second is pending", 32_000) {
+                firstFile.isFile && !prefs.contains(models[0].name) && id(1) >= 0 && (row(id(1)) ?: -1L) > 0
+            }
+            assertArrayEquals(payload(0), firstFile.readBytes())
+            val speechGets = f.served("speech")
+            val old = id(1)
+            stop()
+            idle("remaining OS row and partial removed") { row(old) == null && noUnfinished() }
+            assertArrayEquals(payload(0), firstFile.readBytes())
+            assertFalse(File(dir,models[1].name).exists())
+            // Resume is deliberately not faked: tap Download again. Only the unfinished file starts anew.
+            tap("Download selected models")
+            idle("fresh OS row for the second file only") { id(1) >= 0 && id(1) != old && !prefs.contains(models[0].name) }
+            f.limit("vad",64)
+            val secondFile = File(dir, models[1].name)
+            idle("both verified; no active rows or staging",32_000) { secondFile.isFile && noUnfinished() }
+            assertArrayEquals(payload(0), firstFile.readBytes())
+            assertArrayEquals(payload(1), secondFile.readBytes())
+            assertEquals("verified speech file redownloaded", speechGets, f.served("speech"))
+            log("Verified 4 MiB model kept byte-for-byte. Immediate explicit retry fetched only the other 4 MiB file; both final outputs verified.")
+        } }
+    }
+
+    /** Bound to emulator loopback. A bounded sender gate makes the background and stop observations deterministic. */
+    private class Fixture : Closeable {
+        private val running = AtomicBoolean(true)
+        private val levels = ConcurrentHashMap<String, AtomicInteger>()
+        private val counts = ConcurrentHashMap<String, AtomicInteger>()
+        private val peers = ConcurrentHashMap.newKeySet<Socket>()
+        private val server = ServerSocket().apply {
+            reuseAddress = true; bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"),37371))
+        }
+        init {
+            thread(isDaemon = true) {
+                while (running.get()) {
+                    val s = try { server.accept() } catch (_: java.io.IOException) { break }
+                    peers.add(s)
+                    thread(isDaemon = true) {
+                        try { s.use { serve(it) } } catch (_: java.io.IOException) { /* expected when a download is removed */ }
+                        finally { peers.remove(s) }
+                    }
+                }
+            }
+        }
+        fun limit(key: String, chunks: Int) { levels.computeIfAbsent(key) { AtomicInteger(9) }.set(chunks) }
+        fun served(key: String): Int = counts[key]?.get() ?: 0
+        private fun serve(s: Socket) {
+            s.soTimeout = 5_000
+            val lines = s.getInputStream().bufferedReader(Charsets.US_ASCII)
+            val first = lines.readLine()?.split(' ') ?: return
+            if (first.size < 3 || first[0] != "GET") return
+            val key = first[1].removePrefix("/")
+            if (key !in listOf("speech","vad","other")) return
+            while (!lines.readLine().isNullOrEmpty()) { }
+            counts.computeIfAbsent(key) { AtomicInteger() }.incrementAndGet()
+            val n = levels.computeIfAbsent(key) { AtomicInteger(9) }
+            val out = s.getOutputStream()
+            out.write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: 4194304\r\n\r\n".toByteArray(Charsets.US_ASCII))
+            val data = ByteArray(65_536) { if (key == "speech") 83.toByte() else 86.toByte() }
+            for (i in 0 until 64) {
+                while (running.get() && i >= n.get()) SystemClock.sleep(20)
+                if (!running.get()) return
+                out.write(data); out.flush()
+                // Leave enough time for DownloadProvider's persisted byte counter, not just TCP completion.
+                if (n.get() < 64) SystemClock.sleep(450)
+            }
+        }
+        override fun close() {
+            running.set(false); server.close(); peers.forEach { runCatching { it.close() } }
+        }
+    }
+}
