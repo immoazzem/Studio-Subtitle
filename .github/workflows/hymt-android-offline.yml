@@ -1,0 +1,102 @@
+name: Genuine offline Hy-MT2 on Android
+on:
+  push:
+    branches: ['qa/hymt-android-offline']
+    paths-ignore: ['**/*.md']
+permissions:
+  contents: read
+jobs:
+  android:
+    name: API 35 x86_64 · actual pinned Hy-MT2 · no network during inference
+    if: github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Build unmodified production verified-FD JNI and the ordinary app (no model download)
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          df -h "$RUNNER_TEMP"; free -h; nproc
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          ndk="$ANDROID_HOME/ndk/27.2.12479018"
+          if ! test -f "$ndk/build/cmake/android.toolchain.cmake"; then "$manager" "ndk;27.2.12479018" >/dev/null; fi
+          bash scripts/prepare-llama.sh
+          cmake -S app/src/main/cpp/translator -B "$RUNNER_TEMP/hymt-jni" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=x86_64 \
+            -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_shared -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+            -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF \
+            -DSTUDIO_LLAMA_SOURCE="$PWD/third_party/llama.cpp" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/hymt-jni" --target studiosubtitle_translate --parallel 4
+          out=app/build/generated/fidelity-emulator-jni/x86_64
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/hymt-jni/libstudiosubtitle_translate.so" "$out/"
+          cp "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" "$out/"
+          nm -D --defined-only "$out/libstudiosubtitle_translate.so" | grep 'StudioTextTranslator_nativeOpenVerified'
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import xml.etree.ElementTree as E
+          docs=[E.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          counts={k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')}
+          assert counts['tests']>=337 and not counts['failures'] and not counts['errors'], counts
+          print('Unmodified-catalog host suite:',counts)
+          with ZipFile('app/build/outputs/apk/debug/app-debug.apk') as apk:
+              assert 'lib/x86_64/libstudiosubtitle_translate.so' in apk.namelist()
+              assert not any(n.lower().endswith('.gguf') for n in apk.namelist())
+          PY
+          bash gradlew --stop
+      - name: Prepare standard KVM emulator and check host resources before acquiring weights
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n hymt -k "$image" --path "$ANDROID_AVD_HOME/hymt.avd" --force
+          printf '\nhw.ramSize=5120\nhw.cpu.ncore=2\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/hymt.avd/config.ini"
+          df -h "$RUNNER_TEMP"; free -h
+          test "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" -ge 12000000
+          test "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge 7500000
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}')" -ge 4400000
+      - name: Preflight real Files picker; acquire pinned public weights once; run device inside kernel-isolated network
+        run: |
+          set -euo pipefail
+          run="$RUNNER_TEMP"
+          # Fresh environment for the emulator/adb; no proxies, tokens or repository credentials.
+          # No network route changes outside this process namespace, no app permission changes.
+          sudo unshare --net -- env -i HOME="$HOME" PATH=/usr/sbin:/usr/bin:/bin LANG=C.UTF-8 \
+            ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" ANDROID_AVD_HOME="$run/avds" \
+            bash tools/hymt-android-qa/run-device.sh "$run" &
+          guest=$!
+          trap 'touch "$run/hymt-download-failed"; wait "$guest" 2>/dev/null || true' EXIT
+          for ((n=0;n<650;n++)); do
+            [[ -f "$run/hymt-guest-ready" ]] && break
+            if ! kill -0 "$guest" 2>/dev/null; then wait "$guest"; exit 1; fi
+            sleep 1
+          done
+          test -f "$run/hymt-guest-ready"
+          # Enough real disk for host file + guest data growth; a headroom failure transfers zero bytes.
+          df -h "$run"; free -h
+          test "$(df -Pk "$run" | awk 'END {print $4}')" -ge 3100000
+          base='https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/6c541cd9ceb0f6ae60efb2c29fb597a498203db1/'
+          file='Hy-MT2-1.8B-Q4_K_M.gguf'
+          # One bounded logical GET (HTTPS redirects permitted); no retries or cached weights.
+          curl --proto '=https' --proto-redir '=https' --location --max-redirs 5 --fail --silent --show-error \
+            --connect-timeout 20 --max-time 360 --max-filesize 1133080448 \
+            "$base$file?download=true&qa=$GITHUB_RUN_ID" --output "$run/hymt-single-transfer.part" \
+            --write-out 'Official model: HTTP %{http_code}; transferred %{size_download} bytes in %{time_total}s\n'
+          test "$(stat -c %s "$run/hymt-single-transfer.part")" = 1133080448
+          printf '%s  %s\n' dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699 "$run/hymt-single-transfer.part" | sha256sum -c -
+          mv "$run/hymt-single-transfer.part" "$run/hymt-verified"
+          wait "$guest"
+          trap - EXIT
+          echo 'No model, APK, or cache uploaded. The ephemeral runner is discarded.'
