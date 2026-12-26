@@ -43,6 +43,29 @@ jobs:
           mkdir -p "$out"
           cp "$RUNNER_TEMP/translation-cmake/libstudiosubtitle_translate.so" "$out/"
           cp "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" "$out/"
+      - name: Cross-compile the same production bridge for ARM64; check old/new JNI ABI and ELF alignment
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/27.2.12479018"
+          cmake -S app/src/main/cpp/translator -B "$RUNNER_TEMP/translation-arm64" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_shared -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+            -DSTUDIO_LLAMA_SOURCE="$PWD/third_party/llama.cpp" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/translation-arm64" --target studiosubtitle_translate --parallel 4
+          python3 - <<'PY'
+          import os,pathlib,subprocess
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          prefix='Java_com_studiosubtitle_StudioTextTranslator_'
+          expected={prefix+k for k in ('nativeOpenVerified','nativeClose','nativeTranslate')}
+          for build,arch in [('translation-cmake','Advanced Micro Devices X86-64'),('translation-arm64','AArch64')]:
+              lib=str(root/build/'libstudiosubtitle_translate.so')
+              syms={line.split()[-1].split('@')[0] for line in subprocess.check_output(['nm','-D','--defined-only',lib],text=True).splitlines() if line.split()}
+              assert syms == expected or syms == expected | {'STUDIO_TRANSLATE_1'}, syms
+              assert arch in subprocess.check_output(['readelf','-h',lib],text=True)
+              align=[int(line.split()[-1],16) for line in subprocess.check_output(['readelf','-lW',lib],text=True).splitlines() if line.lstrip().startswith('LOAD ')]
+              assert align and min(align)>=16384,align
+              print(arch, 'verified-FD JNI only; smallest ELF LOAD segment alignment',min(align))
+          PY
       - name: Build disposable APK with one loopback neutral descriptor
         run: |
           python3 scripts/qa-translation-pin-fixture.py
@@ -88,6 +111,7 @@ jobs:
           scenario fresh 'TranslationModelReadinessTest#truncatedLocalCandidateIsNotAReadyModel'
           scenario fresh 'TranslationModelReadinessTest#anotherLocalCopyCanBeCheckedInsteadOfDownloadingAgain'
           scenario fresh 'TranslationModelReadinessTest#cancelledIntegrityCheckIsNotRecordedAsBadOrVerified'
+          scenario fresh 'TranslationModelReadinessTest#inconclusiveReadDoesNotPrescribeAReplacementDownload'
           scenario fresh 'TranslationModelReadinessTest#reopenedPathCannotChangeWhatTheVerifiedDescriptorReads'
           # A different bad byte from the already-damaged install; it must never replace it.
           python3 -c 'import os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"studio-translation-http/translator.gguf"; x=bytearray(p.read_bytes()); x[78]^=1; p.write_bytes(x)'

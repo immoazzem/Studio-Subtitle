@@ -189,4 +189,20 @@ class TranslationModelReadinessTest : ArchiveQaFixture() {
         assertTrue(readOriginal); assertArrayEquals(bad,asset.readBytes()); unchanged()
         Log.i("StudioPinQA","PASS swapped pathname never redirected verified descriptor; result refused after the swap.")
     }
+
+    @Test fun inconclusiveReadDoesNotPrescribeAReplacementDownload() {
+        seed(good)
+        var checks = 0
+        try {
+            StudioInstalledTranslation.withVerified(asset,{
+                if (++checks == 5) throw java.io.IOException("test interrupted local read")
+            }) { fail("Incomplete read reached the decoder") }
+            fail("Incomplete read produced a receipt")
+        } catch(e: java.io.IOException) {
+            assertTrue(e.message.orEmpty().contains("tap Translate to retry"))
+        }
+        assertEquals(StudioInstalledTranslation.State.UNCHECKED,StudioInstalledTranslation.state(asset))
+        assertArrayEquals(good,asset.readBytes()); unchanged()
+        Log.i("StudioPinQA","PASS inconclusive storage read offered a local retry, not a new download.")
+    }
 }

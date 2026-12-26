@@ -30,7 +30,10 @@ internal object StudioInstalledTranslation {
         return receipts[file.absolutePath]?.takeIf { it.stamp == stamp }?.state ?: State.UNCHECKED
     }
     fun stateIn(dir: File) = state(File(dir,pin.name))
-    fun canCheck(dir: File) = stateIn(dir) in setOf(State.UNCHECKED, State.VERIFIED)
+    fun canCheck(dir: File) = when (stateIn(dir)) {
+        State.UNCHECKED, State.VERIFIED -> true
+        else -> false
+    }
     fun dir(primary: File, legacy: File): File {
         val a = stateIn(primary); val b = stateIn(legacy)
         return when {
@@ -66,9 +69,14 @@ internal object StudioInstalledTranslation {
                 ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(held.fileDescriptor)).use { input ->
                     VerifiedModelCopy.verify(input, pin.bytes, pin.sha, check)
                 }
-            } catch (e: IOException) {
+            } catch (_: VerifiedModelCopy.VerificationFailure) {
                 if (isStillNamed(file,first)) receipts[file.absolutePath] = Receipt(first,State.DAMAGED)
                 throw CheckFailure()
+            } catch (_: IOException) {
+                // A temporary I/O failure is not proof of different bytes. Don't prescribe
+                // a 1.13 GB replacement for a file that can be checked again locally.
+                receipts.remove(file.absolutePath)
+                throw IOException("Could not finish reading the local translator. Check its storage and tap Translate to retry. Your subtitles were kept.")
             }
             check()
             if (Os.fstat(held.fileDescriptor).stamp() != first || !isStillNamed(file,first)) changed()

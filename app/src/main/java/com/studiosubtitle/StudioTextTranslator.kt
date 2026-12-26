@@ -28,7 +28,7 @@ internal object StudioTextTranslator : SavedTrackTranslator {
         progress: (Int, Int) -> Unit,
     ): List<Cue> {
         return StudioInstalledTranslation.withVerified(model, checkCancelled) { descriptor ->
-            decodeVerified(model.name, descriptor, source, contextLines, checkCancelled, progress)
+            decodeVerified(StudioTranslationModel.file.name, descriptor, source, contextLines, checkCancelled, progress)
         }
     }
 
@@ -36,7 +36,7 @@ internal object StudioTextTranslator : SavedTrackTranslator {
         checkCancelled: () -> Unit, progress: (Int, Int) -> Unit): List<Cue> {
         loadNative
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-        val handle = nativeOpen(name, threads, descriptor)
+        val handle = nativeOpenVerified(name, threads, descriptor)
         check(handle != 0L) { "Could not open the local translation model." }
         try {
             return StudioTranslation.translateCues(source, contextLines, checkCancelled, progress) { request ->
@@ -53,7 +53,7 @@ internal object StudioTextTranslator : SavedTrackTranslator {
         }
     }
 
-    private external fun nativeOpen(modelName: String, threads: Int, descriptor: Int): Long
+    private external fun nativeOpenVerified(modelName: String, threads: Int, descriptor: Int): Long
     private external fun nativeTranslate(handle: Long, promptUtf8: ByteArray, control: NativeDecodeControl?): ByteArray
     private external fun nativeClose(handle: Long)
 }

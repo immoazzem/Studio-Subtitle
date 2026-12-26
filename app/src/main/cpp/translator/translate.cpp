@@ -42,7 +42,7 @@ std::string escape_specials(std::string in) {
 }
 }
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_studiosubtitle_StudioTextTranslator_nativeOpen(JNIEnv * env, jobject, jstring path, jint threads, jint verified_fd) {
+Java_com_studiosubtitle_StudioTextTranslator_nativeOpenVerified(JNIEnv * env, jobject, jstring path, jint threads, jint verified_fd) {
     if (!path || verified_fd < 0) { fail(env, "Missing verified local translation model."); return 0; }
     const char * cpath = env->GetStringUTFChars(path, nullptr);
     if (!cpath) return 0;

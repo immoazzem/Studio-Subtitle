@@ -18,7 +18,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         p = subprocess.run(["nm", "-D", "--defined-only", str(library)], capture_output=True, text=True, check=True)
         symbols = {line.split()[-1].split("@", 1)[0] for line in p.stdout.splitlines() if line.split()}
         prefix = "Java_com_studiosubtitle_StudioTextTranslator_"
-        expected = {prefix + entry for entry in ("nativeOpen", "nativeTranslate", "nativeClose")}
+        expected = {prefix + entry for entry in ("nativeOpenVerified", "nativeTranslate", "nativeClose")}
         assert symbols == expected or symbols == expected | {"STUDIO_TRANSLATE_1"}, symbols
         elf = subprocess.run(["readelf", "-lW", str(library)], capture_output=True, text=True, check=True)
         loads = [line.split()[-1] for line in elf.stdout.splitlines() if line.lstrip().startswith("LOAD ")]
