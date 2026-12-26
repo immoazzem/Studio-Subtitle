@@ -22,6 +22,13 @@ elif ! git -C "$checkout" apply --reverse --check "$fire_patch"; then
     printf '%s\n' "FireRed frame probability patch is incompatible with the pinned source." >&2
     exit 1
 fi
+control_patch="$repo_root/scripts/patches/crispasr-whisper-cpu-control.patch"
+if git -C "$checkout" apply --check "$control_patch"; then
+    git -C "$checkout" apply "$control_patch"
+elif ! git -C "$checkout" apply --reverse --check "$control_patch"; then
+    printf '%s\n' "Whisper CPU job-control patch is incompatible with the pinned source." >&2
+    exit 1
+fi
 # When embedded via add_subdirectory, CMAKE_SOURCE_DIR refers to our app.
 # Scope the source references in the pinned dependency to its own project.
 python3 - "$checkout/src/CMakeLists.txt" <<'PY'

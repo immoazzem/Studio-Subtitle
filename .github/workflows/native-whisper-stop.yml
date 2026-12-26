@@ -105,3 +105,28 @@ jobs:
           done
           adb logcat -d -s StudioCpuStopQA:I '*:S'
           exit "$result"
+
+  arm64:
+    name: ARM64 production JNI · no QA probes, weights, signing or release
+    if: github.event.repository.private == false && startsWith(github.event.head_commit.message, 'fix:')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - name: Cross-compile the otherwise unmodified shipping recognition target
+        run: |
+          set -euo pipefail
+          bash scripts/prepare-crispasr.sh
+          ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          build="$RUNNER_TEMP/production-arm64"
+          cmake -G Ninja -S app/src/main/cpp -B "$build" -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
+          cmake --build "$build" --target studiosubtitle_jni --parallel 3
+          lib="$build/libstudiosubtitle_jni.so"
+          readelf -h "$lib" | grep -E 'Machine:.*AArch64'
+          readelf -Ws "$lib" > "$RUNNER_TEMP/arm-symbols"
+          grep -E 'GLOBAL +DEFAULT +[0-9]+ +Java_com_studiosubtitle_NativeAsr_decode$' "$RUNNER_TEMP/arm-symbols"
+          if grep -q 'ssqa_' "$RUNNER_TEMP/arm-symbols"; then echo 'Unexpected test probe in production target'; exit 1; fi
+          echo 'ARM64 production recognition ELF linked without test probes. Not executed on an ARM64 device.'

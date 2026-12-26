@@ -41,7 +41,8 @@ JNIEXPORT jlong JNICALL F(openWhisper)(JNIEnv *env, jobject self, jstring path, 
     return (jlong)(intptr_t)f;
 }
 JNIEXPORT void JNICALL F(closeWhisper)(JNIEnv *env, jobject self, jlong handle) { free((void *)(intptr_t)handle); }
-JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, jfloatArray audio) {
+JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, jfloatArray audio, jobject control) {
+    (void)control; // Intentional opaque chunk in the separate boundary/late-response tests.
     static const char *lines[] = {"朝の光。", "窓が開いた。", "風が入る。"};
     Fixture *f = (Fixture *)(intptr_t)handle;
     int i = ++f->group;

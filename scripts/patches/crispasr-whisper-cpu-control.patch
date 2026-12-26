@@ -1,0 +1,91 @@
+diff --git a/include/crispasr_session.h b/include/crispasr_session.h
+--- a/include/crispasr_session.h
++++ b/include/crispasr_session.h
+@@ -276,6 +276,10 @@
+ CRISPASR_SESSION_API const char* crispasr_session_token_text(crispasr_session* s, int id);
+ CRISPASR_SESSION_API crispasr_session_result* crispasr_session_transcribe_lang(crispasr_session* s, const float* pcm,
+                                                                                int n_samples, const char* language);
++// Studio Android: one exclusive, synchronous call on a CPU Whisper session. A true
++// node-boundary callback aborts compute. The callback is detached before this returns.
++CRISPASR_SESSION_API crispasr_session_result* studio_session_transcribe_whisper_cpu(
++    crispasr_session* s, const float* pcm, int n_samples, const char* language, bool (*stop)(void*), void* user);
+ CRISPASR_SESSION_API crispasr_session_result* crispasr_session_transcribe(crispasr_session* s, const float* pcm,
+                                                                           int n_samples);
+ // 0.8.7+: chunked-encode transcribe (issue #208). Forces the Parakeet
+diff --git a/src/studio_whisper_cpu.h b/src/studio_whisper_cpu.h
+new file mode 100644
+--- /dev/null
++++ b/src/studio_whisper_cpu.h
+@@ -0,0 +1,5 @@
++#pragma once
++
++struct whisper_context;
++// Internal bridge between the opaque session and its privately owned ggml CPU backend.
++bool studio_whisper_cpu_abort(whisper_context* ctx, bool (*stop)(void*), void* user);
+diff --git a/src/crispasr.cpp b/src/crispasr.cpp
+--- a/src/crispasr.cpp
++++ b/src/crispasr.cpp
+@@ -1,5 +1,6 @@
+ #include <chrono>
+ #include "crispasr.h"
++#include "studio_whisper_cpu.h"
+ #include "crispasr-arch.h"
+ 
+ #include "ggml.h"
+@@ -1458,6 +1459,25 @@
+     std::string path_model; // populated by whisper_init_from_file_with_params()
+ };
+ 
++// The state owns one CPU backend (created by whisper_backend_init); conv, encoder,
++// cross-attention and decoder schedulers all reference that same instance.
++bool studio_whisper_cpu_abort(whisper_context* ctx, bool (*stop)(void*), void* user) {
++    if (!ctx || !ctx->state)
++        return false;
++    for (auto backend : ctx->state->backends) {
++        if (!core_cpu_backend::is_cpu(backend))
++            continue;
++        auto* reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
++        auto set = reinterpret_cast<ggml_backend_set_abort_callback_t>(
++            ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_abort_callback"));
++        if (!set)
++            return false;
++        set(backend, stop, user);
++        return true;
++    }
++    return false;
++}
++
+ struct whisper_global {
+     // We save the log callback globally
+     ggml_log_callback log_callback = whisper_log_callback_default;
+diff --git a/src/crispasr_c_api.cpp b/src/crispasr_c_api.cpp
+--- a/src/crispasr_c_api.cpp
++++ b/src/crispasr_c_api.cpp
+@@ -64,6 +64,7 @@
+ #endif
+ 
+ #include "crispasr.h"
++#include "studio_whisper_cpu.h"
+ #include "core/qwen3_prompt.h"
+ #include "core/qwen3_stream.h"
+ #include "core/gguf_loader.h"
+@@ -6166,6 +6167,19 @@
+                 s->backend.c_str(), sole, want.c_str(), sole);
+     }
+     return same;
++}
++
++CA_EXPORT crispasr_session_result* studio_session_transcribe_whisper_cpu(
++        crispasr_session* s, const float* pcm, int n_samples, const char* language, bool (*stop)(void*), void* user) {
++    if (!s || s->backend != "whisper" || !stop || !studio_whisper_cpu_abort(s->whisper_ctx, stop, user))
++        return nullptr;
++    // No global cancel flag and no callbacks left on a reused session or exception path.
++    struct Reset {
++        whisper_context* ctx;
++        ~Reset() { studio_whisper_cpu_abort(ctx, nullptr, nullptr); }
++    } reset{s->whisper_ctx};
++    // Keep the exact upstream session configuration, language handling and token extraction.
++    return crispasr_session_transcribe_lang(s, pcm, n_samples, language);
+ }
+ 
+ CA_EXPORT crispasr_session_result* crispasr_session_transcribe_lang(crispasr_session* s, const float* pcm,

@@ -225,7 +225,11 @@ object NativeAsr {
                     if (!chronosDropNonverbal || !shouldDropChronosNonverbal(text))
                         animeCue(text, group.start / 16, group.end / 16)?.let(cues::add)
                 } else {
-                    val bytes = decode(session, audio)
+                    val bytes = decode(session, audio, NativeDecodeControl {
+                        try { checkCancelled(); false } catch (_: CancellationException) { true }
+                    })
+                    // A native abort returns no cue payload. Re-throw the job cancellation
+                    // before parsing it, and let the session/verified-input finally blocks close.
                     checkCancelled()
                     cues += nativeCues(bytes, group.start / 16, group.end / 16, rawCues)
                 }
@@ -373,7 +377,7 @@ object NativeAsr {
     private external fun decodeWhisperTimer(handle: Long, audio: FloatArray, threads: Int, control: NativeDecodeControl?): ByteArray
     private external fun openWhisper(path: String, threads: Int): Long
     private external fun closeWhisper(handle: Long)
-    private external fun decode(handle: Long, audio: FloatArray): ByteArray
+    private external fun decode(handle: Long, audio: FloatArray, control: NativeDecodeControl): ByteArray
     private external fun openAnime(path: String): Long
     private external fun closeAnime(handle: Long)
     private external fun decodeAnime(handle: Long, audio: FloatArray, threads: Int, control: NativeDecodeControl?): ByteArray

@@ -63,6 +63,7 @@ std::vector<float> samples(JNIEnv* env, jfloatArray input) {
 // Lower-level Whisper callbacks are synchronous with whisper_full(), but its
 // graph can run on native worker threads. Never share the caller JNIEnv.
 struct DecodeControl {
+    JNIEnv* owner; // Only the synchronous JNI caller releases the global reference.
     JavaVM* vm = nullptr;
     jobject target = nullptr;
     jmethodID method = nullptr;
@@ -70,7 +71,9 @@ struct DecodeControl {
     std::mutex mutex;
     std::chrono::steady_clock::time_point last_poll;
 
-    DecodeControl(JNIEnv* env, jobject callback) {
+    ~DecodeControl() { if (target) owner->DeleteGlobalRef(target); }
+
+    DecodeControl(JNIEnv* env, jobject callback) : owner(env) {
         if (!callback) return;
         if (env->GetJavaVM(&vm) != JNI_OK) {
             fail(env, "Could not initialize the native cancellation callback.");
@@ -144,13 +147,18 @@ Java_com_studiosubtitle_NativeAsr_closeWhisper(JNIEnv*, jobject, jlong handle) {
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_com_studiosubtitle_NativeAsr_decode(JNIEnv* env, jobject, jlong handle, jfloatArray input) {
+Java_com_studiosubtitle_NativeAsr_decode(JNIEnv* env, jobject, jlong handle, jfloatArray input, jobject callback) {
     try {
         auto audio = samples(env, input);
         if (env->ExceptionCheck()) return nullptr;
         using Res = std::unique_ptr<crispasr_session_result, decltype(&crispasr_session_result_free)>;
-        Res result(crispasr_session_transcribe_lang(from_handle<crispasr_session>(handle), audio.data(),
-                   static_cast<int>(audio.size()), "ja"), crispasr_session_result_free);
+        DecodeControl control(env, callback);
+        if (env->ExceptionCheck()) return nullptr;
+        if (!control.target) { fail(env, "Missing Whisper job control."); return nullptr; }
+        Res result(studio_session_transcribe_whisper_cpu(from_handle<crispasr_session>(handle), audio.data(),
+                   static_cast<int>(audio.size()), "ja", decode_abort, &control), crispasr_session_result_free);
+        if (control.cancelled.load(std::memory_order_relaxed))
+            return env->ExceptionCheck() ? nullptr : env->NewByteArray(0);
         if (!result) { fail(env, "CrispASR failed to transcribe a speech group."); return nullptr; }
 
         std::vector<jbyte> out;
@@ -232,11 +240,6 @@ Java_com_studiosubtitle_NativeAsr_decodeAnime(
         p.print_progress = false;
         p.print_special = false;
         DecodeControl control(env, callback);
-        struct GlobalRef {
-            JNIEnv* env;
-            jobject obj;
-            ~GlobalRef() { if (obj) env->DeleteGlobalRef(obj); }
-        } cleanup{env, control.target};
         if (env->ExceptionCheck()) return nullptr;
         if (control.target) {
             p.progress_callback = decode_progress;
@@ -559,10 +562,6 @@ Java_com_studiosubtitle_NativeAsr_decodeWhisperTimer(JNIEnv *env, jobject, jlong
         // Keep all other greedy decoding defaults as in upstream binding.
         p.print_progress = p.print_realtime = p.print_timestamps = p.print_special = false;
         DecodeControl control(env, callback);
-        struct GlobalRef {
-            JNIEnv *env; jobject obj;
-            ~GlobalRef() { if (obj) env->DeleteGlobalRef(obj); }
-        } cleanup{env, control.target};
         if (env->ExceptionCheck()) return nullptr;
         if (control.target) {
             p.abort_callback = decode_abort;
