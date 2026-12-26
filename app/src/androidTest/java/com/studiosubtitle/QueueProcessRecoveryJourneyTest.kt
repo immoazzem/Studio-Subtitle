@@ -74,6 +74,14 @@ class QueueProcessRecoveryJourneyTest {
         .filter { it.name.startsWith(id+".") && !it.name.endsWith(".json") }
         .associate { it.name to hash(it.readBytes()) }
     private fun source(): Uri {
+        // Controls must remain readable after force-stop. pm clear between disposable cases
+        // can asynchronously revoke ownership of later MediaStore rows. Use a same-UID content URI,
+        // not a new grant, for these intact-source controls. Never share this fixture URI.
+        if (mode == "original" || mode == "saved") {
+            val dir=File(app.cacheDir,"studio-subtitle-share/queue-qa").apply { check(isDirectory || mkdirs()) }
+            val file=File(dir,"fixture.wav").apply { writeBytes(wav()) }
+            return androidx.core.content.FileProvider.getUriForFile(app,app.packageName+".subtitle-share",file)
+        }
         val r=app.contentResolver
         val values=ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME,"Queue recovery.wav");put(MediaStore.MediaColumns.MIME_TYPE,"audio/wav")
