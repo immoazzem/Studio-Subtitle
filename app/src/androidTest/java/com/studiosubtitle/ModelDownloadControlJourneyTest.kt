@@ -95,6 +95,41 @@ class ModelDownloadControlJourneyTest {
     private fun payload(i: Int) = ByteArray(4_194_304) { if (i == 0) 83.toByte() else 86.toByte() }
     private fun log(s: String) { android.util.Log.i("StudioTransferQA", s) }
 
+    @Test fun capacityRefusalAndExplicitRetry() {
+        launch().use { Fixture().use { f ->
+            val free=File(dir,"qa-capacity")
+            free.writeText((39L shl 20).toString())
+            tap("Pipeline"); tap("Download selected models")
+            val vm=(ctx.applicationContext as StudioApplication).studio
+            idle("actionable shortage") { vm.state.value.error.orEmpty().contains("Free at least 1 MiB") }
+            assertTrue(noUnfinished()); assertEquals(0,f.served("speech")+f.served("vad"))
+            free.writeText((40L shl 20).toString())
+            f.limit("speech",64); f.limit("vad",64)
+            tap("Download selected models")
+            idle("both verified outputs",32000) { models.all { File(dir,it.name).isFile } && noUnfinished() }
+            models.forEachIndexed { i,m -> assertArrayEquals(payload(i),File(dir,m.name).readBytes()) }
+        } }
+    }
+    @Test fun siblingCapacityIsReserved() {
+        launch().use { Fixture().use { f ->
+            val partial=File(dir,models[0].name+".part")
+            val old=dm.enqueue(DownloadManager.Request(Uri.parse(models[0].url)).setDestinationUri(Uri.fromFile(partial)))
+            try {
+                assertTrue(prefs.edit().putLong(models[0].name,old).commit())
+                idle("held legacy row") { (row(old) ?: 0)>0 }
+                File(dir,"qa-capacity").writeText((37L shl 20).toString())
+                tap("Pipeline");tap("Download selected models")
+                val vm=(ctx.applicationContext as StudioApplication).studio
+                idle("observer active") { vm.state.value.downloading && vm.state.value.stage.contains("Downloading") }
+                f.limit("speech",64)
+                idle("original row installed; new row refused",32000) {
+                    !vm.state.value.downloading && vm.state.value.error.orEmpty().contains("Free at least")
+                }
+                assertArrayEquals(payload(0),File(dir,models[0].name).readBytes())
+                assertEquals(0,f.served("vad"));assertFalse(File(dir,models[1].name).exists())
+            } finally { dm.remove(old) }
+        } }
+    }
     @Test fun backgroundProgressDeclineThenStop() {
         launch().use { _ -> Fixture().use { f ->
             val otherDest = File(requireNotNull(ctx.getExternalFilesDir(null)), "qa-independent.part")
