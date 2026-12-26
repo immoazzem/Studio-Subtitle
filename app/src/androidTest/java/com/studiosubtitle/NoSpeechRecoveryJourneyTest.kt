@@ -243,6 +243,16 @@ class NoSpeechRecoveryJourneyTest {
         val siblingBytes=sibling.readBytes();val good=target.readBytes()
         val bad=if(truncated) good.copyOf(129) else changed(good,if(detector) 0 else good.lastIndex)
         target.writeBytes(bad)
+        fun inspect(label:String) {
+            val st=android.system.Os.lstat(target.path)
+            val state=vm.state.value
+            val pin=if(detector) StudioModels.vad else StudioModels.speech
+            Log.i("StudioSpeechQA","REPAIR_DIAGNOSTIC "+label+" installed="+StudioSpeechFiles.state(disk.models,pin)+
+                " ready="+state.modelsReady+" needs="+state.damagedSpeechModels.size+" good="+target.readBytes().contentEquals(good)+
+                " previous="+target.readBytes().contentEquals(bad)+" downloading="+state.downloading+" error="+state.error+
+                " info="+state.info+" trace="+state.jobTrace.joinToString(" | "){it.label}+
+                " identity="+listOf(st.st_dev,st.st_ino,st.st_mode,st.st_size,st.st_mtim.tv_sec,st.st_mtim.tv_nsec,st.st_ctim.tv_sec,st.st_ctim.tv_nsec))
+        }
         fun kept() {
             assertEquals(before,snapshot(p));assertArrayEquals(media,disk.audioFile(p).readBytes())
             assertEquals(keptJa,disk.loadCues(p.id));assertEquals(keptEn,disk.loadEnglish(p.id))
@@ -252,14 +262,16 @@ class NoSpeechRecoveryJourneyTest {
             selectedProject(p)
             if(!truncated) { retryRecognition();pinProblem(detector) }
             kept();assertArrayEquals(bad,target.readBytes())
-            repairDialog()
+            inspect("before-"+repair);repairDialog()
             if(repair=="decline") {
                 ui.onNodeWithText("Not now").performClick();assertFalse(vm.state.value.downloading)
                 assertArrayEquals(bad,target.readBytes());kept()
             } else {
                 ui.onNodeWithText("Replace model files").performClick()
                 if(repair=="good") {
-                    await("the verified Android transfer installed the correct bytes"){ !vm.state.value.downloading && vm.state.value.modelsReady && target.readBytes().contentEquals(good) }
+                    try {
+                        await("the verified Android transfer installed the correct bytes"){ !vm.state.value.downloading && vm.state.value.modelsReady && target.readBytes().contentEquals(good) }
+                    } finally { inspect("after-good") }
                     kept();retryRecognition()
                     assertTrue("A valid pin must reach the true native Whisper loader, even though the ASR fixture is not weights: "+vm.state.value.error,
                         vm.state.value.error.orEmpty().contains("open the selected Whisper-family model"))
@@ -268,7 +280,7 @@ class NoSpeechRecoveryJourneyTest {
                     assertTrue(vm.state.value.modelsReady)
                 } else {
                     await("bad server bytes rejected"){ !vm.state.value.downloading && vm.state.value.error.orEmpty().contains("did not pass verification") }
-                    assertArrayEquals(bad,target.readBytes());assertFalse(vm.state.value.modelsReady)
+                    inspect("after-bad");assertArrayEquals(bad,target.readBytes());assertFalse(vm.state.value.modelsReady)
                     assertFalse(disk.models.listFiles().orEmpty().any { it.name.endsWith(".part") })
                 }
                 kept()
