@@ -232,6 +232,48 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
         }
     }
 
+    @Test fun saveTheSoleReadableLegacyCandidateAsASeparateFileWithoutRepairingTheProject() {
+        seed()
+        val base = originalEnglish.readBytes()
+        val fragment = damaged
+        val backup = File(file.path + ".bak"); backup.writeBytes(fragment)
+        open { model, probe ->
+            protectedControls()
+            val monitor = object : Instrumentation.ActivityMonitor() {
+                override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                    if (intent.action == Intent.ACTION_CREATE_DOCUMENT)
+                        intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, folderUri)
+                    return null
+                }
+            }
+            inst.addMonitor(monitor)
+            try {
+                ui.onNodeWithText("Save readable English copy").assertIsEnabled().performScrollTo().performClick()
+                tapPicker { it.equals("Save", ignoreCase = true) }
+                ui.waitUntil(25_000) { model.state.value.info == "Readable English copy exported. The project was not changed." }
+                idle(model)
+            } finally { inst.removeMonitor(monitor) }
+            // This export neither selects a winning version nor clears the translation hold.
+            protectedControls(); assertNull(model.state.value.englishTrack)
+            assertArrayEquals(base, file.readBytes()); assertArrayEquals(fragment, backup.readBytes())
+            assertEquals(0, probe.calls); checkJapanese()
+        }
+    }
+
+    @Test fun differingReadableBaseAndBackupAreNeverAutomaticallyChosenForRecoveryExport() {
+        seed()
+        val bytes = originalEnglish.readBytes()
+        val alternative = bytes.toString(Charsets.UTF_8).replace("Afternoon.", "Evening.").toByteArray()
+        assertFalse(alternative.contentEquals(bytes))
+        val backup = File(file.path + ".bak"); backup.writeBytes(alternative)
+        open { _, probe ->
+            protectedControls()
+            ui.onNodeWithText("Save readable English copy").assertDoesNotExist()
+            assertArrayEquals(bytes, file.readBytes()); assertArrayEquals(alternative, backup.readBytes())
+            assertEquals(0, probe.calls); checkJapanese()
+        }
+    }
+
     @Test fun aSoleReadableLegacyBackupCanBeOpenedAndExportedWithoutRenamingIt() {
         seed(); val backup = File(file.path + ".bak")
         assertTrue(file.renameTo(backup)); val exact = backup.readBytes()
@@ -256,6 +298,8 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
         brokenEncoding[json.substring(0, offset).toByteArray(Charsets.UTF_8).size] = 0xff.toByte()
         val bad = linkedMapOf(
             "invalid UTF-8" to brokenEncoding,
+            "unpaired escaped high surrogate" to json.replace("Afternoon.", "\\ud800").toByteArray(),
+            "unpaired escaped low surrogate" to json.replace("Afternoon.", "\\udc00").toByteArray(),
             "trailing document" to (json + " { }").toByteArray(),
             "empty cue array" to JSONObject(json).put("cues", JSONArray()).toString().toByteArray(),
             "false revision" to JSONObject(json).put("japaneseRevision", "missing").toString().toByteArray(),
@@ -267,6 +311,8 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
             if (runCatching { store.loadEnglish(project.id) }.isSuccess) accepted.add(kind)
             assertArrayEquals("Reading altered a rejected English sidecar: " + kind, sample, file.readBytes())
         }
+        file.writeBytes(json.replace("Afternoon.", "Paper \\ud83d\\udcc4.").toByteArray())
+        assertEquals("Paper \uD83D\uDCC4.", store.loadEnglish(project.id)!!.cues.first().text)
         assertEquals("Malformed English was treated as a saved translation", emptyList<String>(), accepted)
         checkJapanese()
     }

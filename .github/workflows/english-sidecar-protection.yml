@@ -68,6 +68,8 @@ jobs:
           scenario 'EnglishSidecarGuardTest#damageDuringTranslationCannotBeOverwrittenAtPublish' fresh
           scenario 'EnglishSidecarGuardTest#changedEnglishDuringExportDoesNotTruncateTheDestination' fresh
           scenario 'EnglishSidecarGuardTest#onlyUncommittedStagingIsNotPresentedAsNewOrDeleted' fresh
+          scenario 'EnglishSidecarGuardTest#saveTheSoleReadableLegacyCandidateAsASeparateFileWithoutRepairingTheProject' fresh
+          scenario 'EnglishSidecarGuardTest#differingReadableBaseAndBackupAreNeverAutomaticallyChosenForRecoveryExport' fresh
           scenario 'EnglishSidecarGuardTest#aSoleReadableLegacyBackupCanBeOpenedAndExportedWithoutRenamingIt' fresh
           scenario 'EnglishSidecarGuardTest#invalidUtf8TrailingDataAndInvalidSavedFieldsCannotBeExportedAsValidEnglish' fresh
           scenario 'PairedTrackIdentityTest#editorTranslatesStoredJapaneseWithoutMediaOrModelAndKeepsRaw' fresh
@@ -75,6 +77,8 @@ jobs:
           scenario 'PairedTrackIdentityTest#savedMediaTranscriptionPairsByProjectOrderAndRejectsChangedDiskRevision' fresh
           test "$result" -eq 0
           adb pull '/sdcard/Download/StudioProjectQa/Paper guard.previous.en.srt' "$RUNNER_TEMP/verified.en.srt"
+          adb pull '/sdcard/Download/StudioProjectQa/Paper guard.recovered.en.srt' "$RUNNER_TEMP/recovered.en.srt"
+          cmp "$RUNNER_TEMP/verified.en.srt" "$RUNNER_TEMP/recovered.en.srt"
           python3 - <<'PY'
           import os
           from pathlib import Path
