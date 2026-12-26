@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REF') not in ('refs/heads/qa/model-download-stop','refs/heads/qa/model-repair-terminal','refs/heads/qa/model-repair-process-recovery'):
+if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REF') not in ('refs/heads/qa/model-download-stop','refs/heads/qa/model-download-storage-preflight','refs/heads/qa/model-repair-terminal','refs/heads/qa/model-repair-process-recovery'):
     raise SystemExit('Only for the isolated public Android QA workflow')
 src = Path('app/src/main/java/com/studiosubtitle/StudioJobs.kt')
 s = src.read_text()
