@@ -1,0 +1,34 @@
+# Media editor: verified saves and recoverable drafts
+
+On this QA branch, saving a caption in a **completed audio or video project** no longer makes the edited Japanese appear committed, or makes the saved English appear out of date, before the Japanese file has been verified. Changing text alone preserves source cue IDs, the existing row order and millisecond boundaries, even for nonchronological input. Changing start times can still reorder the timeline. Undo/Redo history advances when a change actually commits.
+
+## What happens on a failed save
+
+- The media editor first verifies a separate app-private recovery record containing the proposed cue rows and the exact previous Japanese revision. A recovery record is not a saved subtitle or a new translation.
+- If Japanese cannot be written after that record is verified, **Retry save** keeps the exact pending change, including after reopening the project from a fresh process. The previous raw Japanese and English are not rewritten. If recovery storage itself failed, the app instead says the draft is **only in memory** and to keep the app open.
+- Retry checks what is really on disk. It does not overwrite a different saved revision or treat a damaged draft as valid. **Discard draft** reads the saved Japanese before removing the private recovery record. If the proposed Japanese already matches the committed track, a leftover record is consumed without applying the edit again.
+- An actual I/O failure is recorded under the fixed label **Saving media cue edits** and a fixed error category. Pipeline's existing **Copy debug log** does not include the project identifier/title, path, URI, subtitle lines or exception message.
+
+## Android regression evidence
+
+Cumulative base: [b14d1a20](https://github.com/immoazzem/Studio-Subtitle/commit/b14d1a20aaefeadfbbb7a421d44d1cbc54a631cc). Branch: `qa/media-editor-save-retry`.
+
+- [First test-only red, 63cf3195](https://github.com/immoazzem/Studio-Subtitle/commit/63cf3195bc68cba9aa9d2e70e64c96e1d6b38e4e), [run 51915927126 / job 160511694569](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51915927126/job/160511694569). A real editor Save encountered the deliberately blocked AtomicFile staging path. The old persisted files survived, but the old UI already exposed the proposed change, had no retry, and did not record the failure in Copy debug log.
+- [Extended test-only red, e1a2c14d](https://github.com/immoazzem/Studio-Subtitle/commit/e1a2c14d5218c18706c47c38e8cfc996b9f0d85a), [run 51916346147 / job 160513022753](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51916346147/job/160513022753). All six device methods failed against unchanged production code. In particular, there was no restart retry action; when only the proposed recovery staging location was obstructed, the old implementation had no such recovery step and changed the Japanese file. The host suite stayed at 335 passed / one skipped.
+- [First correction, 46551da0](https://github.com/immoazzem/Studio-Subtitle/commit/46551da0cc558df01c475f20c6a6d0056bba851b), [run 51916718746 / job 160514238790](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51916718746/job/160514238790): a recovered retry committed the right Japanese, but the Undo control was disabled after Activity recreation. Moving the history update from a Compose effect into the verified state publication fixes that separate regression. The final cold check also requires its post-commit journal fixture to exist before opening, so it cannot pass if the preceding case did not prepare it.
+- **Tested:** [36695baa](https://github.com/immoazzem/Studio-Subtitle/commit/36695baa4b6f127429b26c5407d586227c664161), [run 51917461053 / job 160516592805](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51917461053/job/160516592805). **7/7 Android methods passed** on a debug API 35 x86_64 emulator (192 MiB heap growth limit). The full host unit suite reported **336 total, 335 passed, 1 skipped, 0 failures/errors**. Debug lint, app assembly and instrumentation assembly succeeded.
+
+| Check | Evidence |
+| --- | --- |
+| Tap Save with an unwritable staging path | The normal Workspace → recent media project → Script → Edit cue → Save path was used. The nonempty staging directory made a real private file write fail. Previously committed Japanese, raw and English files stayed byte-for-byte intact, and English still matched. |
+| Retry, undo and redo | The warning survived Activity recreation. After removing the obstruction, Retry committed the original pending edit with IDs `0901` and `17`, the original nonchronological order and all four millisecond endpoints. Undo matched the original file and English; Redo restored the new Japanese and marked the same saved English as previous. |
+| Force-stop before and after a retry | A fresh process opened the project with old Japanese/English still matched and offered the persisted draft, which then committed. A separate post-retry reopen found the confirmed change and previous English. The latter case explicitly reinstated a verified journal's old bytes to simulate the post-commit/pre-cleanup window: the app consumed it without a second save. |
+| Others cannot overwrite the saved track | A newer independent fixture write between failure and Retry was refused. Explicitly discarding the draft loaded that newer track; English then correctly showed as previous. A malformed journal likewise could not replace any track. |
+| When recovery itself fails | Blocking the recovery record's own staging path produced an explicit memory-only warning with all three prior files untouched. Removing that obstacle and choosing Retry saved the exact edit. |
+| Redacted copy | The normal Pipeline button wrote to Android's foreground clipboard after the test cleared it. The fixed editor operation/error were present; private fixture details, cue text, paths and URI were absent. |
+
+## Scope and limits
+
+This is debug **API 35 x86_64 emulator** evidence. The fixtures seed an already-completed media project with neutral captions and a previous English track; the original media is deliberately unavailable. No model, ASR or translation inference, user media, signing, release build or physical Samsung device was used. The focused device class was run, not all historical instrumentation classes.
+
+The process stops are before/after retry following a witnessed file failure, not a physical power cut mid-filesystem operation. A process killed before its recovery record is verified can still lose the unconfirmed edit; a memory-only draft cannot survive process death. The tests do not fill a real device, simulate malicious private-file changes, or establish that every timeline action and separate SRT-only editor path has been tested. No merge, release, deployment, permission or settings change.
