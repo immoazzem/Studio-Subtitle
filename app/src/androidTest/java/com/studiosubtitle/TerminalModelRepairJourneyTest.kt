@@ -38,7 +38,7 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
     @get:Rule val ui = createEmptyComposeRule()
     private val dm get() = app.getSystemService(DownloadManager::class.java)
     private val prefs get() = app.getSharedPreferences("studio_model_downloads_v1",Context.MODE_PRIVATE)
-    private enum class End { HTTP, REMOVED, STOP, BAD_BODY, VALID_SWAP, INVALID_SWAP, MISSING_THEN_BAD, NATURAL_HTTP, DIALOG_SWAP }
+    private enum class End { HTTP, REMOVED, STOP, BAD_BODY, VALID_SWAP, INVALID_SWAP, MISSING_THEN_BAD, NATURAL_HTTP, DIALOG_SWAP, DIALOG_SAME_BAD }
     private class Gate : Closeable {
         val paths = CopyOnWriteArrayList<String>()
         private val responses = LinkedBlockingQueue<Pair<Int,ByteArray>>()
@@ -139,9 +139,9 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
             }
             kept(); assertEquals(emptyList<String>(),server.paths.toList())
             prompt(t,missing)
-            if(end==End.DIALOG_SWAP) {
-                // Both nonempty truncated copies independently need repair. Change which one is
-                // present after the dialog is visible, before the real confirmation click.
+            if(end==End.DIALOG_SWAP || end==End.DIALOG_SAME_BAD) {
+                // Switch either two truncated copies or two distinct full-length but wrong copies
+                // after the dialog is visible, before the real confirmation click.
                 val donor=File.createTempFile("new-dialog-file-",".model",store.models)
                 donor.writeBytes(different); val inode=Os.lstat(donor.path).st_ino;assertTrue(donor.renameTo(file))
                 server.reply(200,good) // a stale approval must not even start this GET
@@ -149,12 +149,12 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
                 waitFor("stale review refused or stale request observed") {
                     !vm.state.value.downloading && (vm.state.value.error!=null || server.paths.isNotEmpty())
                 }
-                Log.i("StudioRepairQA","DIALOG "+path+" GETs="+server.paths.size+" kept="+file.readBytes().contentEquals(different)+" error="+vm.state.value.error)
+                Log.i("StudioRepairQA","DIALOG "+end+" "+path+" GETs="+server.paths.size+" kept="+file.readBytes().contentEquals(different)+" error="+vm.state.value.error)
                 assertTrue("Must require review of the changed file, not replace it: "+vm.state.value.error,vm.state.value.error.orEmpty().contains("changed",true))
                 assertEquals(emptyList<String>(),server.paths.toList());assertEquals(inode,Os.lstat(file.path).st_ino)
                 assertArrayEquals(different,file.readBytes());kept();assertTrue(damage())
                 prompt(t);click("Not now")
-                Log.i("StudioRepairQA","PASS DIALOG_SWAP "+path+" GETs=0; changed truncated copy kept until a new repair choice.")
+                Log.i("StudioRepairQA","PASS "+end+" "+path+" GETs=0; changed local copy kept and fresh repair prompt verified.")
                 return
             }
             confirm()
@@ -226,6 +226,8 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
             Log.i("StudioRepairQA","PASS "+end+" "+path+" GETs="+server.paths.size+"; retained model/authorization, raw/edit/English/audio and row cleanup verified.")
         } }
     }
+    @Test fun changedSameLengthSpeechWhileDialogOpenStillGetsAnActionableDecision() = runCase(false,End.DIALOG_SAME_BAD)
+    @Test fun changedSameLengthTranslatorWhileDialogOpenStillGetsAnActionableDecision() = runCase(true,End.DIALOG_SAME_BAD)
     @Test fun newTruncatedTranslatorWhileDialogOpenIsNotAuthorized() = runCase(true,End.DIALOG_SWAP)
     @Test fun newTruncatedSpeechWhileDialogOpenIsNotAuthorized() = runCase(false,End.DIALOG_SWAP)
     @Test fun speech404KeepsExplicitRepairAndAllowsConfirmedRetry() = runCase(false,End.HTTP)

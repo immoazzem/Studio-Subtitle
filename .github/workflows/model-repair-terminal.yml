@@ -54,9 +54,9 @@ jobs:
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           result=0
-          cases="naturalSpeech404ReportsProviderStateWithoutTestRetouch speech404KeepsExplicitRepairAndAllowsConfirmedRetry externallyRemovedSpeechRowKeepsExplicitRepair stoppedSpeechRepairKeepsExplicitRepair translator404KeepsExplicitRepair translatorRejectsBadStagingAndKeepsExplicitRepair restoredValidTranslatorWinsOverSuccessfulDownload changedDamagedTranslatorRequiresFreshConsent appearingTranslatorDuringFirstDownloadRequiresConsent changedDamagedSpeechStillRequiresFreshConsent newTruncatedTranslatorWhileDialogOpenIsNotAuthorized newTruncatedSpeechWhileDialogOpenIsNotAuthorized"
+          cases="naturalSpeech404ReportsProviderStateWithoutTestRetouch speech404KeepsExplicitRepairAndAllowsConfirmedRetry externallyRemovedSpeechRowKeepsExplicitRepair stoppedSpeechRepairKeepsExplicitRepair translator404KeepsExplicitRepair translatorRejectsBadStagingAndKeepsExplicitRepair restoredValidTranslatorWinsOverSuccessfulDownload changedDamagedTranslatorRequiresFreshConsent appearingTranslatorDuringFirstDownloadRequiresConsent changedDamagedSpeechStillRequiresFreshConsent newTruncatedTranslatorWhileDialogOpenIsNotAuthorized newTruncatedSpeechWhileDialogOpenIsNotAuthorized changedSameLengthSpeechWhileDialogOpenStillGetsAnActionableDecision changedSameLengthTranslatorWhileDialogOpenStillGetsAnActionableDecision"
           if [[ "${{ startsWith(github.event.head_commit.message, 'test(review-boundary):') }}" == "true" ]]; then
-            cases="newTruncatedTranslatorWhileDialogOpenIsNotAuthorized newTruncatedSpeechWhileDialogOpenIsNotAuthorized"
+            cases="newTruncatedTranslatorWhileDialogOpenIsNotAuthorized newTruncatedSpeechWhileDialogOpenIsNotAuthorized changedSameLengthSpeechWhileDialogOpenStillGetsAnActionableDecision changedSameLengthTranslatorWhileDialogOpenStillGetsAnActionableDecision"
           fi
           for case in $cases; do
             adb shell pm clear com.studiosubtitle; adb logcat -c
