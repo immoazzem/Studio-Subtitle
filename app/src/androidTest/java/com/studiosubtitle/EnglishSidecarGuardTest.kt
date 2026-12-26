@@ -73,6 +73,23 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
             idle(model); block(model, probe)
         }
     }
+    private fun saveThroughFiles(label: String, model: StudioViewModel, expectedInfo: String) {
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action == Intent.ACTION_CREATE_DOCUMENT)
+                    intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, folderUri)
+                return null
+            }
+        }
+        inst.addMonitor(monitor)
+        try {
+            ui.onAllNodesWithText(label).onLast().assertIsEnabled().performScrollTo().performClick()
+            tapPicker { it.equals("Save", ignoreCase = true) }
+            ui.waitUntil(25_000) { model.state.value.info == expectedInfo }
+            idle(model); assertEquals(expectedInfo, model.state.value.info)
+        } finally { inst.removeMonitor(monitor) }
+    }
+
     private fun protectedControls() {
         ui.onNodeWithText("Translate to English").assertIsNotEnabled()
         ui.onNodeWithText("Retry reading English").assertIsEnabled()
@@ -217,6 +234,14 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
             inst.runOnMainSync { model.exportEnglish(Uri.fromFile(out)) }; idle(model)
             assertArrayEquals("Export opened/truncated its destination before rechecking saved English", sentinel, out.readBytes())
             assertArrayEquals(bad, file.readBytes()); protectedControls()
+            saveThroughFiles("Save last opened English copy", model, "Last opened English copy exported. The project was not changed.")
+            assertArrayEquals(bad, file.readBytes()); assertArrayEquals(sentinel, out.readBytes())
+            protectedControls()
+            // Last-opened rescue is not represented as a saved/cold-recoverable version.
+            ui.onNodeWithText("Projects").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("Open latest project").performClick()
+            ui.waitUntil(15_000) { model.state.value.active?.id == project.id && !model.state.value.running }
+            protectedControls(); ui.onNodeWithText("Save last opened English copy").assertDoesNotExist()
             assertEquals(0, probe.calls); checkJapanese()
         }
     }
@@ -239,20 +264,7 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
         val backup = File(file.path + ".bak"); backup.writeBytes(fragment)
         open { model, probe ->
             protectedControls()
-            val monitor = object : Instrumentation.ActivityMonitor() {
-                override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
-                    if (intent.action == Intent.ACTION_CREATE_DOCUMENT)
-                        intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, folderUri)
-                    return null
-                }
-            }
-            inst.addMonitor(monitor)
-            try {
-                ui.onNodeWithText("Save readable English copy").assertIsEnabled().performScrollTo().performClick()
-                tapPicker { it.equals("Save", ignoreCase = true) }
-                ui.waitUntil(25_000) { model.state.value.info == "Readable English copy exported. The project was not changed." }
-                idle(model)
-            } finally { inst.removeMonitor(monitor) }
+            saveThroughFiles("Save readable English copy", model, "Readable English copy exported. The project was not changed.")
             // This export neither selects a winning version nor clears the translation hold.
             protectedControls(); assertNull(model.state.value.englishTrack)
             assertArrayEquals(base, file.readBytes()); assertArrayEquals(fragment, backup.readBytes())

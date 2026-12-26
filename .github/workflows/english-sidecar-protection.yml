@@ -78,7 +78,9 @@ jobs:
           test "$result" -eq 0
           adb pull '/sdcard/Download/StudioProjectQa/Paper guard.previous.en.srt' "$RUNNER_TEMP/verified.en.srt"
           adb pull '/sdcard/Download/StudioProjectQa/Paper guard.recovered.en.srt' "$RUNNER_TEMP/recovered.en.srt"
+          adb pull '/sdcard/Download/StudioProjectQa/Paper guard.last-opened.en.srt' "$RUNNER_TEMP/last-opened.en.srt"
           cmp "$RUNNER_TEMP/verified.en.srt" "$RUNNER_TEMP/recovered.en.srt"
+          cmp "$RUNNER_TEMP/verified.en.srt" "$RUNNER_TEMP/last-opened.en.srt"
           python3 - <<'PY'
           import os
           from pathlib import Path
