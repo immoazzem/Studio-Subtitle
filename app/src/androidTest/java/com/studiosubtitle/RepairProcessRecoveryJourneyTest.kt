@@ -72,7 +72,7 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
         };return all
     }
     private fun fixture() {
-        assumeTrue(case in setOf("speech-done","translator-live","speech-changed","translator-valid","speech-http","translator-body","enqueue-gap","enqueue-changed","enqueue-http","before-enqueue"))
+        assumeTrue(case in setOf("speech-done","translator-live","speech-changed","translator-valid","speech-http","translator-body","enqueue-gap","enqueue-changed","enqueue-http","enqueue-removed","before-enqueue"))
         assertEquals("http://127.0.0.1:37371"+path,pin.url)
         assertTrue(pin.bytes in 100_000L..4_194_304L)
     }
@@ -130,6 +130,11 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
             assertEquals("expected original real Android row",listOf(rowId),rows().map{it.id})
             assertEquals("OS status before normal app reopened",awaiting,rows().single().status)
             assertEquals(listOf(path),requests())
+            if(case=="enqueue-removed") {
+                // The operating system demonstrably finished the row. External removal before
+                // the ordinary Activity opens is observationally different from "never started".
+                assertEquals(1,dm.remove(rowId));assertTrue(rows().isEmpty())
+            }
         }
         // A same-URL OS row is not the interrupted choice. Keep its ID and bytes untouched.
         // Only this independently identified control may make its own GET in the pre-enqueue case.
@@ -159,11 +164,12 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
                 assertTrue("OS row "+rowId+" is orphaned on cold open; recorded="+prefs.all.keys+"; no active watcher",rows().isEmpty())
             waitFor("recovered repair reached a terminal decision"){!vm.state.value.downloading}
             val s=vm.state.value
-            val failure=case.endsWith("changed")||case.endsWith("http")||case.endsWith("body")||case=="before-enqueue"
+            val failure=case.endsWith("changed")||case.endsWith("http")||case.endsWith("body")||case=="before-enqueue"||case=="enqueue-removed"
             Log.i("StudioRepairDeathQA","DECISION "+case+" error="+s.error+" info="+s.info+" rows="+rows().size)
             if(failure){
-                val expected=when{case.endsWith("changed")->"changed";case.endsWith("http")->"HTTP 404";case.endsWith("body")->"verification";else->"not start"}
+                val expected=when{case.endsWith("changed")->"changed";case.endsWith("http")->"HTTP 404";case.endsWith("body")->"verification";else->"does not list"}
                 assertTrue("No actionable terminal decision for "+case+": "+s.error,s.error.orEmpty().contains(expected,true))
+                if(case=="enqueue-removed") assertFalse("It definitely started; do not report otherwise",s.error.orEmpty().startsWith("Android did not start"))
                 assertTrue("retained mismatch must offer fresh repair",damage());assertEquals(expectedInode,inode(target))
                 assertTrue("exact retained target",target.readBytes().contentEquals(if(case.endsWith("changed")) other() else old()))
                 click("Open latest project",description=true);waitFor("editor reopened"){vm.state.value.active?.id==project().id && !vm.state.value.running}
