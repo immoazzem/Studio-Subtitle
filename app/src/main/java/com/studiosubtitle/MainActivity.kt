@@ -750,7 +750,7 @@ private fun ModelCard(s: StudioState, download: () -> Unit, onPresets: () -> Uni
             if (s.secondPreset != null) Text("Pass 2: " + s.secondPreset.label + " · " + s.mergeStrategy.id)
             Text(if (s.damagedSpeechModels.isNotEmpty()) "A selected speech model needs repair."
                 else if (s.speechModelsVerified) "Models verified for offline use"
-                else if (s.modelsReady) "Installed locally. Studio checks the files before transcription."
+                else if (s.modelsReady) "Studio will check the local model files before transcription."
                 else "One-time setup · " + listOfNotNull(s.preset, s.secondPreset).distinct()
                     .sumOf { it.sizeMb } + " MB for selected weights, plus speech detection models")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

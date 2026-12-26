@@ -45,10 +45,25 @@ internal object StudioSpeechFiles {
         ". Check local storage and retry transcription. Your subtitles were kept.")
     private fun changed(): Nothing = throw IOException("A speech model changed while in use. Your subtitles were kept. Try transcription again.")
     private fun same(file: File, s: Stamp) = try { stamp(file)==s } catch(_:ErrnoException){ false }
-    /** A unique per-transfer token permits only the file the user agreed to replace. */
-    fun destinationToken(file: File): String? = try { stamp(file)?.toString() } catch(_:ErrnoException) {
-        throw IOException("Could not identify the installed model safely. Check its storage.")
+    /** Android Downloads can change an old app-external file's mode and ctime without changing
+     * its data. Across a transfer/restart, consent follows the old content, not transient metadata.
+     * Within each actual read, still require a stable non-link regular file and the held descriptor. */
+    fun replacementToken(file: File, pin: StudioModels.Model, check: () -> Unit): String? {
+        check()
+        val first = try { stamp(file) } catch (_: ErrnoException) { throw unreadable(pin) } ?: return null
+        if (!OsConstants.S_ISREG(first.mode) || first.size !in 0L..(pin.bytes+64L*1024*1024))
+            throw IOException("Cannot safely replace this unusual installed file. It was kept. Move it aside or restore a verified backup.")
+        return hold(file, first, pin).use { h ->
+            val fp=ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(h.fd.fileDescriptor)).use { input ->
+                VerifiedModelCopy.fingerprint(input,first.size.coerceAtLeast(1L),check)
+            }
+            h.current();check()
+            if (fp.bytes != first.size) changed()
+            "content-v1:"+fp.bytes+":"+fp.sha256
+        }
     }
+    fun published(file: File) { receipts.remove(file.absolutePath) }
+
     /** Capture a non-link regular staging inode before hashing. This closure may only run after a
      * successful digest and destination authorization. Renaming a replacement path is not allowed. */
     fun stagedPublisher(staged: File, pin: StudioModels.Model): ((File) -> Boolean)? {
@@ -69,17 +84,20 @@ internal object StudioSpeechFiles {
         }
         override fun close() = fd.close()
     }
+    private fun hold(f: File, first: Stamp, pin: StudioModels.Model): Held {
+        val raw=try { Os.open(f.path,OsConstants.O_RDONLY or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK or OsConstants.O_NOFOLLOW,0) }
+                catch(_:ErrnoException){ throw unreadable(pin) }
+        val fd=try { ParcelFileDescriptor.dup(raw) } finally { Os.close(raw) }
+        val held=Held(fd,f,first)
+        try { held.current();return held } catch(t:Throwable){ held.close();throw t }
+    }
     private fun open(dir: File, pin: StudioModels.Model, check: ()->Unit, progress:(Long,Long)->Unit): Held {
         check()
         val f=File(dir,pin.name)
         val first=try { stamp(f) } catch(_:ErrnoException){ throw unreadable(pin) }
         if(first==null || !regular(first,pin)) throw Mismatch(pin)
-        val raw=try { Os.open(f.path,OsConstants.O_RDONLY or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK or OsConstants.O_NOFOLLOW,0) }
-                catch(_:ErrnoException){ throw unreadable(pin) }
-        val fd=try { ParcelFileDescriptor.dup(raw) } finally { Os.close(raw) }
-        val h=Held(fd,f,first)
+        val h=hold(f,first,pin);val fd=h.fd
         try {
-            h.current()
             try {
                 ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(fd.fileDescriptor)).use { stream ->
                     VerifiedModelCopy.verify(stream,pin.bytes,pin.sha,check,progress)
@@ -96,9 +114,10 @@ internal object StudioSpeechFiles {
             return h
         } catch(t:Throwable){ h.close();throw t }
     }
-    fun installedForTransfer(dir: File,pin: StudioModels.Model,check:()->Unit): Boolean = when(state(dir,pin)) {
-        State.DAMAGED,State.MISSING -> false
-        else -> try { open(dir,pin,check){_,_->}.use{}; true } catch(_:Mismatch){ false }
+    fun installedForTransfer(dir: File,pin: StudioModels.Model,check:()->Unit): Boolean {
+        // Recheck the old bytes on the worker even after a previous mismatch. A backup or another
+        // source may already have repaired them; no cached rejection should force a new download.
+        return try { open(dir,pin,check){_,_->}.use{}; true } catch(_:Mismatch){ false }
     }
     private var preparedRoot: File? = null
     @Synchronized private fun leaseDir(cache: File): File {

@@ -436,4 +436,18 @@ class NoSpeechRecoveryJourneyTest {
         assertNull(StudioSpeechFiles.stagedPublisher(link,pin))
         Log.i("StudioSpeechQA","PASS changed stage after checksum and symlink stage could not replace an installed file.")
     }
+
+    @Test fun repairConsentIsForExactOldContentNotMutableStorageMetadata() {
+        fixtures();val pin=StudioModels.speech
+        val file=File(app.cacheDir,"old-approved").apply{writeBytes(changed(qaSpeech,0))}
+        val original=checkNotNull(StudioSpeechFiles.replacementToken(file,pin) {})
+        val t=file.lastModified();android.system.Os.chmod(file.path,384)
+        assertEquals(original,StudioSpeechFiles.replacementToken(file,pin) {})
+        val sameBytes=File(app.cacheDir,"same-old").apply { writeBytes(changed(qaSpeech,0)) }
+        assertTrue(sameBytes.renameTo(file))
+        assertEquals("the same old bytes remain authorized across storage metadata changes",original,StudioSpeechFiles.replacementToken(file,pin) {})
+        file.writeBytes(changed(qaSpeech,1));assertTrue(file.setLastModified(t))
+        assertNotEquals("different bad bytes of the same length require a new choice",original,StudioSpeechFiles.replacementToken(file,pin) {})
+        Log.i("StudioSpeechQA","PASS repair consent survived mode/identity churn for the same old bytes, not a different same-sized file.")
+    }
 }

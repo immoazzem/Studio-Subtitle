@@ -27,8 +27,18 @@ jobs:
           assert docs
           print('Unmodified-catalog host suite:', {k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')})
           PY
-      - name: Build disposable pre-native repair diagnostic (not a release or full acceptance gate)
+      - name: Build unchanged production recognition JNI for this disposable x86_64 emulator
         run: |
+          set -euo pipefail
+          bash scripts/prepare-crispasr.sh
+          ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          cmake -G Ninja -S app/src/main/cpp -B "$RUNNER_TEMP/real-jni" -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=x86_64 \
+            -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+            -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF
+          cmake --build "$RUNNER_TEMP/real-jni" --target studiosubtitle_jni --parallel 3
+          out=app/build/generated/fidelity-emulator-jni/x86_64
+          mkdir -p "$out"; cp "$RUNNER_TEMP/real-jni/libstudiosubtitle_jni.so" "$out/"
           python3 -m venv "$RUNNER_TEMP/onnx-fixture-venv"
           "$RUNNER_TEMP/onnx-fixture-venv/bin/pip" -q install --only-binary=:all: 'onnx==1.20.1'
           "$RUNNER_TEMP/onnx-fixture-venv/bin/python" scripts/qa-speech-pin-fixture.py
@@ -89,13 +99,15 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           result=0; total=0
-          for case in confirmedRepairReplacesOnlyCorruptAsrAndReachesRealNativeLoader badRepairResponseDoesNotOverwriteDamagedDetector; do
-            total=$((total+1)); adb shell pm clear com.studiosubtitle
+          for case in repairConsentIsForExactOldContentNotMutableStorageMetadata alteredVerifiedStagingCannotReplaceTheInstalledFile realOrtLoadsCanonicalVerifiedSingleFileAlias swapCannotRerouteHeldInputAndTemporaryLinksAreRemoved cancellationAndReadFailureNeverAuthorizeDamageOrOutput allSelectablePresetsDetectorsTimingsAndSecondPassUseTheInstalledPin changedAsrRejectedAndDeclineMakesNoRequest changedFireRedRejectedBeforeRealDetectorOpens truncatedFireRedOffersExplicitRepairWithoutDownloading confirmedRepairReplacesOnlyCorruptAsrAndReachesRealNativeLoader badRepairResponseDoesNotOverwriteDamagedDetector validSplitLegacyAndPrimaryArePreferredToDownloading previousVerifiedBytesAreCheckedAgainEvenWithRestoredMtime emptyRerunKeepsEditedJapaneseRawAndEnglish emptyRerunKeepsRawOnlyOriginal emptyFirstRunOffersSameAudioAgainWithoutPhantomCues legacyEmptyCheckpointInQueueReallyRetriesInsteadOfClaimingComplete actualSpeechReachesUnavailableAsrAndKeepsSavedTracks; do
+            total=$((total+1)); adb shell pm clear com.studiosubtitle; adb logcat -c
             adb shell run-as com.studiosubtitle mkdir -p cache
             adb shell -T "run-as com.studiosubtitle sh -c 'cat > cache/recovery-vad.gguf'" < "$RUNNER_TEMP/recovery-vad.gguf"
             adb shell -T "run-as com.studiosubtitle sh -c 'cat > cache/structural-whisperseg.onnx'" < "$RUNNER_TEMP/structural-whisperseg.onnx"
             adb shell -T "run-as com.studiosubtitle sh -c 'cat > cache/permitted-neutral.wav'" < "$RUNNER_TEMP/permitted-neutral.wav"
             adb shell am instrument -w -e noSpeechFixture speech-integrity -e class "com.studiosubtitle.NoSpeechRecoveryJourneyTest#$case" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/$case.log"
+            adb logcat -d -s StudioSpeechQA:I StudioRecoveryQA:I '*:S' | tee "$RUNNER_TEMP/$case-proof.log"
+            if ! grep -Eq 'Studio(Speech|Recovery)QA: (PASS |Actual detector:|Two actual no-speech runs|Legacy empty markers|Permitted nine-second speech)' "$RUNNER_TEMP/$case-proof.log"; then result=1; echo "::error::Missing positive evidence for $case"; fi
             if ! grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$case.log"; then result=1; echo "::error::Failed $case"; fi
           done
           adb logcat -d -s StudioSpeechQA:I StudioRecoveryQA:I

@@ -39,6 +39,10 @@ internal object VerifiedModelCopy {
 
     data class Fingerprint(val bytes: Long, val sha256: String)
 
+    /** Identify existing bytes without copying them or implying that they match a trusted pin. */
+    fun fingerprint(input: InputStream, maximumBytes: Long, checkCancelled: () -> Unit): Fingerprint =
+        transfer(input, null, maximumBytes, null, checkCancelled) { _, _ -> }
+
     /**
      * For providers that do not give a reliable size. Never copies more than [maximumBytes].
      * The fingerprint is NOT verification: match byte length and digest to the same trusted

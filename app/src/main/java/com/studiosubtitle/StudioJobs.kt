@@ -1710,7 +1710,9 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         val selection = _state.value
         if (batchEntries.value.none { it.status == StudioQueueStatus.QUEUED }) return
         if (missingModelFiles(selection).isNotEmpty()) {
-            _state.update { it.copy(error = "Download the selected speech models in Pipeline first.") }
+            val repair = missingModelFiles(selection).any { speechState(it)==StudioSpeechFiles.State.DAMAGED }
+            _state.update { it.copy(error = if (repair) "Repair the damaged speech models in Pipeline or restore a verified backup. Your queued files were kept."
+                else "Download the selected speech models in Pipeline first.") }
             return
         }
         runWork("Starting batch queue", background = true, pausable = true) { check ->

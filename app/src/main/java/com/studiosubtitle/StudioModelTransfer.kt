@@ -88,11 +88,16 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                     val ok = publish != null && verify(staged, model, checkStop)
                     checkStop()
                     if (!ok) {
+                        val wasRepair = model != StudioTranslationModel.file && preferences.contains(repairKey(model))
                         forget(model, id)
+                        // DownloadProvider may have changed the old file's mode/ctime while
+                        // transferring its sibling. Classify its present bytes; never blindly
+                        // carry forward a stale rejection or advertise the invalid copy as ready.
+                        if (wasRepair) installed(model,checkStop)
                         error(label + " did not pass verification. Tap Download models to retry.")
                     }
                     if (model != StudioTranslationModel.file) {
-                        val now = StudioSpeechFiles.destinationToken(destination)
+                        val now = StudioSpeechFiles.replacementToken(destination,model,checkStop)
                         if (now != null && now != preferences.getString(repairKey(model),null)) {
                             // The selected file changed after authorization, possibly during an OS download.
                             // An already-good new copy wins. A different bad one needs fresh consent.
@@ -108,6 +113,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                         error(label + " staging changed after verification. The installed file was kept.")
                     }
                     if (model == StudioTranslationModel.file) StudioInstalledTranslation.published(destination)
+                    else StudioSpeechFiles.published(destination)
                     forget(model, id)
                     report(label + " is ready", 1f)
                     break
@@ -163,7 +169,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                     // A fresh explicit choice can authorize an already-running Android row,
                     // including one started by an older app. A restored observer cannot do this.
                     if (model.name in replace && model != StudioTranslationModel.file) {
-                        val approved = StudioSpeechFiles.destinationToken(File(directory,model.name))
+                        val approved = StudioSpeechFiles.replacementToken(File(directory,model.name),model,checkStop)
                         check(preferences.edit().putString(repairKey(model),approved).commit()) { "Could not record the repair choice." }
                     }
                     false
@@ -178,7 +184,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         pending.forEach { model ->
             checkStop()
             val before = if (model == StudioTranslationModel.file) null
-                else StudioSpeechFiles.destinationToken(File(directory,model.name))
+                else StudioSpeechFiles.replacementToken(File(directory,model.name),model,checkStop)
             if (before != null && model.name !in replace) error("This installed model needs explicit repair. Review the damaged models before replacing them.")
             // Android can finish unlinking a removed destination after remove() returns. A new
             // attempt never reuses the old row's path, even when the user immediately retries.

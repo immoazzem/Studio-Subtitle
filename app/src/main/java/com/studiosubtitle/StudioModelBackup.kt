@@ -150,6 +150,7 @@ internal class StudioModelBackup(private val context: Context, private val store
             val destination = File(store.models, model.name)
             check(staged.renameTo(destination)) { "Could not install the verified model." }
             if (model == StudioTranslationModel.file) StudioInstalledTranslation.published(destination)
+            else StudioSpeechFiles.published(destination)
             return model
         } finally {
             if (staged.exists()) staged.delete()
