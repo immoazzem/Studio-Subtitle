@@ -27,10 +27,10 @@ class PipelineCopyDiagnosticsJourneyTest : ArchiveQaFixture() {
         var value: String? = null
         scenario.onActivity { activity ->
             val clip = activity.getSystemService(ClipboardManager::class.java).primaryClip
-            assertEquals("The action did not replace the Android clipboard with diagnostics",
-                "Studio Subtitle debug log", clip?.description?.label?.toString())
-            assertEquals(1, clip?.itemCount)
-            assertEquals(null, clip?.getItemAt(0)?.uri)
+            assertTrue("The action did not replace the Android clipboard with diagnostics",
+                clip?.description?.label?.toString() == "Studio Subtitle debug log")
+            assertTrue("Diagnostics must be one plain text item", clip?.itemCount == 1)
+            assertTrue("Diagnostics attached a URI", clip?.getItemAt(0)?.uri == null)
             value = clip?.getItemAt(0)?.text?.toString()
         }
         return requireNotNull(value)
@@ -96,7 +96,7 @@ class PipelineCopyDiagnosticsJourneyTest : ArchiveQaFixture() {
     /** CI force-stops between the preceding real restore and this clean Activity/process launch. */
     @Test fun pipelineCopiesThePersistedFailureAfterProcessRestart() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            assertNull("Unexpected surviving in-memory error", vm.state.value.error)
+            assertTrue("Unexpected surviving in-memory error", vm.state.value.error == null)
             ui.onNodeWithText("Pipeline").performClick()
             hasFailure(copyOnPipeline(scenario), "Restoring subtitle project", "IOException")
         }
