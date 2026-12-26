@@ -94,7 +94,8 @@ observe_kotoba() {
   done
 }
 scenario() {
-  local method=$1 marker=$2
+  local method=$1 marker=$2 class=RealKotobaOfflineJourneyTest
+  if [[ "$method" == restoreActualKotoba ]]; then class=SystemClockKotobaRestoreTest; fi
   adb shell am force-stop "$app"
   if adb shell pidof "$app" | grep -q '[0-9]'; then echo 'Force-stop not witnessed'; return 1; fi
   adb logcat -c
@@ -102,7 +103,7 @@ scenario() {
   if [[ "$mode" == pinned-offline && "$method" == ordinaryTranscribeRunsTheRealDetectorAndWhisper ]]; then
     observe_kotoba & observer=$!
   fi
-  timeout "$deadline" adb shell am instrument -w -e realKotoba "$mode" -e class "com.studiosubtitle.RealKotobaOfflineJourneyTest#$method" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$run/$method.log"
+  timeout "$deadline" adb shell am instrument -w -e realKotoba "$mode" -e class "com.studiosubtitle.$class#$method" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$run/$method.log"
   if [[ -n "$observer" ]]; then kill "$observer" 2>/dev/null || true; wait "$observer" 2>/dev/null || true; fi
   adb logcat -d -s StudioRealKotoba:I | tee "$run/$method.device"
   grep -Eq '^OK \(1 test\)' "$run/$method.log"

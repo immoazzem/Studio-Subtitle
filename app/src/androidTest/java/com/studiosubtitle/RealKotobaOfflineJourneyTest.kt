@@ -25,10 +25,11 @@ import org.junit.runner.RunWith
 /** Exercises ordinary StudioApplication, actual SAF, media extraction and production CrispASR.
  * Pinned mode has no supplied transcript or model substitution. The separately labelled tiny
  * control uses known synthetic rows; it cannot qualify real-model inference. */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class RealKotobaOfflineJourneyTest : ArchiveQaFixture() {
-    @get:Rule val ui = createEmptyComposeRule()
+    // Queue composition work rather than synchronously resuming a test frame on a model's IO thread.
+    @get:Rule val ui = createEmptyComposeRule(effectContext = kotlinx.coroutines.test.StandardTestDispatcher())
     private val speech get() = StudioPreset.KotobaQ5.model
     private val vad get() = StudioModels.vad
     private val tag = "StudioRealKotoba"
@@ -40,7 +41,7 @@ class RealKotobaOfflineJourneyTest : ArchiveQaFixture() {
         assertEquals("x86_64", android.os.Build.SUPPORTED_ABIS.first())
         if (control) {
             assertEquals("https://fixture.invalid/kotoba",speech.url);assertEquals("https://fixture.invalid/vad",vad.url)
-            assertEquals(23L,speech.bytes);assertEquals(22L,vad.bytes)
+            assertEquals(64L*1024*1024+23,speech.bytes);assertEquals(22L,vad.bytes)
         } else {
             assertEquals(537819875L, speech.bytes); assertEquals("4a3b92192b5d3578ff854a5876213e2e27af0c2d357492c2d14271e82c303658",speech.sha)
             assertEquals(2357952L,vad.bytes); assertEquals("72d37db1a5d2a9db386d1452b3f54d13f97bea79710105fc65acd050ea7db600",vad.sha)
@@ -100,7 +101,7 @@ class RealKotobaOfflineJourneyTest : ArchiveQaFixture() {
     }
     @Test fun rejectInvalidBackupBeforeWeightTransfer() = restore("Probe.bin",null)
     @Test fun restoreActualDetector() = restore("FireRed-backup.gguf",vad)
-    @Test fun restoreActualKotoba() = restore("Kotoba-backup.bin",speech)
+    // The large restore has its own no-Compose-rule test on Android's actual frame clock.
     private fun recent(): StudioProject {
         ui.waitUntil(25_000) { vm.state.value.projects.size == 1 && vm.state.value.modelsReady && !vm.state.value.running }
         ui.onNodeWithContentDescription("Open latest project").performClick()

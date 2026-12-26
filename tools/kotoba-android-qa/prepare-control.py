@@ -8,7 +8,9 @@ def update(path, old, new):
     text=path.read_text()
     assert text.count(old)==1, str(path)
     path.write_text(text.replace(old,new))
-sp=b"QA control Kotoba bytes"
+# Generated locally. Multiple 128 KiB copy buffers exercise intermediate percentages;
+# the header and padding are explicitly not a trained model.
+sp=b"QA control Kotoba bytes" + bytes(64*1024*1024)
 det=b"QA control FireRed VAD"
 (out/"kotoba-control.bin").write_bytes(sp)
 (out/"vad-control.gguf").write_bytes(det)
@@ -42,4 +44,4 @@ old=old[:a]+'''    const char *gate="/data/user/0/com.studiosubtitle/cache/kotob
     }
 '''+old[b:]
 (out/"controlled.c").write_text(old)
-print("Staged 23 + 22 non-model bytes, silent audio, explicit controlled JNI. This is not ASR inference.")
+print("Staged locally generated 64 MiB + 23 speech-fixture bytes and 22 detector-fixture bytes, silent audio, explicit controlled JNI. This is not ASR inference.")
