@@ -48,9 +48,13 @@ for case in "${cases[@]}"; do
     echo "FORCE_STOP_COMPLETED $case"; tail -8 "$dir/first.log"
     if adb shell pidof "$target" | grep -q '[0-9]'; then echo 'Studio survived mandatory force-stop'; exit 1; fi
     if [[ "$case" == *-changed || "$case" == *-valid ]]; then
-      dest="$(adb shell run-as "$target" cat cache/repair-qa-target | tr -d '\r')"
-      [[ "$dest" =~ ^/storage/emulated/0/Android/data/com\.studiosubtitle/files/studio-models/[[:alnum:]_.-]+$ ]]
-      adb shell run-as "$target" mv "${dest%/*}/qa-local-donor" "$dest"
+      # Android denies shell run-as writes to this scoped external directory. Do not grant
+      # permissions or use root. A separate fixture PID uses normal app storage access, never
+      # constructs Studio or its observer, then exits before transport completion/cold launch.
+      adb shell am instrument -w -e repairDeathCase "$case" -e class "$testclass#independentlyRestoreScopedFileWithoutOpeningStudio" "$runner" | tee "$dir/writer.log"
+      grep -Eq '^OK \(1 test\)' "$dir/writer.log"
+      adb shell am force-stop "$target"
+      if adb shell pidof "$target" | grep -q '[0-9]'; then echo 'Fixture writer did not exit'; exit 1; fi
     fi
     if [[ "$case" != translator-live && "$case" != before-enqueue ]]; then
       touch "$dir/release"

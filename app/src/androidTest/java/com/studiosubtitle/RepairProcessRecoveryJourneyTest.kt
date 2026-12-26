@@ -33,7 +33,7 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
     private val target get()=File(store.models,pin.name)
     private fun cache(n:String)=File(app.cacheDir,"repair-qa-"+n)
     private fun inode(f:File)=Os.lstat(f.path).st_ino
-    private fun good()=ByteArray(pin.bytes.toInt()){ if(translation) 84 else 83 }
+    private fun good()=ByteArray(pin.bytes.toInt()).also{it.fill((if(translation) 84 else 83).toByte())}
     private fun old()=good().also{it[it.lastIndex]=1}
     private fun other()=good().also{it[0]=2}
     private fun http(endpoint:String)=URL("http://127.0.0.1:37371/qa-"+endpoint).openConnection().apply {
@@ -117,6 +117,23 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
             SystemClock.sleep(100_000);fail("QA host did not force-stop live app")
         }
     }
+    /** A distinct, short-lived writer with the package's normal scoped-storage access.
+     * It opens no activity, controller or transfer observer; the host stops it before cold Studio.
+     * Shell's run-as cannot write this scoped external directory on the tested Android image. */
+    @Test fun independentlyRestoreScopedFileWithoutOpeningStudio() {
+        fixture();assertTrue(case.endsWith("changed") || case.endsWith("valid"))
+        assertNotEquals(cache("ready").readText().toInt(),Process.myPid())
+        val row=rows().single()
+        assertEquals(cache("id").readText().toLong(),row.id);assertEquals(DownloadManager.STATUS_RUNNING,row.status)
+        assertTrue("unchanged target before independent restore",target.readBytes().contentEquals(old()))
+        assertEquals(cache("inode").readText().toLong(),inode(target))
+        val donor=File(store.models,"qa-local-donor")
+        assertTrue(donor.readBytes().contentEquals(if(case.endsWith("valid")) good() else other()))
+        val replacement=cache("donor-inode").readText().toLong();assertEquals(replacement,inode(donor))
+        assertTrue("atomic scoped replacement",donor.renameTo(target));assertEquals(replacement,inode(target));assertFalse(donor.exists())
+        assertEquals(listOf(path),requests());cache("writer-pid").writeText(Process.myPid().toString())
+        Log.i("StudioRepairDeathQA","INDEPENDENT_SCOPED_WRITER "+case+" pid="+Process.myPid()+" row="+row.id+" newInode="+replacement)
+    }
     @Test fun coldOpenAndCheckRepairAfterRealDeath() {
         fixture();assertNotEquals(cache("ready").readText().toInt(),Process.myPid())
         val rowId=cache("id").readText().toLong()
@@ -149,6 +166,7 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
             assertEquals(listOf(path+"#neighbor"),requests());id
         } else null
         val swapped=case.endsWith("changed") || case.endsWith("valid")
+        if(swapped) assertNotEquals("the writer must not be reused as the Studio process",cache("writer-pid").readText().toInt(),Process.myPid())
         val expectedInode=cache(if(swapped) "donor-inode" else "inode").readText().toLong()
         assertEquals(expectedInode,inode(target))
         assertTrue("cold target bytes before launching Studio",target.readBytes().contentEquals(if(case.endsWith("changed")) other() else if(case.endsWith("valid")) good() else old()));kept()
