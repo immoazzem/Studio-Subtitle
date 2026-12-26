@@ -1,0 +1,120 @@
+name: Genuine offline Kotoba Q5 speech recognition on Android
+on:
+  push:
+    branches: ['qa/kotoba-android-offline']
+    paths-ignore: ['**/*.md']
+permissions:
+  contents: read
+jobs:
+  android:
+    name: API 35 x86_64 · actual pinned Kotoba Q5 speech recognition · no network during inference
+    if: github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Build unchanged production recognition JNI for this disposable x86_64 emulator
+        run: |
+          set -euo pipefail
+          bash scripts/prepare-crispasr.sh
+          ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          cmake -G Ninja -S app/src/main/cpp -B "$RUNNER_TEMP/real-jni" -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=x86_64 \
+            -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+            -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF
+          cmake --build "$RUNNER_TEMP/real-jni" --target studiosubtitle_jni --parallel 3
+          out=app/build/generated/fidelity-emulator-jni/x86_64
+          mkdir -p "$out"; cp "$RUNNER_TEMP/real-jni/libstudiosubtitle_jni.so" "$out/"
+          nm -D --defined-only "$out/libstudiosubtitle_jni.so" | grep -E 'NativeAsr_openWhisper$'
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          docs=[E.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert sum(int(d.get('tests',0)) for d in docs) >= 337
+          assert all(int(d.get('failures',0)) + int(d.get('errors',0)) == 0 for d in docs)
+          print('Unmodified-catalog host suite:', {k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')})
+          PY
+          bash gradlew --stop
+      - name: Prepare the previously verified nine-second FLEURS neutral speech control outside the APK
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --max-time 90 --max-filesize 576000 \
+            'https://raw.githubusercontent.com/immoazzem/Studio-Subtitle/01dd5115cc319bd027660a73f8174894aa9998aa/tools/classic-ct2-qa/neutral-ja.f32' -o neutral.f32
+          test "$(wc -c < neutral.f32)" -eq 576000
+          echo '826a0088803dc1b4d095c5e804921d9778864540ffffd83fb3f2f3e7a38f7ebd  neutral.f32' | sha256sum -c -
+          python3 - <<'PY'
+          import math, struct, wave
+          from pathlib import Path
+          audio = Path('neutral.f32').read_bytes()
+          pcm = bytearray()
+          for (v,) in struct.iter_unpack('<f', audio):
+              pcm.extend(struct.pack('<h', max(-32768, min(32767, math.floor(v*32768)))))
+          with wave.open('permitted-neutral.wav','wb') as out:
+              out.setparams((1,2,16000,0,'NONE','not compressed')); out.writeframes(pcm)
+          print('Existing CC BY 4.0 neutral Japanese speech, Google FLEURS; 9 s, float PCM to PCM16, 144000 samples.')
+          PY
+      - name: Prepare standard KVM emulator and check host resources before acquiring weights
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n kotoba -k "$image" --path "$ANDROID_AVD_HOME/kotoba.avd" --force
+          printf '\nhw.ramSize=5120\nhw.cpu.ncore=2\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/kotoba.avd/config.ini"
+          df -h "$RUNNER_TEMP"; free -h
+          test "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" -ge 12000000
+          test "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge 7500000
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}')" -ge 4100000
+      - name: Preflight real Files picker; acquire pinned public weights once; run device inside kernel-isolated network
+        run: |
+          set -euo pipefail
+          run="$RUNNER_TEMP"
+          # Fresh environment for the emulator/adb; no proxies, tokens or repository credentials.
+          # No network route changes outside this process namespace, no app permission changes.
+          sudo unshare --net -- env -i HOME="$HOME" PATH=/usr/sbin:/usr/bin:/bin LANG=C.UTF-8 \
+            ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" ANDROID_AVD_HOME="$run/avds" \
+            bash tools/kotoba-android-qa/run-device.sh "$run" &
+          guest=$!
+          trap 'touch "$run/kotoba-download-failed"; wait "$guest" 2>/dev/null || true' EXIT
+          for ((n=0;n<650;n++)); do
+            [[ -f "$run/kotoba-guest-ready" ]] && break
+            if ! kill -0 "$guest" 2>/dev/null; then wait "$guest"; exit 1; fi
+            sleep 1
+          done
+          test -f "$run/kotoba-guest-ready"
+          # Enough real disk for host file + guest backup + current installed model; a headroom failure transfers zero bytes.
+          df -h "$run"; free -h
+          test "$(df -Pk "$run" | awk 'END {print $4}')" -ge 3600000
+          fetch_pin() {
+            local url=$1 n=$2 hash=$3 dest=$4
+            # No implicit retries or model cache; one logical GET including HTTPS-only redirects per model.
+            curl --proto '=https' --proto-redir '=https' --location --max-redirs 5 --fail --silent --show-error \
+              --connect-timeout 20 --max-time 300 --max-filesize "$n" \
+              "$url?download=true&qa=$GITHUB_RUN_ID" -o "$run/$dest.part" \
+              --write-out 'Public pin: HTTP %{http_code}; %{size_download} bytes, %{time_total}s\n'
+            test "$(stat -c %s "$run/$dest.part")" = "$n"
+            printf '%s  %s\n' "$hash" "$run/$dest.part" | sha256sum -c -
+            mv "$run/$dest.part" "$run/$dest"
+          }
+          fetch_pin 'https://huggingface.co/cstr/firered-vad-GGUF/resolve/f965baa5daf11f6dbad5fd10068455666980c717/firered-vad.gguf' 2357952 72d37db1a5d2a9db386d1452b3f54d13f97bea79710105fc65acd050ea7db600 vad-verified
+          # Prove a genuine small restore on the isolated device BEFORE requesting 538 MB.
+          for ((n=0;n<200;n++)); do
+            [[ ! -f "$run/vad-installed" ]] || break
+            if ! kill -0 "$guest" 2>/dev/null; then wait "$guest"; exit 1; fi
+            sleep 1
+          done
+          test -f "$run/vad-installed"
+          fetch_pin 'https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/e3a0cf6a62b95911703cfb97d819292e058f12c3/ggml-kotoba-whisper-v2.0-q5_0.bin' 537819875 4a3b92192b5d3578ff854a5876213e2e27af0c2d357492c2d14271e82c303658 kotoba-verified
+          wait "$guest"
+          trap - EXIT
+          echo 'No weights, audio, APK or artifacts uploaded. No paid or private runners. No cache write.'
