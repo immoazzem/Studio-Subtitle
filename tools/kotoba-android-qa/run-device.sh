@@ -44,12 +44,66 @@ adb shell mkdir -p "$folder"
 adb push "$source" "$folder/$title"
 printf 'This is deliberately not a model.\n' > "$run/invalid-model"
 adb push "$run/invalid-model" "$folder/Probe.bin"
+# Optional non-fatal snapshots of the *already running* debuggable test process, only on
+# the real-model trial. Do not change guest settings, root adb, send a crash signal,
+# retry inference, or lengthen the 480 s in-app gate. Only native frames from Studio's
+# packaged JNI and symbol names from the local build are printed; no dumps are uploaded.
+observe_kotoba() {
+  local pid phase idx offset symbolizer shown
+  symbolizer=$(find "$ANDROID_HOME/ndk" -path '*/prebuilt/linux-x86_64/bin/llvm-addr2line' -print -quit)
+  for idx in 1 2; do
+    if ((idx==1)); then sleep 65; else sleep 210; fi
+    pid=$(adb shell pidof com.studiosubtitle | tr -d '\r')
+    [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+    phase=$(adb logcat -d -s StudioRealKotoba:I '*:S' | awk '/SAMPLE / {last=$0} END {print last}')
+    [[ "$phase" == *'running=true'* ]] || return 0
+    echo "OBSERVE-$idx $phase"
+    # Three seconds at 37 Hz, application-only, non-root. A policy denial is recorded
+    # as unavailable, never 'fixed' by relaxing any Android or host protection.
+    if timeout 12 adb shell simpleperf record --app com.studiosubtitle -p "$pid" \
+         -e task-clock:u -f 37 --duration 3 -o /data/local/tmp/studio-kotoba-perf.data \
+         > "$run/kotoba-perf-$idx.log" 2>&1; then
+      if timeout 8 adb shell simpleperf report -i /data/local/tmp/studio-kotoba-perf.data \
+           --sort dso,symbol -n > "$run/kotoba-summary-$idx.log" 2>&1; then
+        echo "CPU-PROFILE-$idx (3 s; 37 Hz):"
+        sed -n '1,21p' "$run/kotoba-summary-$idx.log"
+      fi
+    else
+      echo "CPU-PROFILE-$idx unavailable under unchanged guest policy:"
+      tail -4 "$run/kotoba-perf-$idx.log"
+    fi
+    # -b requests a nonfatal backtrace, not a tombstone/kill. At most two short
+    # snapshots; these can briefly pause the test process. Percentages are not
+    # inferred from frame counts. Native Release code is unchanged for this trial.
+    if timeout 12 adb shell debuggerd -b "$pid" > "$run/kotoba-stack-$idx.log" 2>&1; then
+      shown=0
+      while IFS= read -r offset; do
+        [[ "$offset" =~ ^[[:xdigit:]]+$ ]] || continue
+        shown=$((shown+1))
+        if [[ -x "$symbolizer" && -f "$run/real-jni/libstudiosubtitle_jni.so" ]]; then
+          printf 'JNI-PC-%s 0x%s ' "$idx" "$offset"
+          "$symbolizer" -Cf -e "$run/real-jni/libstudiosubtitle_jni.so" "0x$offset" | sed -n '1p'
+        else
+          echo "JNI-PC-$idx 0x$offset (symbolizer unavailable)"
+        fi
+      done < <(awk '/^[[:space:]]*#[0-9]+[[:space:]]+pc[[:space:]]+[0-9a-f]+[[:space:]].*libstudiosubtitle_jni\.so/ {print $3}' "$run/kotoba-stack-$idx.log" | sort -u | sed -n '1,32p')
+      echo "NATIVE-STACK-$idx unique Studio JNI frame offsets: $shown"
+    else
+      echo "NATIVE-STACK-$idx unavailable under unchanged guest policy."
+    fi
+  done
+}
 scenario() {
   local method=$1 marker=$2
   adb shell am force-stop "$app"
   if adb shell pidof "$app" | grep -q '[0-9]'; then echo 'Force-stop not witnessed'; return 1; fi
   adb logcat -c
+  local observer=""
+  if [[ "$mode" == pinned-offline && "$method" == ordinaryTranscribeRunsTheRealDetectorAndWhisper ]]; then
+    observe_kotoba & observer=$!
+  fi
   timeout "$deadline" adb shell am instrument -w -e realKotoba "$mode" -e class "com.studiosubtitle.RealKotobaOfflineJourneyTest#$method" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$run/$method.log"
+  if [[ -n "$observer" ]]; then kill "$observer" 2>/dev/null || true; wait "$observer" 2>/dev/null || true; fi
   adb logcat -d -s StudioRealKotoba:I | tee "$run/$method.device"
   grep -Eq '^OK \(1 test\)' "$run/$method.log"
   grep -Fq "$marker" "$run/$method.device"
