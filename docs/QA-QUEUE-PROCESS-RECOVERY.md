@@ -10,7 +10,7 @@ A queued item from a build that never recorded its project ID still needs its or
 
 - Base: `qa/no-speech-recovery` at `0f3475f24aba39a9528e11ab6f7d80e6ede6511d`. Candidate: `qa/queue-process-recovery`; not merged into main.
 - Test first: `59ffce1225e6341184cfba20941fe673c68786bc`, [run 51897088859 / job 160451666579](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51897088859/job/160451666579). After a real force-stop, a deleted source made Retry fail despite a complete private WAV. Replacing the source at its old URI made Retry wrongly report Complete despite a different source revision. An additional control timed out at its pre-kill checkpoint on this red run; it is not counted as device evidence.
-- Tested source: `ea3c4db6b857d32a8a25eeec8cb0adf2b42e0843`, [run undefined / job undefined](https://github.com/immoazzem/Studio-Subtitle/actions/runs/undefined/job/undefined).
+- Tested source: `92f9de783e1a15b3a36f39de533e06e386169a9d`, [run 51898605717 / job 160456517786](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51898605717/job/160456517786).
 
 ### How the device test works
 
