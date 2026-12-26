@@ -1,0 +1,208 @@
+package com.studiosubtitle
+
+import android.net.Uri
+import androidx.activity.compose.setContent
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.lifecycle.viewModelScope
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/** Real project screens and storage; all texts below are synthetic fixtures, not model output. */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class EnglishSidecarGuardTest : ArchiveQaFixture() {
+    @get:Rule val ui = createEmptyComposeRule()
+    private val project = StudioProject("qa-english-guard", "", "Paper guard.srt", -1, StudioMode.SUBTITLE_ONLY, "paper", 1L)
+    private val dir get() = File(app.filesDir, "studio/projects")
+    private val file get() = File(dir, project.id + ".en.cues")
+    private val originalEnglish get() = File(app.cacheDir, "qa-original-english")
+    private val savedJapanese get() = File(app.cacheDir, "qa-verified-japanese")
+    private val damaged get() = originalEnglish.readBytes().dropLast(3).toByteArray()
+    private val newer get() = english.copy(model = "Other saved fixture", cues = english.cues.map { it.copy(text = "Different paper.") })
+    private fun seed() {
+        assertTrue(store.projects().isEmpty())
+        store.storeSubtitleImport(project, before, raw)
+        store.saveCues(project.id, edited, verify = true)
+        store.saveEnglish(project.id, english)
+        originalEnglish.writeBytes(file.readBytes())
+        savedJapanese.writeBytes(StudioMediaResultFiles(dir).current(project.id).edited.readBytes())
+    }
+    private fun checkJapanese() {
+        assertArrayEquals(raw, store.rawJapaneseSrt(project.id)!!.readBytes())
+        assertArrayEquals(savedJapanese.readBytes(), StudioMediaResultFiles(dir).current(project.id).edited.readBytes())
+        assertEquals(edited, store.loadCues(project.id))
+    }
+    private inner class Probe : SavedTrackTranslator {
+        override val modelName = "Controlled QA transcription-free provider"
+        var calls = 0
+        var atDecode: () -> Unit = {}
+        override fun isReady(dir: File) = true
+        override fun translate(model: File, source: List<Cue>, contextLines: Int, checkCancelled: () -> Unit,
+            progress: (Int, Int) -> Unit): List<Cue> {
+            calls++; atDecode(); checkCancelled()
+            return source.mapIndexed { i, cue -> cue.copy(text = english.cues[i].text) }
+        }
+    }
+    private fun idle(model: StudioViewModel) {
+        ui.waitUntil(15_000) { !model.state.value.running }
+        runBlocking { withTimeout(15_000) { model.viewModelScope.coroutineContext[Job]?.children?.toList()?.forEach { it.join() } } }
+        ui.waitForIdle()
+    }
+    private fun open(probe: Probe = Probe(), block: (StudioViewModel, Probe) -> Unit) {
+        app.getSharedPreferences("studio_notice_choice",0).edit().putBoolean("asked",true).commit()
+        ActivityScenario.launch(MainActivity::class.java).use { activity ->
+            lateinit var model: StudioViewModel
+            activity.onActivity { a -> model = StudioViewModel(app, probe); a.setContent { StudioApp(model) } }
+            ui.waitUntil(15_000) { model.state.value.projects.any { it.id == project.id } && model.state.value.translationModelReady }
+            ui.onNodeWithContentDescription("Open latest project").assertIsEnabled().performClick()
+            ui.waitUntil(15_000) { model.state.value.active?.id == project.id && !model.state.value.running }
+            idle(model); block(model, probe)
+        }
+    }
+    private fun protectedControls() {
+        ui.onNodeWithText("Translate to English").assertIsNotEnabled()
+        ui.onNodeWithText("Retry reading English").assertIsEnabled()
+        ui.onNodeWithText("Save Japanese SRT").assertIsEnabled()
+        ui.onNodeWithText("View English").assertDoesNotExist()
+        ui.onNodeWithText("Save previous English SRT").assertDoesNotExist()
+        ui.onNodeWithText("Save English SRT").assertDoesNotExist()
+    }
+
+    @Test fun openingDamagedEnglishCannotReplaceItEvenThroughDirectTranslation() {
+        seed(); val bad = damaged; file.writeBytes(bad)
+        open { model, probe ->
+            // Old UI offers a real, enabled Translate. Press it when possible; even direct entry must refuse.
+            if (ui.onAllNodes(hasText("Translate to English") and isEnabled()).fetchSemanticsNodes().isNotEmpty()) {
+                ui.onNodeWithText("Translate to English").performScrollTo().performClick(); idle(model)
+            }
+            inst.runOnMainSync { model.translateEnglish(2) }; idle(model)
+            assertArrayEquals("Opening damaged English and pressing Translate overwrote the surviving bytes", bad, file.readBytes())
+            assertEquals("No decoder should run on damaged English", 0, probe.calls)
+            protectedControls()
+            val out = File(app.cacheDir, "ja-rescue.srt")
+            inst.runOnMainSync { model.export(Uri.fromFile(out), false) }; idle(model)
+            assertEquals(edited, StudioSrtImport.parseProject(out.readBytes()))
+            protectedControls() // A successful Japanese export cleared the ordinary error/info banner.
+            ui.onNodeWithText("Export").performClick()
+            ui.onNodeWithText("Save project backup").assertIsNotEnabled()
+            ui.onNodeWithText("Restore project backup").assertIsEnabled()
+            assertTrue(runCatching { store.portableSnapshot(project, edited) }.isFailure)
+            checkJapanese()
+            val publicLog = model.debugLogToCopy()
+            assertTrue(publicLog.contains("Reading saved English"))
+            assertFalse(listOf(project.title, project.id, "content://", "/data/", ".en.cues", english.cues.first().text)
+                .any { publicLog.contains(it) })
+        }
+    }
+
+    /** CI terminates the prior process without clearing the project or its damaged sidecar. */
+    @Test fun coldRetryReadsTheRecoveredOriginalWithoutWritingAnyTrack() {
+        assertArrayEquals("Prior process must have left the damaged English alone", damaged, file.readBytes())
+        open { model, probe ->
+            protectedControls()
+            ui.onNodeWithText("Retry reading English").performScrollTo().performClick(); idle(model)
+            protectedControls(); assertArrayEquals(damaged, file.readBytes())
+            // Simulate storage recovery: the original bytes become readable again. The APP must only read.
+            val good = originalEnglish.readBytes(); file.writeBytes(good)
+            val stamp = 1_600_000_000_000L
+            assertTrue(file.setLastModified(stamp))
+            ui.onNodeWithText("Retry reading English").performScrollTo().performClick(); idle(model)
+            ui.onNodeWithText("Retry reading English").assertDoesNotExist()
+            assertEquals(english, model.state.value.englishTrack)
+            assertTrue(model.state.value.englishStale)
+            ui.onNodeWithText("Save previous English SRT").assertIsEnabled()
+            ui.onNodeWithText("View English").performScrollTo().performClick()
+            ui.onNodeWithText("Earlier English track").assertExists()
+            ui.onNodeWithText(english.cues.first().text).assertExists()
+            assertArrayEquals(good, file.readBytes()); assertEquals(stamp, file.lastModified())
+            assertEquals(0, probe.calls); checkJapanese()
+        }
+    }
+
+    @Test fun anUnreadableNonFileIsNotAnAbsentTranslation() {
+        seed()
+        val kept = File(dir, "qa-kept-readable-english")
+        assertTrue(file.renameTo(kept)); assertTrue(file.mkdir())
+        val survivor = File(file, "actual-survivor"); survivor.writeBytes(kept.readBytes())
+        open { _, probe ->
+            assertTrue("A nonregular existing English sidecar was reported as absent", runCatching { store.loadEnglish(project.id) }.isFailure)
+            protectedControls()
+            assertArrayEquals(originalEnglish.readBytes(), survivor.readBytes())
+            assertArrayEquals(originalEnglish.readBytes(), kept.readBytes())
+            assertEquals(0, probe.calls); checkJapanese()
+        }
+    }
+
+    @Test fun differingLegacyCopiesAreNotSilentlyRenamedOnOpen() {
+        seed()
+        val good = originalEnglish.readBytes()
+        val backup = File(file.path + ".bak"); val fragment = damaged
+        backup.writeBytes(fragment)
+        open { _, _ ->
+            assertArrayEquals("Reading English silently destroyed the readable base", good, file.readBytes())
+            assertTrue("Reading English consumed the competing backup", backup.isFile)
+            assertArrayEquals(fragment, backup.readBytes()); protectedControls(); checkJapanese()
+        }
+    }
+
+    @Test fun aChangedValidTrackIsNotReplacedBeforeDecodingStarts() {
+        seed()
+        open { model, probe ->
+            assertEquals(english, model.state.value.englishTrack)
+            store.saveEnglish(project.id, newer)
+            val surviving = file.readBytes()
+            ui.onNodeWithText("Update English").performScrollTo().performClick(); idle(model)
+            assertEquals("English changed since opening; do not even start the decoder", 0, probe.calls)
+            assertArrayEquals(surviving, file.readBytes()); protectedControls()
+            ui.onNodeWithText("Retry reading English").performScrollTo().performClick(); idle(model)
+            assertEquals(newer, model.state.value.englishTrack)
+            assertArrayEquals(surviving, file.readBytes()); checkJapanese()
+        }
+    }
+
+    @Test fun damageDuringTranslationCannotBeOverwrittenAtPublish() {
+        seed()
+        open { model, probe ->
+            val bad = damaged
+            probe.atDecode = { file.writeBytes(bad) }
+            ui.onNodeWithText("Update English").performScrollTo().performClick(); idle(model)
+            assertEquals(1, probe.calls)
+            assertArrayEquals("Commit overwrote English that became unreadable during decoding", bad, file.readBytes())
+            protectedControls(); checkJapanese()
+        }
+    }
+
+    @Test fun changedEnglishDuringExportDoesNotTruncateTheDestination() {
+        seed()
+        open { model, probe ->
+            val out = File(app.cacheDir, "already-filled.en.srt")
+            val sentinel = "Selected destination already contains text.".toByteArray()
+            out.writeBytes(sentinel); val bad = damaged; file.writeBytes(bad)
+            // The normal callback after choosing an English export destination.
+            inst.runOnMainSync { model.exportEnglish(Uri.fromFile(out)) }; idle(model)
+            assertArrayEquals("Export opened/truncated its destination before rechecking saved English", sentinel, out.readBytes())
+            assertArrayEquals(bad, file.readBytes()); protectedControls()
+            assertEquals(0, probe.calls); checkJapanese()
+        }
+    }
+
+    @Test fun onlyUncommittedStagingIsNotPresentedAsNewOrDeleted() {
+        seed(); val stage = File(file.path + ".new")
+        assertTrue(file.renameTo(stage))
+        open { _, probe ->
+            assertTrue("A lone surviving staging copy is not a confirmed absence", runCatching { store.loadEnglish(project.id) }.isFailure)
+            protectedControls(); assertFalse(file.exists())
+            assertArrayEquals(originalEnglish.readBytes(), stage.readBytes()); assertEquals(0, probe.calls)
+            checkJapanese()
+        }
+    }
+}
