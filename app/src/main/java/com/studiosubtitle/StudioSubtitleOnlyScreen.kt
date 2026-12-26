@@ -38,11 +38,12 @@ internal fun StudioSubtitleOnlyScreen(
     enabled: Boolean,
     onBack: () -> Unit,
     saving: Boolean,
-    onSaveCue: (Int, Cue, String, (String?) -> Unit) -> Unit,
+    onSubmitCue: (Int, Cue, String) -> String?,
     onSaveOriginal: (() -> Unit)?,
     translationActions: @Composable () -> Unit,
 ) {
-    var editing by remember(project.id) { mutableStateOf<Int?>(null) }
+    // Freeze the exact row the person opened, not a newer row at the same index.
+    var editing by remember(project.id) { mutableStateOf<Pair<Int, Cue>?>(null) }
     LazyColumn(Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -66,7 +67,7 @@ internal fun StudioSubtitleOnlyScreen(
         }
         itemsIndexed(cues, key = { i, _ -> i }) { index, cue ->
             OutlinedCard(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button) {
-                editing = index
+                editing = index to cue
             }) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("${cue.sourceId ?: (index + 1)}  ${subtitleOnlyClock(cue.startMs)} → ${subtitleOnlyClock(cue.endMs)}",
@@ -76,9 +77,7 @@ internal fun StudioSubtitleOnlyScreen(
             }
         }
     }
-    val index = editing
-    val cue = index?.let { cues.getOrNull(it) }
-    if (index != null && cue != null) {
+    editing?.let { (index, cue) ->
         var draft by remember(project.id, index) { mutableStateOf(cue.text) }
         var saveError by remember(project.id, index) { mutableStateOf<String?>(null) }
         val valid = studioSubtitleEditTextValid(draft)
@@ -93,10 +92,8 @@ internal fun StudioSubtitleOnlyScreen(
                         else "Enter text up to 4,096 bytes.") })
             },
             confirmButton = { TextButton(enabled = enabled && valid && !saving, onClick = {
-                saveError = null
-                onSaveCue(index, cue, draft) { error ->
-                    if (error == null) editing = null else saveError = error
-                }
+                val error = onSubmitCue(index, cue, draft)
+                if (error == null) editing = null else saveError = error
             }) { Text(if (saving) "Saving…" else "Save cue") } },
             dismissButton = { TextButton(enabled = !saving, onClick = { editing = null }) { Text("Cancel") } })
     }

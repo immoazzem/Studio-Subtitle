@@ -189,7 +189,7 @@ class StudioStore(private val ctx: Context) {
     fun saveCues(id: String, cues: List<Cue>, verify: Boolean = false) =
         atomicWrite(cueFile(id), cueJson(cues), verify)
 
-    // Separate, app-private write-ahead record. It is never a published Japanese/English track.
+    // Both editors share this app-private record. Keep the existing filename for recovery across upgrades.
     private fun draftFile(id: String) = File(projects, id + ".media-edit")
     internal fun recordMediaDraft(id: String, previous: List<Cue>, proposed: List<Cue>) {
         // The translation fingerprint filters empty lines; an editor revision must cover every row.
@@ -567,10 +567,11 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         val cues = store.loadCues(p.id)
         val english = runCatching { store.loadEnglish(p.id) }
         val track = english.getOrNull()
-        val edit = if (p.mode == StudioMode.AUDIO || p.mode == StudioMode.VIDEO) {
+        val edit = if (p.mode != StudioMode.EXTRACT) {
             val started = SystemClock.elapsedRealtime()
             try { store.readMediaDraft(p.id, cues) } catch (e: Exception) {
-                diagnostics.localFailure(StudioLocalOperation.READ_MEDIA_EDIT, SystemClock.elapsedRealtime() - started, e)
+                val op = if (p.mode.subtitleOnly) StudioLocalOperation.READ_SRT_EDIT else StudioLocalOperation.READ_MEDIA_EDIT
+                diagnostics.localFailure(op, SystemClock.elapsedRealtime() - started, e)
                 StudioMediaEdit(p.id, emptyList(), StudioMediaEditPhase.DAMAGED)
             }
         } else null
@@ -1715,41 +1716,17 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         fidelityQaGate.get()?.cancel()
         pauseGate.stop { work?.cancel() }
     }
-    fun saveSubtitleCue(
-        id: String, index: Int, expected: Cue, text: String, complete: (String?) -> Unit,
-    ) {
+    /** Null means the proposal was accepted by the recovery UI, not that a file has been saved. */
+    fun submitSubtitleCue(id: String, index: Int, expected: Cue, text: String): String? {
         val current = _state.value
-        if (current.active?.id != id || current.active.mode.subtitleOnly != true ||
+        if (current.active?.id != id || !current.active.mode.subtitleOnly ||
             current.running || current.downloading || current.savingSubtitleCue) {
-            complete("The subtitle project is busy or has changed. Try again.")
-            return
+            return "The subtitle project is busy or has changed. Try again."
         }
-        _state.update { it.copy(savingSubtitleCue = true) }
-        viewModelScope.launch {
-            var failure: String? = null
-            try {
-                val saved = withContext(Dispatchers.IO) {
-                    synchronized(store) {
-                        saveStudioSubtitleEdit(store.loadCues(id), index, expected, text) {
-                            store.saveCues(id, it, verify = true)
-                        }
-                    }
-                }
-                _state.update { state ->
-                    if (state.active?.id != id) state
-                    else state.copy(cues = saved, englishStale = state.englishTrack?.matches(saved) == false)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: StudioSubtitleEditRejected) {
-                failure = e.message
-            } catch (e: Exception) {
-                failure = "Could not save this cue. Your text is still here; check available storage and try again."
-            } finally {
-                _state.update { it.copy(savingSubtitleCue = false) }
-            }
-            complete(failure)
-        }
+        val proposed = try { proposeStudioSubtitleEdit(current.cues, index, expected, text) }
+            catch (e: StudioSubtitleEditRejected) { return e.message ?: "The cue could not be edited." }
+        writeMediaEdit(StudioMediaEdit(id, proposed, StudioMediaEditPhase.WRITING), current.cues)
+        return null
     }
     /** Only verified disk state is published as cues/English freshness. The pending draft is separate. */
     fun updateCues(cues: List<Cue>) = changeMediaCues(cues, StudioMediaEditAction.CHANGE)
@@ -1777,6 +1754,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         writeMediaEdit(edit, state.cues)
     }
     private fun writeMediaEdit(edit: StudioMediaEdit, previous: List<Cue>) {
+        val subtitleOnly = _state.value.active?.mode?.subtitleOnly == true
         val started = SystemClock.elapsedRealtime()
         _state.update { it.copy(savingSubtitleCue = true, mediaEdit = edit.copy(phase = StudioMediaEditPhase.WRITING,
             couldNotDiscard = false)) }
@@ -1788,19 +1766,18 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                         store.recordMediaDraft(edit.id, previous, edit.proposed)
                         durable = true
                     }
-                    val onDisk = store.loadCues(edit.id)
-                    when (onDisk) {
-                        edit.proposed -> Unit // The write may have committed before its readback failed.
-                        previous -> store.saveCues(edit.id, edit.proposed, verify = true)
-                        else -> return@synchronized StudioMediaEditPhase.CONFLICT
+                    val confirmed = commitStudioEditIfCurrent(store.loadCues(edit.id), previous, edit.proposed) {
+                        store.saveCues(edit.id, it, verify = true)
                     }
+                    if (!confirmed) return@synchronized StudioMediaEditPhase.CONFLICT
                     // If cleanup fails, readMediaDraft recognizes the already-committed exact target.
                     runCatching { store.clearMediaDraft(edit.id) }
                     null
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                diagnostics.localFailure(StudioLocalOperation.SAVE_MEDIA_EDITS, SystemClock.elapsedRealtime() - started, e)
+                val op = if (subtitleOnly) StudioLocalOperation.SAVE_SRT_EDIT else StudioLocalOperation.SAVE_MEDIA_EDITS
+                diagnostics.localFailure(op, SystemClock.elapsedRealtime() - started, e)
                 if (durable) StudioMediaEditPhase.DURABLE_RETRY else StudioMediaEditPhase.MEMORY_RETRY
             }
             _state.update { state ->
@@ -1808,7 +1785,8 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 else if (failure != null) state.copy(mediaEdit = edit.copy(phase = failure, couldNotDiscard = false))
                 else state.copy(cues = edit.proposed, englishStale = state.englishTrack?.matches(edit.proposed) == false,
                     savingSubtitleCue = false, mediaEdit = null,
-                    mediaEditHistory = state.mediaEditHistory.committed(edit.action, previous, edit.proposed))
+                    mediaEditHistory = if (subtitleOnly) state.mediaEditHistory
+                        else state.mediaEditHistory.committed(edit.action, previous, edit.proposed))
             }
         }
     }
@@ -1830,7 +1808,9 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                     mediaEditHistory = if (confirmed == it.cues) it.mediaEditHistory else StudioMediaEditHistory()) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                diagnostics.localFailure(StudioLocalOperation.DISCARD_MEDIA_EDIT, SystemClock.elapsedRealtime() - started, e)
+                val op = if (state.active?.mode?.subtitleOnly == true) StudioLocalOperation.DISCARD_SRT_EDIT
+                    else StudioLocalOperation.DISCARD_MEDIA_EDIT
+                diagnostics.localFailure(op, SystemClock.elapsedRealtime() - started, e)
                 _state.update { if (it.active?.id != edit.id) it else it.copy(mediaEdit = edit.copy(couldNotDiscard = true)) }
             }
         }

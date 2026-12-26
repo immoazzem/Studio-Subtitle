@@ -70,10 +70,28 @@ jobs:
             if grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$1.log"; then echo "PASS $1"; else result=1; echo "::error::Failed $1"; fi
           }
           scenario 'ImportedSrtSaveJourneyTest#pickerEditFailsWithoutChangingTheImportedProject' fresh
+          # Repeat the first witnessed failure, then terminate the live app while its recovery
+          # alert is still displayed. pm clear affects only this disposable, synthetic test app.
+          adb shell pm clear "$target"
+          adb shell am instrument -w -e killAtWarning true -e class 'com.studiosubtitle.ImportedSrtSaveJourneyTest#pickerEditFailsWithoutChangingTheImportedProject' "$runner" > "$RUNNER_TEMP/srt-warning-stop.log" &
+          waiter=$!
+          for n in $(seq 1 55); do
+            if adb shell run-as "$target" test -f cache/srt-qa-visible-warning; then break; fi
+            sleep 1
+          done
+          if ! adb shell run-as "$target" test -f cache/srt-qa-visible-warning; then
+            cat "$RUNNER_TEMP/srt-warning-stop.log"; exit 1
+          fi
+          adb shell pidof "$target" | grep -q '[0-9]'
+          adb shell am force-stop "$target"
+          wait "$waiter" || true
+          if adb shell pidof "$target" | grep -q '[0-9]'; then echo 'Target did not terminate'; exit 1; fi
+          echo 'Witnessed external stop with the verified draft warning on screen.'
           scenario 'ImportedSrtSaveJourneyTest#coldReopenRecoversExactTextWithoutChangingThePriorEnglish' keep
           scenario 'ImportedSrtSaveJourneyTest#coldReopenAfterRetryShowsOnlyTheVerifiedEdit' keep
           scenario 'ImportedSrtSaveJourneyTest#unavailableJournalWarnsAndRetriesInMemoryAfterRecreation' fresh
           scenario 'ImportedSrtSaveJourneyTest#oldImportedDraftCannotReplaceANewerSavedRevision' fresh
+          scenario 'ImportedSrtSaveJourneyTest#reopeningWithADamagedJournalDoesNotTouchImportedTracks' fresh
           scenario 'MediaEditorSaveJourneyTest#draftCanRetryAfterFailureAndActivityRecreation' fresh
           scenario 'MediaEditorSaveJourneyTest#reopenedRetryIsDurableAndEnglishIsPrevious' keep
           scenario 'MediaEditorSaveJourneyTest#failedDraftWarnsBeforeForceStop' fresh

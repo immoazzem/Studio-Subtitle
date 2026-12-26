@@ -323,8 +323,8 @@ fun StudioApp(vm: StudioViewModel) {
                     key(project.id) {
                         StudioSubtitleOnlyScreen(project, s.cues, available, onBack = vm::home,
                             saving = s.savingSubtitleCue,
-                            onSaveCue = { index, expected, text, complete ->
-                                vm.saveSubtitleCue(project.id, index, expected, text, complete)
+                            onSubmitCue = { index, expected, text ->
+                                vm.submitSubtitleCue(project.id, index, expected, text)
                             }, onSaveOriginal = if (s.hasRawJapanese) { { saveRaw.launch(shortName + ".raw.ja.srt") } } else null,
                             translationActions = translationActions)
                     }

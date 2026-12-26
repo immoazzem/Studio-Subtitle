@@ -108,6 +108,17 @@ class ImportedSrtSaveJourneyTest : ArchiveQaFixture() {
             assertTrue("No verified restart draft exists after the imported-SRT write failure", journal.isFile)
             saw("Your draft is kept in this project")
             saw("Retry save")
+            val diagnostics = vm.debugLogToCopy()
+            assertTrue(diagnostics.contains("Saving imported SRT cue edits"))
+            assertFalse(listOf(project.id, project.title, captions, ".new", "/data/", "content://")
+                .any { diagnostics.contains(it, ignoreCase = true) })
+            // Optional external-boundary repetition. The runner kills this same app while the
+            // normal error dialog is on screen; it does not close the Activity or call Retry first.
+            if (androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("killAtWarning") == "true") {
+                File(app.cacheDir, "srt-qa-visible-warning").writeText("ready")
+                Thread.sleep(90_000)
+                fail("The external Android runner did not stop the app at the warning.")
+            }
         }
     }
     /** CI first kills the preceding app process and checks that its PID is gone. */
@@ -163,6 +174,23 @@ class ImportedSrtSaveJourneyTest : ArchiveQaFixture() {
             ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue && vm.state.value.cues == newer }
             assertTrue(vm.state.value.englishStale)
             assertFalse(journal.exists()); othersUnchanged()
+        }
+    }
+
+    @Test fun reopeningWithADamagedJournalDoesNotTouchImportedTracks() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            importWithPriorEnglish()
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+            ui.onNodeWithText("Projects").performScrollTo().performClick()
+            journal.writeText("{")
+            openRecent()
+            saw("Edit draft could not be read")
+            ui.onNodeWithText("Retry save").assertDoesNotExist()
+            beforeSave()
+            ui.onNodeWithText("Discard draft").performClick()
+            ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue }
+            assertFalse(journal.exists())
+            beforeSave()
         }
     }
 }
