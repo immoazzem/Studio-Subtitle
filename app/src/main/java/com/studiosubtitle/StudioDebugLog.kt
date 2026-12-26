@@ -21,6 +21,7 @@ internal enum class StudioLocalOperation(val label: String) {
     READ_SUBTITLES("Reading subtitles"),
     OPEN_PROJECT("Opening project"),
     SAVE_ENGLISH_SRT("Saving English SRT"),
+    READ_ENGLISH("Reading saved English"),
     SAVE_MEDIA_EDITS("Saving media cue edits"),
     SAVE_SRT_EDIT("Saving imported SRT cue edits"),
     READ_SRT_EDIT("Reading imported SRT edit draft"),

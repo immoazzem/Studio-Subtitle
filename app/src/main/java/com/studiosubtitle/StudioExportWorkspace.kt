@@ -39,6 +39,7 @@ internal fun StudioExportWorkspace(
     onWav: () -> Unit,
     onClean: () -> Unit,
     onBackupProject: () -> Unit,
+    canBackUpEnglish: Boolean = true,
     onRestoreProject: () -> Unit,
     translationActions: (@Composable () -> Unit)? = null,
 ) {
@@ -60,8 +61,10 @@ internal fun StudioExportWorkspace(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         ExportPanel("PROJECT BACKUP", "Keep the original Japanese, edited captions and saved English together. Media, models and styling are not included.") {
-            OutlinedButton(onClick = onBackupProject, enabled = enabled && project != null && cues.isNotEmpty(),
+            OutlinedButton(onClick = onBackupProject, enabled = enabled && canBackUpEnglish && project != null && cues.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth()) { Text("Save project backup") }
+            if (!canBackUpEnglish) Text("Backup paused so the saved English is not left out.",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = onRestoreProject, enabled = enabled,
                 modifier = Modifier.fillMaxWidth()) { Text("Restore project backup") }
             Text("Restore creates a new subtitle project without changing existing projects.",color=StudioMuted,

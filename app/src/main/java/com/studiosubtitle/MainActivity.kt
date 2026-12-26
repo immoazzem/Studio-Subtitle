@@ -144,8 +144,12 @@ fun StudioApp(vm: StudioViewModel) {
     val saveRaw = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
         if (uri != null) vm.exportRawJapanese(uri)
     }
+    var englishExportProject by rememberSaveable { mutableStateOf<String?>(null) }
+    var englishExportRevision by rememberSaveable { mutableStateOf<String?>(null) }
     val saveEnglish = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
-        if (uri != null) vm.exportEnglish(uri)
+        val id = englishExportProject; val revision = englishExportRevision
+        englishExportProject = null; englishExportRevision = null
+        if (uri != null) vm.exportEnglish(uri, id, revision)
     }
     val backupFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val keys = modelBackupKeys.toList()
@@ -202,8 +206,15 @@ fun StudioApp(vm: StudioViewModel) {
     }
     val shortName = project?.title?.let { it.substringBeforeLast('.', it) }
         ?.ifBlank { "studio-subtitle" } ?: "studio-subtitle"
+    fun chooseEnglishExport() {
+        val id = project?.id ?: return
+        val revision = s.englishFileRevision ?: return
+        if (s.englishIssue != null) return
+        englishExportProject = id; englishExportRevision = revision
+        saveEnglish.launch(shortName + if (s.englishStale) ".previous.en.srt" else ".en.srt")
+    }
     fun startTranslation() {
-        if (!available) return
+        if (!available || s.englishIssue != null) return
         if (s.translationModelReady) {
             vm.translateEnglish(translationContext)
             maybeAskForJobNotifications()
@@ -212,10 +223,10 @@ fun StudioApp(vm: StudioViewModel) {
 
     val translationActions: @Composable () -> Unit = {
         StudioTranslationActions(s.cues.any { it.text.isNotBlank() && it.endMs > it.startMs },
-            s.englishTrack, s.englishStale, available,
+            s.englishTrack, s.englishStale, available, s.englishIssue, vm::retryReadingEnglish,
             onSaveJapanese = { saveSrt.launch(shortName + ".ja.srt") },
             onTranslate = ::startTranslation,
-            onSaveEnglish = { saveEnglish.launch(shortName + if (s.englishStale) ".previous.en.srt" else ".en.srt") },
+            onSaveEnglish = ::chooseEnglishExport,
             onPreviewEnglish = { englishPreview = true }, onOptions = { translationOptions = true })
     }
     fun saveFormattedFile(output: StudioEditorExport, filename: String = shortName + ".ja." + output.extension) {
@@ -315,6 +326,7 @@ fun StudioApp(vm: StudioViewModel) {
                         onRaw = { saveRaw.launch(shortName + ".raw.ja.srt") },
                         onWav = { saveAudio.launch(audioExportName) },
                         onClean = vm::prepareClassicCleanup,
+                        canBackUpEnglish = s.englishIssue == null,
                         onBackupProject = { project?.let { backupProjectId = it.id; projectBackupFolder.launch(null) } },
                         onRestoreProject = { projectRestoreFile.launch(arrayOf("*/*")) },
                         translationActions = translationActions)
@@ -511,7 +523,7 @@ fun StudioApp(vm: StudioViewModel) {
                 if (s.cues.any { it.text.isNotBlank() }) TextButton(onClick = {
                     projectTools = false
                     startTranslation()
-                }, enabled = available) { Text("Translate to English") }
+                }, enabled = available && s.englishIssue == null) { Text("Translate to English") }
                 TextButton(onClick = { projectTools = false; rerun = true },
                     enabled = available && s.modelsReady) { Text("Transcribe again") }
                 TextButton(onClick = { projectTools = false; themePicker = true }) { Text("App theme") }
@@ -574,7 +586,7 @@ fun StudioApp(vm: StudioViewModel) {
                     if (s.englishStale) Text("This track predates the latest Japanese edits.", style = MaterialTheme.typography.bodySmall)
                     TextButton(enabled = available, onClick = {
                         englishPreview = false
-                        saveEnglish.launch(shortName + if (s.englishStale) ".previous.en.srt" else ".en.srt")
+                        chooseEnglishExport()
                     }) { Text(if (s.englishStale) "Save previous English SRT" else "Save English SRT") }
                 }
                 itemsIndexed(savedEnglish.cues) { _, cue ->

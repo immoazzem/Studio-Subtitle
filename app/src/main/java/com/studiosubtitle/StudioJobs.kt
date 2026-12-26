@@ -107,6 +107,7 @@ data class StudioState(
     val jobTrace: List<StudioJobEvent> = emptyList(),
     val liveTranscript: StudioLiveTranscript? = null,
     val englishTrack: StudioEnglishTrack? = null, val englishStale: Boolean = false,
+    val englishFileRevision: String? = null, val englishIssue: StudioEnglishIssue? = null,
     val translationModelReady: Boolean = false,
     val translating: Boolean = false, val modelCopyActive: Boolean = false,
     val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
@@ -226,23 +227,39 @@ class StudioStore(private val ctx: Context) {
         File(file.path + ".new").delete() // never authoritative
     }
 
-    fun loadEnglish(id: String): StudioEnglishTrack? = try {
-        val data = JSONObject(AtomicFile(englishFile(id)).readFully().toString(Charsets.UTF_8))
-        check(data.getInt("version") == 1)
-        val a = data.getJSONArray("cues")
-        StudioEnglishTrack(data.getString("japaneseRevision"), data.getString("model"),
-            data.getInt("contextLines"), List(a.length()) { i ->
-                val cue = a.getJSONObject(i)
-                storedCue(cue)
-            })
-    } catch (_: java.io.FileNotFoundException) { null }
+    internal fun englishSnapshot(id: String, japanese: List<Cue>? = null) =
+        StudioEnglishSidecar.read(englishFile(id), japanese)
+    fun loadEnglish(id: String): StudioEnglishTrack? = englishSnapshot(id)?.track
 
+    internal fun expectedEnglish(id: String, revision: String?, japanese: List<Cue>): StudioDiskEnglish? {
+        val disk = englishSnapshot(id, japanese)
+        if (disk?.revision != revision) throw StudioEnglishFileProblem(
+            if (disk == null) StudioEnglishIssue.MISSING else StudioEnglishIssue.CHANGED)
+        return disk
+    }
+
+    // All StudioStore instances in this process share the same read/check/write lock.
+    internal fun replaceEnglish(id: String, revision: String?, japanese: List<Cue>, track: StudioEnglishTrack) =
+        synchronized(StudioEnglishSidecar) {
+            expectedEnglish(id, revision, japanese)
+            writeEnglish(id, track, japanese)
+        }
+
+    /** Used by the archive's fresh-ID restore. Never write through an unreadable saved copy. */
     fun saveEnglish(id: String, track: StudioEnglishTrack) {
-        val a = JSONArray()
-        track.cues.forEach { a.put(cueRow(it)) }
-        atomicWrite(englishFile(id), JSONObject().put("version", 1)
+        synchronized(StudioEnglishSidecar) { englishSnapshot(id); writeEnglish(id, track, null) }
+    }
+
+    private fun writeEnglish(id: String, track: StudioEnglishTrack, japanese: List<Cue>?): StudioDiskEnglish {
+        val rows = JSONArray().apply { track.cues.forEach { put(cueRow(it)) } }
+        val bytes = JSONObject().put("version", 1)
             .put("japaneseRevision", track.sourceFingerprint).put("model", track.model)
-            .put("contextLines", track.contextLines).put("cues", a).toString(), verify = true)
+            .put("contextLines", track.contextLines).put("cues", rows).toString().toByteArray(Charsets.UTF_8)
+        val next = try { StudioEnglishSidecar.decode(bytes, japanese) }
+            catch (_: Exception) { throw java.io.IOException("The new English track could not be verified. It was not saved.") }
+        try { atomicWrite(englishFile(id), bytes, verify = true) }
+        catch (_: Exception) { throw StudioEnglishFileProblem(StudioEnglishIssue.SAVE_UNVERIFIED) }
+        return next
     }
 
     // Separate debug diagnostic namespace. Never a project cue or raw subtitle.
@@ -288,16 +305,17 @@ class StudioStore(private val ctx: Context) {
         }
         save(p, verify = true)
     }
-    internal fun portableSnapshot(p: StudioProject, visibleCues: List<Cue>): PortableSubtitleProject = synchronized(this) {
+    internal fun portableSnapshot(p: StudioProject, visibleCues: List<Cue>,
+        verifyEnglish: (StudioDiskEnglish?) -> Unit = {}): PortableSubtitleProject = synchronized(this) {
         check(entry(p.id).isFile && hasCues(p.id)) { "There are no saved subtitle cues to back up." }
         val saved = loadCues(p.id)
         check(saved.isNotEmpty() && saved == visibleCues) { "Cue edits are still saving. Try again after they finish." }
         val raw = rawSrtFile(p.id)
         check(!raw.exists() || raw.isFile && raw.length() > 0L) { "The stored original is damaged. No backup was made." }
         val original = rawJapaneseSrt(p.id)?.inputStream()?.use { StudioSrtImport.readSource(it) }
-        val english = loadEnglish(p.id)
-        check(!englishFile(p.id).exists() || english != null) { "The stored English track could not be read. No backup was made." }
-        PortableSubtitleProject(p.title, saved, original, english)
+        val english = englishSnapshot(p.id, saved)
+        verifyEnglish(english)
+        PortableSubtitleProject(p.title, saved, original, english?.track)
     }
 
     /** Never accept an ID or storage location from the backup. Metadata is the visibility marker;
@@ -565,8 +583,14 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     }
     private fun showProject(p: StudioProject) {
         val cues = store.loadCues(p.id)
-        val english = runCatching { store.loadEnglish(p.id) }
-        val track = english.getOrNull()
+        var englishIssue: StudioEnglishIssue? = null
+        val startedEnglish = SystemClock.elapsedRealtime()
+        val english = try { store.englishSnapshot(p.id, cues) } catch (e: StudioEnglishFileProblem) {
+            diagnostics.localFailure(StudioLocalOperation.READ_ENGLISH, SystemClock.elapsedRealtime() - startedEnglish, e)
+            englishIssue = e.issue
+            null
+        }
+        val track = english?.track
         val edit = if (p.mode != StudioMode.EXTRACT) {
             val started = SystemClock.elapsedRealtime()
             try { store.readMediaDraft(p.id, cues) } catch (e: Exception) {
@@ -594,12 +618,13 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             hasAudio = !p.mode.subtitleOnly && validAudio(p), hasRawJapanese = store.rawJapaneseSrt(p.id) != null,
             savedExtractedWav = savedExtractedWav(p), audioSaveWarning = null,
             englishTrack = track, englishStale = track?.matches(cues) == false,
-            error = if (english.isFailure) "The saved English track could not be opened." else null, info = null) }
+            englishFileRevision = english?.revision, englishIssue = englishIssue,
+            error = englishIssue?.notice, info = null) }
     }
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
     fun open(p: StudioProject) = runLocalWork(StudioLocalOperation.OPEN_PROJECT) { showProject(p) }
     fun home() { if (!_state.value.running && !_state.value.savingSubtitleCue) _state.update { it.copy(active = null, cues = emptyList(), mediaEditHistory = StudioMediaEditHistory(), info = null, error = null, savedCues = false, hasRawJapanese = false,
-        englishTrack = null, englishStale = false, fidelityTinyQa = null, fasterQaStatus = null, fasterQaRawText = null, fastQaStatus = null, fastQaRawText = null) } }
+        englishTrack = null, englishStale = false, englishFileRevision = null, englishIssue = null, fidelityTinyQa = null, fasterQaStatus = null, fasterQaRawText = null, fastQaStatus = null, fastQaRawText = null) } }
     fun setPreset(preset: StudioPreset) {
         if (_state.value.running || _state.value.downloading) return
         engineSettings.edit().putString("preset", preset.name).apply()
@@ -1815,14 +1840,41 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             }
         }
     }
+    /** A transient snackbar is not a protection state. Keep actions locked until an explicit,
+     * read-only retry has recovered a complete saved copy. Never log exception text or a path. */
+    private inline fun <T> protectEnglish(id: String, action: () -> T): T {
+        val start = SystemClock.elapsedRealtime()
+        try { return action() } catch (e: StudioEnglishFileProblem) {
+            diagnostics.localFailure(StudioLocalOperation.READ_ENGLISH, SystemClock.elapsedRealtime() - start, e)
+            _state.update { if (it.active?.id != id) it else it.copy(englishIssue = e.issue,
+                englishFileRevision = null, englishTrack = null, englishStale = false) }
+            throw e
+        }
+    }
+    fun retryReadingEnglish() {
+        val selected = _state.value
+        val id = selected.active?.id ?: return
+        if (selected.englishIssue == null) return
+        runLocalWork(StudioLocalOperation.READ_ENGLISH) {
+            val disk = protectEnglish(id) {
+                store.englishSnapshot(id, selected.cues) ?: throw StudioEnglishFileProblem(StudioEnglishIssue.MISSING)
+            }
+            _state.update { if (it.active?.id != id) it else it.copy(englishTrack = disk.track,
+                englishStale = !disk.track.matches(it.cues), englishFileRevision = disk.revision, englishIssue = null,
+                error = null, info = "Saved English is available again.") }
+        }
+    }
+
     fun translateEnglish(contextLines: Int) {
         val selected = _state.value
         val project = selected.active ?: return
+        if (selected.englishIssue != null) return
         val source = studioTranslatableCues(selected.cues)
         if (source.isEmpty()) return
         require(contextLines in setOf(0, 2, 4))
         val originalRevision = studioCueFingerprint(source)
         runWork("Loading the English translation model", background = true, translating = true, pausable = true) { check ->
+            protectEnglish(project.id) { store.expectedEnglish(project.id, selected.englishFileRevision, selected.cues) }
             check(translationModelReady()) { "Download the offline English translation model first." }
             val model = savedTranslator.modelName
             diagnostics.note("Offline text translation · " + model + " · " + source.size + " cues")
@@ -1842,16 +1894,30 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                     "The Japanese track changed. Translate it again to update English."
                 }
                 check()
-                store.saveEnglish(project.id, track)
-                _state.update { it.copy(englishTrack = track, englishStale = false,
+                val saved = protectEnglish(project.id) {
+                    store.replaceEnglish(project.id, selected.englishFileRevision, current.cues, track)
+                }
+                _state.update { it.copy(englishTrack = saved.track, englishStale = false,
+                    englishFileRevision = saved.revision, englishIssue = null,
                     info = "English track saved in the project.") }
             }
         }
     }
 
-    fun exportEnglish(uri: Uri) {
-        val track = _state.value.englishTrack ?: return
+    fun exportEnglish(uri: Uri, expectedProject: String? = _state.value.active?.id,
+        expectedRevision: String? = _state.value.englishFileRevision) {
+        val selected = _state.value
+        val id = selected.active?.id
+        if (id == null || id != expectedProject || expectedRevision == null || expectedRevision != selected.englishFileRevision) {
+            _state.update { it.copy(error = "The English export selection changed. Choose Save English SRT again.") }
+            return
+        }
+        if (selected.englishIssue != null) return
         runLocalWork(StudioLocalOperation.SAVE_ENGLISH_SRT) { check ->
+            val track = protectEnglish(id) {
+                store.expectedEnglish(id, expectedRevision, selected.cues)?.track
+                    ?: throw StudioEnglishFileProblem(StudioEnglishIssue.MISSING)
+            }
             check()
             ctx.contentResolver.openOutputStream(uri, "wt")?.use {
                 it.write(Subtitle.projectSrt(track.cues).toByteArray(Charsets.UTF_8))
@@ -1915,8 +1981,14 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     fun backupSubtitleProject(expectedId: String, folder: Uri) {
         val current = _state.value
         val p = current.active?.takeIf { it.id == expectedId } ?: return
+        if (current.englishIssue != null) return
         runLocalWork(StudioLocalOperation.BACK_UP_PROJECT) { check ->
-            val record = store.portableSnapshot(p, current.cues)
+            val record = protectEnglish(p.id) {
+                store.portableSnapshot(p, current.cues) { disk ->
+                    if (disk?.revision != current.englishFileRevision)
+                        throw StudioEnglishFileProblem(if (disk == null) StudioEnglishIssue.MISSING else StudioEnglishIssue.CHANGED)
+                }
+            }
             val name = StudioProjectArchiveDocuments.save(ctx.contentResolver, folder, record, check)
             _state.update { it.copy(info = "Project backup verified: $name") }
         }

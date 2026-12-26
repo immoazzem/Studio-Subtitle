@@ -11,7 +11,8 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun StudioTranslationActions(
     hasJapanese: Boolean, english: StudioEnglishTrack?, stale: Boolean,
-    enabled: Boolean, onSaveJapanese: () -> Unit, onTranslate: () -> Unit,
+    enabled: Boolean, issue: StudioEnglishIssue?, onRetry: () -> Unit,
+    onSaveJapanese: () -> Unit, onTranslate: () -> Unit,
     onSaveEnglish: () -> Unit, onPreviewEnglish: () -> Unit, onOptions: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -22,10 +23,16 @@ internal fun StudioTranslationActions(
                 enabled = enabled && hasJapanese, onClick = onSaveJapanese)
             EditorButton(if (english != null && stale) "Update English" else "Translate to English",
                 modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                enabled = enabled && hasJapanese, primary = hasJapanese && (english == null || stale),
+                enabled = enabled && hasJapanese && issue == null, primary = hasJapanese && issue == null && (english == null || stale),
                 onClick = onTranslate)
         }
-        if (english != null) {
+        if (issue != null) {
+            Text(issue.notice + " Translation and English export are paused. You can still save the Japanese.",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            Text("Retry after storage is available. If needed, restore a project backup from Export as a separate project.",
+                color = StudioMuted, style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = onRetry, enabled = enabled) { Text("Retry reading English") }
+        } else if (english != null) {
             Text(if (stale) "Japanese changed. The earlier English track is kept separately."
                 else "English · ${english.cues.size} cues · saved in this project",
                 color = if (stale) MaterialTheme.colorScheme.tertiary else StudioMuted,
