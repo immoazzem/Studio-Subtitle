@@ -36,14 +36,25 @@ class PipelineCopyDiagnosticsJourneyTest : ArchiveQaFixture() {
         return requireNotNull(value)
     }
 
+    private fun emptyClipboard(scenario: ActivityScenario<MainActivity>) {
+        // A previous copy must never satisfy the next tap (especially after a process restart).
+        scenario.onActivity { activity ->
+            val clipboard = activity.getSystemService(ClipboardManager::class.java)
+            clipboard.clearPrimaryClip()
+            assertFalse("Disposable emulator clipboard did not clear", clipboard.hasPrimaryClip())
+        }
+    }
+
     private fun copyFromQueue(scenario: ActivityScenario<MainActivity>): String {
         ui.onNodeWithText("Queue").performClick()
         ui.onNode(hasScrollToIndexAction()).performScrollToKey("detail")
+        emptyClipboard(scenario)
         ui.onNodeWithText("Copy debug log").performClick()
         return clip(scenario)
     }
 
     private fun copyOnPipeline(scenario: ActivityScenario<MainActivity>): String {
+        emptyClipboard(scenario)
         ui.onNodeWithText("Copy debug log").assertIsDisplayed().performClick()
         return clip(scenario)
     }

@@ -15,6 +15,34 @@ internal fun debugPercent(fraction: Float?): String =
     fraction?.takeIf(Float::isFinite)?.coerceIn(0f, 1f)?.let { (it * 100).roundToInt().toString() + "%" }
         ?: "not measured"
 
+/** A file action supplies only this fixed label to shareable diagnostics, never its URI or title. */
+internal enum class StudioLocalOperation(val label: String) {
+    READ_AUDIO_TRACKS("Reading audio tracks"),
+    READ_SUBTITLES("Reading subtitles"),
+    OPEN_PROJECT("Opening project"),
+    SAVE_ENGLISH_SRT("Saving English SRT"),
+    DELETE_SAVED_WAV("Deleting saved WAV"),
+    SAVE_AUDIO("Saving audio"),
+    EXPORT_SUBTITLES("Exporting subtitles"),
+    BACK_UP_PROJECT("Backing up subtitle project"),
+    RESTORE_PROJECT("Restoring subtitle project"),
+    CLEAN_RAW_JAPANESE("Cleaning raw Japanese subtitles"),
+    SAVE_RAW_JAPANESE("Saving raw Japanese SRT"),
+    CLEAR_CACHED_AUDIO("Clearing cached audio")
+}
+
+/** Provider exceptions may contain paths or document contents in their message, cause, or class names. */
+private fun localFailureCategory(error: Throwable): String = when (error) {
+    is java.io.FileNotFoundException -> "FileNotFoundException"
+    is java.io.IOException -> "IOException"
+    is SecurityException -> "SecurityException"
+    is IllegalArgumentException -> "IllegalArgumentException"
+    is IllegalStateException -> "IllegalStateException"
+    is UnsatisfiedLinkError -> "UnsatisfiedLinkError"
+    is LinkageError -> "LinkageError"
+    else -> "Exception"
+}
+
 /** Only internally generated stages, model labels, durations and exception types belong here. */
 internal class StudioDebugLog(context: Context) {
     private val app = context.applicationContext
@@ -43,7 +71,16 @@ internal class StudioDebugLog(context: Context) {
         if (settings.preset.recipe.isChronos || settings.secondPreset?.recipe?.isChronos == true) {
             title += if (settings.chronosAlign) "ChronosJAV timing: wav2vec2-ja with VAD fallback\n" else "ChronosJAV timing: VAD-only\n"
         }
-        persist()
+        persist(newJob = true)
+    }
+
+    /** Called on the IO worker before the local error becomes visible. Preserve the preceding pipeline
+     * report, and keep only one local failure. A successful lightweight open must not clobber either. */
+    @Synchronized
+    fun localFailure(operation: StudioLocalOperation, elapsedMs: Long, error: Throwable) {
+        val entry = "Last local failure: " + operation.label + "\n[" + debugElapsed(elapsedMs) +
+            "] Failed: " + localFailureCategory(error)
+        prefs.edit().putString("local_failure", entry).commit()
     }
 
     @Synchronized
@@ -70,7 +107,14 @@ internal class StudioDebugLog(context: Context) {
 
     @Synchronized
     fun copyText(state: StudioState): String {
-        val log = prefs.getString("latest", null) ?: (base() + "No debug run has been recorded yet.")
+        val previous = prefs.getString("latest", null)
+        val failure = prefs.getString("local_failure", null)
+        // Keep the share boundary separate from state.error, jobTrace, project data and live captions.
+        val log = when {
+            failure == null -> previous ?: (base() + "No debug run has been recorded yet.")
+            previous == null -> base() + failure
+            else -> previous + "\n\n" + failure
+        }
         val runningFrom = start
         return if (runningFrom != null && (state.backgroundWork || state.downloading)) {
             log + "\nAt copy: " + debugElapsed(SystemClock.elapsedRealtime() - runningFrom) +
@@ -78,8 +122,10 @@ internal class StudioDebugLog(context: Context) {
         } else log
     }
 
-    private fun persist() {
-        prefs.edit().putString("latest", title + events.joinToString("\n")).apply()
+    private fun persist(newJob: Boolean = false) {
+        val update = prefs.edit().putString("latest", title + events.joinToString("\n"))
+        if (newJob) update.remove("local_failure")
+        update.apply()
     }
 }
 

@@ -273,7 +273,8 @@ fun StudioApp(vm: StudioViewModel) {
                         Box(Modifier.weight(1f)) {
                             StudioPipelineWorkspace(s, vm::setPreset, vm::setSensitivity, vm::setSecondPreset,
                                 vm::setSecondSensitivity, vm::setMergeStrategy, vm::saveNamedPreset, vm::loadNamedPreset,
-                                vm::setChronosDropNonverbal, vm::setChronosAlignment, vm::selectChronosWhisperTiming, vm::selectChronosCombinedTiming, onSemanticScenes = vm::setSemanticScenes, onAuditokScenes = vm::selectAuditokScenes, onModelBackups = { modelBackups = true }) {
+                                vm::setChronosDropNonverbal, vm::setChronosAlignment, vm::selectChronosWhisperTiming, vm::selectChronosCombinedTiming, onSemanticScenes = vm::setSemanticScenes, onAuditokScenes = vm::selectAuditokScenes, onModelBackups = { modelBackups = true },
+                                onCopyDebugLog = ::copyDebugLog) {
                                 section = StudioSection.STUDIO
                             }
                         }

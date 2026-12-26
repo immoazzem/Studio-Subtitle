@@ -403,13 +403,18 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 translationModelReady = translationModelReady())
         }
     }
+    private fun runLocalWork(operation: StudioLocalOperation, action: suspend (check: () -> Unit) -> Unit) =
+        runWork(operation.label, background = false, localOperation = operation, action = action)
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun runWork(initial: String, background: Boolean = false, translating: Boolean = false,
-        modelCopy: Boolean = false, pausable: Boolean = false, action: suspend (check: () -> Unit) -> Unit) {
+    private fun runWork(initial: String, background: Boolean, translating: Boolean = false,
+        modelCopy: Boolean = false, pausable: Boolean = false, localOperation: StudioLocalOperation? = null,
+        action: suspend (check: () -> Unit) -> Unit) {
         if (_state.value.running || _state.value.downloading || _state.value.savingSubtitleCue || work?.isActive == true || watcher?.isActive == true) return
+        val acceptedAt = SystemClock.elapsedRealtime()
         _state.update { current ->
             current.copy(running = true, backgroundWork = background, translating = translating, modelCopyActive = modelCopy,
-                jobStartedMs = if (background) SystemClock.elapsedRealtime() else current.jobStartedMs,
+                jobStartedMs = if (background) acceptedAt else current.jobStartedMs,
                 jobTrace = if (background) listOf(StudioJobEvent(0, initial)) else current.jobTrace,
                 stage = initial, progress = null, error = null, info = null, liveTranscript = null)
         }
@@ -432,9 +437,11 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             }
             catch (e: Exception) {
                 outcome = "Failed: " + e.javaClass.simpleName
+                localOperation?.let { diagnostics.localFailure(it, SystemClock.elapsedRealtime() - acceptedAt, e) }
                 _state.update { it.copy(error = e.message ?: "This operation failed.") }
             }
             catch (e: LinkageError) {
+                localOperation?.let { diagnostics.localFailure(it, SystemClock.elapsedRealtime() - acceptedAt, e) }
                 val nativeLoad = e is UnsatisfiedLinkError
                 outcome = if (nativeLoad) "Native linkage failed" else "Component initialization failed"
                 diagnostics.note(outcome + ": " + e.javaClass.simpleName +
@@ -462,14 +469,14 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             return
         }
         runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        runWork("Reading audio tracks") {
+        runLocalWork(StudioLocalOperation.READ_AUDIO_TRACKS) {
             val tracks = StudioMedia.audioTracks(ctx, uri)
             check(tracks.isNotEmpty()) { "No supported audio track found." }
             val pick = StudioPick(uri, store.sourceTitle(uri), mode, tracks)
             _state.update { it.copy(pick = pick) }
         }
     }
-    private fun importSubtitle(uri: Uri) = runWork("Reading subtitles") { check ->
+    private fun importSubtitle(uri: Uri) = runLocalWork(StudioLocalOperation.READ_SUBTITLES) { check ->
         val digest = MessageDigest.getInstance("SHA-256")
         // Only read the file the person picked. The private project retains its own
         // text copy, not a persistent provider permission or a playback URI.
@@ -493,7 +500,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     fun dismissPick() { _state.update { it.copy(pick = null) } }
     fun pickTrack(index: Int) {
         val p = _state.value.pick ?: return
-        runWork("Opening project") {
+        runLocalWork(StudioLocalOperation.OPEN_PROJECT) {
             val key = store.fingerprint(p.uri)
             val id = sha256(key + ":" + index + ":" + p.mode.name)
             val record = StudioProject(id, p.uri.toString(), p.title, index, p.mode, key, System.currentTimeMillis())
@@ -526,7 +533,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             error = if (english.isFailure) "The saved English track could not be opened." else null, info = null) }
     }
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
-    fun open(p: StudioProject) = runWork("Opening project") { showProject(p) }
+    fun open(p: StudioProject) = runLocalWork(StudioLocalOperation.OPEN_PROJECT) { showProject(p) }
     fun home() { if (!_state.value.running && !_state.value.savingSubtitleCue) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false, hasRawJapanese = false,
         englishTrack = null, englishStale = false, fidelityTinyQa = null, fasterQaStatus = null, fasterQaRawText = null, fastQaStatus = null, fastQaRawText = null) } }
     fun setPreset(preset: StudioPreset) {
@@ -1734,7 +1741,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
 
     fun exportEnglish(uri: Uri) {
         val track = _state.value.englishTrack ?: return
-        runWork("Saving English SRT") { check ->
+        runLocalWork(StudioLocalOperation.SAVE_ENGLISH_SRT) { check ->
             check()
             ctx.contentResolver.openOutputStream(uri, "wt")?.use {
                 it.write(Subtitle.projectSrt(track.cues).toByteArray(Charsets.UTF_8))
@@ -1771,7 +1778,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     fun deleteExtractedWav(projectId: String) {
         val project = _state.value.active?.takeIf { it.id == projectId && it.mode.video } ?: return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        runWork("Deleting saved WAV") { check ->
+        runLocalWork(StudioLocalOperation.DELETE_SAVED_WAV) { check ->
             check()
             checkNotNull(automaticAudio).deleteSaved(audioReceiptKey(project))
             _state.update { if (it.active?.id == project.id)
@@ -1784,7 +1791,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         val s = _state.value
         val p = s.active ?: return
         if (audio && p.mode.subtitleOnly) return
-        runWork(if (audio) "Saving audio" else "Exporting subtitles") { check ->
+        runLocalWork(if (audio) StudioLocalOperation.SAVE_AUDIO else StudioLocalOperation.EXPORT_SUBTITLES) { check ->
             if (audio) check(validAudio(p)) { "The recovery copy is missing. Extract the audio again." }
             ctx.contentResolver.openOutputStream(uri, "wt")?.buffered()?.use { out ->
                 if (audio) store.audioFile(p).inputStream().buffered().use { input ->
@@ -1798,14 +1805,14 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     fun backupSubtitleProject(expectedId: String, folder: Uri) {
         val current = _state.value
         val p = current.active?.takeIf { it.id == expectedId } ?: return
-        runWork("Backing up subtitle project") { check ->
+        runLocalWork(StudioLocalOperation.BACK_UP_PROJECT) { check ->
             val record = store.portableSnapshot(p, current.cues)
             val name = StudioProjectArchiveDocuments.save(ctx.contentResolver, folder, record, check)
             _state.update { it.copy(info = "Project backup verified: $name") }
         }
     }
     fun restoreSubtitleProject(source: Uri) {
-        runWork("Restoring subtitle project") { check ->
+        runLocalWork(StudioLocalOperation.RESTORE_PROJECT) { check ->
             val record = ctx.contentResolver.openInputStream(source)?.use { StudioProjectArchive.read(it,check) }
                 ?: error("Could not open this project backup.")
             val p = store.restorePortable(record,check)
@@ -1822,7 +1829,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             _state.update { it.copy(error = "The export was interrupted. Open Export and try again.") }
             return
         }
-        runWork("Exporting subtitles") {
+        runLocalWork(StudioLocalOperation.EXPORT_SUBTITLES) {
             ctx.contentResolver.openOutputStream(uri, "wt")?.use {
                 it.write(output.body.toByteArray(Charsets.UTF_8))
             } ?: error("Could not open the export destination.")
@@ -1831,7 +1838,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     }
     fun prepareClassicCleanup() {
         val project = _state.value.active ?: return
-        runWork("Cleaning raw Japanese subtitles") { check ->
+        runLocalWork(StudioLocalOperation.CLEAN_RAW_JAPANESE) { check ->
             val source = store.rawJapaneseSrt(project.id)
                 ?: error("No raw Japanese output for this project. Transcribe again first.")
             val raw = source.inputStream().use { StudioSrtImport.parse(it, check) }
@@ -1864,7 +1871,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
 
     fun exportRawJapanese(uri: Uri) {
         val project = _state.value.active ?: return
-        runWork("Saving raw Japanese SRT") { check ->
+        runLocalWork(StudioLocalOperation.SAVE_RAW_JAPANESE) { check ->
             val source = store.rawJapaneseSrt(project.id) ?: error("No raw Japanese output for this project. Transcribe again first.")
             ctx.contentResolver.openOutputStream(uri, "wt")?.buffered()?.use { out ->
                 source.inputStream().use { input ->
@@ -1876,7 +1883,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         }
     }
     fun audioPath(p: StudioProject): File = store.audioFile(p)
-    fun clearAudio() = runWork("Clearing cached audio") {
+    fun clearAudio() = runLocalWork(StudioLocalOperation.CLEAR_CACHED_AUDIO) {
         store.clearAudio()
         _state.update { it.copy(hasAudio = false, info = "Cached audio cleared. Subtitle edits and exported files were kept.") }
     }

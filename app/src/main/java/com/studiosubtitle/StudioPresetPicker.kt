@@ -33,6 +33,7 @@ internal fun StudioPipelineWorkspace(
     onSemanticScenes: (Boolean) -> Unit,
     onAuditokScenes: () -> Unit,
     onModelBackups: () -> Unit,
+    onCopyDebugLog: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var second by remember { mutableStateOf(false) }
@@ -57,6 +58,7 @@ internal fun StudioPipelineWorkspace(
                     PresetStage("STUDIO SUBTITLE / SETTINGS")
                     Text("Pipeline", style = MaterialTheme.typography.headlineMedium)
                 }
+                TextButton(onClick = onCopyDebugLog) { Text("Copy debug log") }
                 TextButton(onClick = onDismiss) { Text("Done") }
             }
             HorizontalDivider()
