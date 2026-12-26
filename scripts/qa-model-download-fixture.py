@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REF') not in ('refs/heads/qa/model-download-stop','refs/heads/qa/model-repair-terminal'):
+if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REF') not in ('refs/heads/qa/model-download-stop','refs/heads/qa/model-repair-terminal','refs/heads/qa/model-repair-process-recovery'):
     raise SystemExit('Only for the isolated public Android QA workflow')
 src = Path('app/src/main/java/com/studiosubtitle/StudioJobs.kt')
 s = src.read_text()
@@ -17,7 +17,7 @@ for key, name, byte in [('speech', 'whisper-turbo-q8.bin', b'S'), ('vad', 'firer
     if n != 1:
         raise SystemExit(f'Expected exactly one pinned {key} descriptor')
 src.write_text(s)
-if os.environ['GITHUB_REF'] == 'refs/heads/qa/model-repair-terminal':
+if os.environ['GITHUB_REF'] in ('refs/heads/qa/model-repair-terminal','refs/heads/qa/model-repair-process-recovery'):
     # The real descriptor stays in source, in ordinary builds and throughout host tests/lint.
     p=Path('app/src/main/java/com/studiosubtitle/StudioTranslationModel.kt')
     old=p.read_text()

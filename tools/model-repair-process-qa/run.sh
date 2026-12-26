@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}:${GITHUB_REF:-}" == 'true:refs/heads/qa/model-repair-process-recovery' ]]
+target=com.studiosubtitle
+runner=com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner
+testclass=com.studiosubtitle.RepairProcessRecoveryJourneyTest
+adb reverse tcp:37371 tcp:37371
+server=''
+trap 'if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; fi; adb reverse --remove tcp:37371 >/dev/null || true' EXIT
+result=0
+for case in enqueue-gap speech-done translator-live speech-changed translator-valid speech-http translator-body enqueue-changed before-enqueue; do
+  dir="$RUNNER_TEMP/repair-death-$case"; mkdir -p "$dir"
+  adb shell pm clear "$target" | grep -F Success
+  adb logcat -c
+  python3 tools/model-repair-process-qa/gate.py "$case" "$dir" >"$dir/server.log" 2>&1 & server=$!
+  for n in {1..30}; do curl -fsS --noproxy '*' http://127.0.0.1:37371/qa-count >/dev/null 2>&1 && break; sleep .1; done
+  adb shell am instrument -w -e repairDeathCase "$case" -e class "$testclass#startInEditorAndHoldForHostForceStop" "$runner" >"$dir/first.log" & first=$!
+  oldpid=''
+  for n in {1..80}; do
+    oldpid="$(adb shell run-as "$target" cat cache/repair-qa-ready 2>/dev/null | tr -d '\r' || true)"
+    [[ "$oldpid" =~ ^[0-9]+$ ]] && break
+    kill -0 "$first" 2>/dev/null || break
+    sleep 1
+  done
+  if [[ ! "$oldpid" =~ ^[0-9]+$ ]]; then
+    cat "$dir/first.log" "$dir/server.log"; adb logcat -d -s StudioRepairDeathQA:I AndroidRuntime:E '*:S'
+    adb shell am force-stop "$target"; wait "$first" || true
+    echo "::error::No first-process checkpoint: $case"; result=1
+  else
+    test "$oldpid" = "$(adb shell pidof "$target" | tr -d '\r ')"
+    adb shell am force-stop "$target"; wait "$first" || true
+    if adb shell pidof "$target" | grep -q '[0-9]'; then echo 'Studio survived mandatory force-stop'; exit 1; fi
+    if [[ "$case" == *-changed || "$case" == *-valid ]]; then
+      dest="$(adb shell run-as "$target" cat cache/repair-qa-target | tr -d '\r')"
+      [[ "$dest" =~ ^/storage/emulated/0/Android/data/com\.studiosubtitle/files/studio-models/[[:alnum:]_.-]+$ ]]
+      adb shell run-as "$target" mv "${dest%/*}/qa-local-donor" "$dest"
+    fi
+    if [[ "$case" != translator-live && "$case" != before-enqueue ]]; then
+      touch "$dir/release"
+      # Prove the server finished the response while the app had no PID. A separate
+      # cold process also checks the original DownloadManager row before launching the Activity.
+      for n in {1..150}; do test -f "$dir/sent" && break; sleep .1; done
+      test -f "$dir/sent"
+    fi
+    if adb shell pidof "$target" | grep -q '[0-9]'; then echo 'Studio unexpectedly restarted before cold-open'; exit 1; fi
+    adb shell am instrument -w -e repairDeathCase "$case" -e class "$testclass#coldOpenAndCheckRepairAfterRealDeath" "$runner" | tee "$dir/second.log"
+    adb logcat -d -s StudioRepairDeathQA:I '*:S' | tee "$dir/evidence.log"
+    if ! grep -Eq '^OK \(1 test\)' "$dir/second.log" || ! grep -Fq "PASS $case " "$dir/evidence.log"; then
+      echo "::error::Cold-recovery failed: $case"; result=1
+    fi
+  fi
+  kill "$server";wait "$server" || true;server=''
+done
+exit "$result"

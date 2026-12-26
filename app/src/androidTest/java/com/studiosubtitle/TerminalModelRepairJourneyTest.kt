@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.SystemClock
 import android.system.Os
 import android.util.Log
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -31,7 +30,7 @@ import kotlin.concurrent.thread
  * build are synthetic; the HTTP response is held so the OS row and any local changes are observed
  * strictly between consent and finalization. No native engine or model weights are needed. */
 @RunWith(AndroidJUnit4::class)
-class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
+class TerminalModelRepairJourneyTest : RepairScreenFixture() {
     private val dm get() = app.getSystemService(DownloadManager::class.java)
     private val prefs get() = app.getSharedPreferences("studio_model_downloads_v1",Context.MODE_PRIVATE)
     private enum class End { HTTP, REMOVED, STOP, BAD_BODY, VALID_SWAP, INVALID_SWAP, MISSING_THEN_BAD, NATURAL_HTTP, DIALOG_SWAP, DIALOG_SAME_BAD }
@@ -61,57 +60,6 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
         }
         fun reply(code:Int,bytes:ByteArray=byteArrayOf()) { responses.add(code to bytes) }
         override fun close() { socket.close();peer?.close();worker.interrupt();worker.join(2000) }
-    }
-    private fun waitFor(label:String, f:()->Boolean) {
-        val limit=SystemClock.elapsedRealtime()+25_000
-        while(!f()) {
-            if(SystemClock.elapsedRealtime()>=limit) throw AssertionError("Timed out: "+label+"; stage="+vm.state.value.stage+"; error="+vm.state.value.error)
-            SystemClock.sleep(35)
-        }
-    }
-    // No Compose test frame clock: the production Choreographer/main Looper owns all sheet and
-    // dialog construction even while the real IO worker is publishing state. One actual screen
-    // click per user action; read only this isolated Studio package's visible accessibility tree.
-    private fun uiNode(n:AccessibilityNodeInfo?, label:String, description:Boolean=false):AccessibilityNodeInfo? {
-        if(n==null) return null
-        if(n.isVisibleToUser && (n.contentDescription?.toString()==label || !description && n.text?.toString()==label)) return n
-        for(i in 0 until n.childCount) uiNode(n.getChild(i),label,description)?.let{return it}
-        return null
-    }
-    private fun root() = inst.uiAutomation.rootInActiveWindow?.takeIf { it.packageName?.toString()==app.packageName }
-    private fun expose(n:AccessibilityNodeInfo?, action:Int):Boolean {
-        if(n==null || !n.isVisibleToUser)return false
-        for(i in 0 until n.childCount) if(expose(n.getChild(i),action))return true
-        return n.isEnabled && n.actionList.any{it.id==action} && n.performAction(action)
-    }
-    private fun click(label:String, description:Boolean=false) {
-        var allowScrollAt=SystemClock.elapsedRealtime()+1_000
-        waitFor("enabled Android screen action: "+label) {
-            val window=root()
-            var node=uiNode(window,label,description)
-            while(node!=null) {
-                if(node.isEnabled && node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return@waitFor true
-                node=node.parent
-            }
-            if(!description && SystemClock.elapsedRealtime()>=allowScrollAt) {
-                if(!expose(window,AccessibilityNodeInfo.ACTION_EXPAND)) expose(window,AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                allowScrollAt=SystemClock.elapsedRealtime()+600
-            }
-            false
-        }
-    }
-    private fun tools() = click("Project tools",description=true)
-    private fun action(t:Boolean) {
-        tools()
-        if(t) click("Translate to English") else { click("Transcribe again"); click("Run again") }
-    }
-    private fun prompt(t:Boolean,missing:Boolean=false) {
-        tools()
-        if(t) click("Translate to English") else click("Repair selected models")
-        val title=if(t) {
-            if(missing) "Download the offline translator?" else "Replace the offline translator?"
-        } else "Replace damaged speech models?"
-        waitFor("visible Android dialog: "+title) { uiNode(root(),title)!=null }
     }
     private fun row(id:Long) = dm.query(DownloadManager.Query().setFilterById(id)).use { it.moveToFirst() }
     private fun runCase(t:Boolean,end:End) {
