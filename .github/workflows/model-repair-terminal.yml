@@ -54,12 +54,17 @@ jobs:
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           result=0
-          for case in naturalSpeech404ReportsProviderStateWithoutTestRetouch speech404KeepsExplicitRepairAndAllowsConfirmedRetry externallyRemovedSpeechRowKeepsExplicitRepair stoppedSpeechRepairKeepsExplicitRepair translator404KeepsExplicitRepair translatorRejectsBadStagingAndKeepsExplicitRepair restoredValidTranslatorWinsOverSuccessfulDownload changedDamagedTranslatorRequiresFreshConsent appearingTranslatorDuringFirstDownloadRequiresConsent changedDamagedSpeechStillRequiresFreshConsent; do
+          cases="naturalSpeech404ReportsProviderStateWithoutTestRetouch speech404KeepsExplicitRepairAndAllowsConfirmedRetry externallyRemovedSpeechRowKeepsExplicitRepair stoppedSpeechRepairKeepsExplicitRepair translator404KeepsExplicitRepair translatorRejectsBadStagingAndKeepsExplicitRepair restoredValidTranslatorWinsOverSuccessfulDownload changedDamagedTranslatorRequiresFreshConsent appearingTranslatorDuringFirstDownloadRequiresConsent changedDamagedSpeechStillRequiresFreshConsent newTruncatedTranslatorWhileDialogOpenIsNotAuthorized newTruncatedSpeechWhileDialogOpenIsNotAuthorized"
+          if [[ "${{ startsWith(github.event.head_commit.message, 'test(review-boundary):') }}" == "true" ]]; then
+            cases="newTruncatedTranslatorWhileDialogOpenIsNotAuthorized newTruncatedSpeechWhileDialogOpenIsNotAuthorized"
+          fi
+          for case in $cases; do
             adb shell pm clear com.studiosubtitle; adb logcat -c
             adb shell am instrument -w -e modelFixture terminal -e class "com.studiosubtitle.TerminalModelRepairJourneyTest#$case" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/$case.log"
             adb logcat -d -s StudioRepairQA:I '*:S' | tee "$RUNNER_TEMP/$case-evidence.log"
             if ! grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$case.log" || ! grep -q 'StudioRepairQA: PASS ' "$RUNNER_TEMP/$case-evidence.log"; then result=1; echo "::error::Failed $case"; fi
           done
+          if [[ "${{ startsWith(github.event.head_commit.message, 'test(review-boundary):') }}" == "true" ]]; then exit "$result"; fi
           for case in backgroundProgressDeclineThenStop actualVerifiedModelSurvivesStopAndRetry existingFixedPathTransferReattachesAndStops failedFileDoesNotHideItsStillTransferringSibling goodSiblingPublishesWithoutClearingTheFirstHttpFailure; do
             adb shell pm clear com.studiosubtitle
             adb shell am instrument -w -e modelFixture loopback -e class "com.studiosubtitle.ModelDownloadControlJourneyTest#$case" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/$case.log"

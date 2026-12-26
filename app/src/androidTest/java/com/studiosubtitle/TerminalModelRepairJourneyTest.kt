@@ -38,7 +38,7 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
     @get:Rule val ui = createEmptyComposeRule()
     private val dm get() = app.getSystemService(DownloadManager::class.java)
     private val prefs get() = app.getSharedPreferences("studio_model_downloads_v1",Context.MODE_PRIVATE)
-    private enum class End { HTTP, REMOVED, STOP, BAD_BODY, VALID_SWAP, INVALID_SWAP, MISSING_THEN_BAD, NATURAL_HTTP }
+    private enum class End { HTTP, REMOVED, STOP, BAD_BODY, VALID_SWAP, INVALID_SWAP, MISSING_THEN_BAD, NATURAL_HTTP, DIALOG_SWAP }
     private class Gate : Closeable {
         val paths = CopyOnWriteArrayList<String>()
         private val responses = LinkedBlockingQueue<Pair<Int,ByteArray>>()
@@ -96,8 +96,8 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
         val pin=if(t) translator else speech; val path=if(t) "/translator" else "/speech"
         val file=File(store.models,pin.name)
         val good=ByteArray(pin.bytes.toInt()){if(t) 84 else 83}
-        val old=good.clone().also{it[it.lastIndex]=1}
-        val different=good.clone().also{it[0]=2}
+        val old=(if(end==End.DIALOG_SWAP) good.copyOf(1201) else good.clone()).also{it[it.lastIndex]=1}
+        val different=(if(end==End.DIALOG_SWAP) good.copyOf(1331) else good.clone()).also{it[0]=2}
         val missing=end==End.MISSING_THEN_BAD
         val vadBytes=ByteArray(vad.bytes.toInt()){86}
         File(store.models,vad.name).writeBytes(vadBytes)
@@ -129,12 +129,31 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
             waitFor("project listed"){vm.state.value.projects.any{it.id==p.id}}
             ui.onNodeWithContentDescription("Open latest project").performClick()
             waitFor("normal editor with saved tracks"){vm.state.value.active?.id==p.id && !vm.state.value.running && vm.state.value.englishStale}
-            if(!missing) {
+            if(!missing && end!=End.DIALOG_SWAP) {
                 action(t)
                 waitFor("first on-demand pin check"){!vm.state.value.running && vm.state.value.error.orEmpty().contains("integrity check",true) && damage()}
             }
             kept(); assertEquals(emptyList<String>(),server.paths.toList())
-            prompt(t,missing); confirm()
+            prompt(t,missing)
+            if(end==End.DIALOG_SWAP) {
+                // Both nonempty truncated copies independently need repair. Change which one is
+                // present after the dialog is visible, before the real confirmation click.
+                val donor=File.createTempFile("new-dialog-file-",".model",store.models)
+                donor.writeBytes(different); val inode=Os.lstat(donor.path).st_ino;assertTrue(donor.renameTo(file))
+                server.reply(200,good) // a stale approval must not even start this GET
+                confirm()
+                waitFor("stale review refused or stale request observed") {
+                    !vm.state.value.downloading && (vm.state.value.error!=null || server.paths.isNotEmpty())
+                }
+                Log.i("StudioRepairQA","DIALOG "+path+" GETs="+server.paths.size+" kept="+file.readBytes().contentEquals(different)+" error="+vm.state.value.error)
+                assertTrue("Must require review of the changed file, not replace it: "+vm.state.value.error,vm.state.value.error.orEmpty().contains("changed",true))
+                assertEquals(emptyList<String>(),server.paths.toList());assertEquals(inode,Os.lstat(file.path).st_ino)
+                assertArrayEquals(different,file.readBytes());kept();assertTrue(damage())
+                prompt(t);click("Not now")
+                Log.i("StudioRepairQA","PASS DIALOG_SWAP "+path+" GETs=0; changed truncated copy kept until a new repair choice.")
+                return
+            }
+            confirm()
             waitFor("actual GET, tracked OS ID and attached observer"){server.paths.toList()==listOf(path) && prefs.getLong(pin.name,-1)>=0 && vm.state.value.stage.startsWith("Downloading ")}
             val id=prefs.getLong(pin.name,-1);assertTrue(row(id))
             val natural=local()
@@ -203,6 +222,8 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
             Log.i("StudioRepairQA","PASS "+end+" "+path+" GETs="+server.paths.size+"; retained model/authorization, raw/edit/English/audio and row cleanup verified.")
         } }
     }
+    @Test fun newTruncatedTranslatorWhileDialogOpenIsNotAuthorized() = runCase(true,End.DIALOG_SWAP)
+    @Test fun newTruncatedSpeechWhileDialogOpenIsNotAuthorized() = runCase(false,End.DIALOG_SWAP)
     @Test fun speech404KeepsExplicitRepairAndAllowsConfirmedRetry() = runCase(false,End.HTTP)
     @Test fun externallyRemovedSpeechRowKeepsExplicitRepair() = runCase(false,End.REMOVED)
     @Test fun stoppedSpeechRepairKeepsExplicitRepair() = runCase(false,End.STOP)
