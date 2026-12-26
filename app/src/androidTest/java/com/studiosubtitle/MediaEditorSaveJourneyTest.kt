@@ -115,6 +115,13 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
             ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue && store.loadCues(id) == revised }
             assertNew()
             ui.onNodeWithText("Retry save").assertDoesNotExist()
+            ui.onNodeWithContentDescription("Undo").assertIsEnabled().performClick()
+            ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue && vm.state.value.cues == prior }
+            assertOldBytes()
+            assertFalse("Undo must restore matching English", vm.state.value.englishStale)
+            ui.onNodeWithContentDescription("Redo").assertIsEnabled().performClick()
+            ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue && vm.state.value.cues == revised }
+            assertNew()
             privateCopy(scenario)
         }
     }
@@ -143,8 +150,52 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
             assertOldBytes()
             assertTrue("Cold reopen reported an uncommitted caption or stale translation",
                 vm.state.value.cues == prior && vm.state.value.englishTrack == track && !vm.state.value.englishStale)
+            ui.onNodeWithText("Retry save").assertIsDisplayed()
             removeFailure()
+            ui.onNodeWithText("Retry save").performClick()
+            ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue && vm.state.value.cues == revised }
+            assertNew()
             privateCopy(scenario)
+        }
+    }
+
+    @Test fun changedSavedTrackIsNotOverwrittenByAnOldRetry() {
+        seed()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openLatest(); startFailure()
+            ui.onNodeWithText("Retry save").assertIsDisplayed()
+            removeFailure()
+            val newer = listOf(prior[0], prior[1].copy(text = "Another edit."))
+            store.saveCues(id, newer, verify = true)
+            ui.onNodeWithText("Retry save").performClick()
+            ui.onNodeWithText("Saved subtitles changed").assertIsDisplayed()
+            ui.onNodeWithText("Retry save").assertDoesNotExist()
+            assertTrue("Retry replaced a newer committed revision", store.loadCues(id) == newer)
+            ui.onNodeWithText("Discard draft").performClick()
+            ui.waitUntil(15_000) { !vm.state.value.running && !vm.state.value.savingSubtitleCue && vm.state.value.cues == newer }
+            assertOthers()
+            assertTrue("English did not follow the version really on disk", vm.state.value.englishStale)
+        }
+    }
+
+    @Test fun failedRecoveryWriteWarnsThatDraftIsOnlyInMemory() {
+        seed()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openLatest()
+            val blocked = File(projects, "$id.media-edit.new")
+            assertTrue(blocked.mkdir())
+            val sentinel = File(blocked, "keep").apply { writeText("QA") }
+            ui.onNode(hasScrollToIndexAction()).performScrollToIndex(1)
+            ui.onNodeWithContentDescription("Edit cue 1").performScrollTo().performClick()
+            ui.onNode(hasSetTextAction()).performTextReplacement(revised[0].text)
+            ui.onNodeWithText("Save").performScrollTo().performClick()
+            ui.waitUntil(15_000) { vm.debugLogToCopy().contains("Saving media cue edits") || store.loadCues(id) != prior }
+            assertOldBytes()
+            ui.onNodeWithText("only in memory", substring = true).assertIsDisplayed()
+            assertTrue(sentinel.delete() && blocked.delete())
+            ui.onNodeWithText("Retry save").performClick()
+            ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue && vm.state.value.cues == revised }
+            assertNew()
         }
     }
 }
