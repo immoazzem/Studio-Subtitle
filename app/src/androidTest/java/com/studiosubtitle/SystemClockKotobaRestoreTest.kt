@@ -102,6 +102,7 @@ class SystemClockKotobaRestoreTest : ArchiveQaFixture() {
                 assertEquals(pin.bytes, file.length())
                 assertFalse(File(store.models, StudioPreset.AnimeQ5.model.name).exists())
                 assertTrue("Expected several intermediate copy percentages, observed " + percentages, percentages.size >= 3)
+                Log.i("StudioRealKotoba", "NORMAL-CLOCK copy verified: " + file.length() + " bytes; interior percentages=" + percentages.size + " range=" + percentages.first() + ".." + percentages.last())
                 val nextFrame = CountDownLatch(1)
                 inst.runOnMainSync { Choreographer.getInstance().postFrameCallback { nextFrame.countDown() } }
                 assertTrue("No real Android UI frame after multi-buffer copy", nextFrame.await(5, TimeUnit.SECONDS))
@@ -113,10 +114,24 @@ class SystemClockKotobaRestoreTest : ArchiveQaFixture() {
                     waitFor("No real Files window after completed restore", 25_000) {
                         inst.uiAutomation.rootInActiveWindow?.packageName?.toString()?.endsWith(".documentsui") == true
                     }
-                    assertTrue("Android did not accept Back", inst.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-                }
-                waitFor("Back did not return from Files to Studio", 15_000) {
-                    inst.uiAutomation.rootInActiveWindow?.packageName?.toString() == app.packageName
+                    // Files starts inside Downloads/StudioProjectQa. Back can traverse its
+                    // own folder stack before cancelling. Never press it over Studio itself.
+                    var presses = 0
+                    var nextBack = 0L
+                    val end = SystemClock.uptimeMillis() + 15_000
+                    while (SystemClock.uptimeMillis() < end) {
+                        val owner = inst.uiAutomation.rootInActiveWindow?.packageName?.toString()
+                        if (owner == app.packageName) break
+                        if (owner?.endsWith(".documentsui") == true && SystemClock.uptimeMillis() >= nextBack && presses < 6) {
+                            assertTrue("Android did not accept Back", inst.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+                            presses++
+                            nextBack = SystemClock.uptimeMillis() + 850
+                        }
+                        SystemClock.sleep(90)
+                    }
+                    assertEquals("Back did not return from Files after " + presses + " Files-only presses",
+                        app.packageName, inst.uiAutomation.rootInActiveWindow?.packageName?.toString())
+                    Log.i("StudioRealKotoba", "NORMAL-CLOCK Files cancelled after " + presses + " Files-only Back presses.")
                 }
                 assertEquals(pin.bytes, file.length())
                 Log.i("StudioRealKotoba", "PASS restored catalog pin " + pin.name +
