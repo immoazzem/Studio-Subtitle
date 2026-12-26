@@ -3,7 +3,7 @@ package com.studiosubtitle
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
-import android.view.KeyEvent
+import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -47,7 +47,10 @@ class SystemClockKotobaRestoreTest : ArchiveQaFixture() {
             if (root?.packageName?.toString() == app.packageName) {
                 var n = find(root) { it == label }
                 while (n != null) {
-                    if (n.isEnabled && n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+                    if (n.isEnabled && n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        Log.i("StudioRealKotoba", "NORMAL-CLOCK screen action: " + label)
+                        return
+                    }
                     n = n.parent
                 }
                 if (allowScroll && SystemClock.uptimeMillis() >= nextScroll) {
@@ -110,7 +113,7 @@ class SystemClockKotobaRestoreTest : ArchiveQaFixture() {
                     waitFor("No real Files window after completed restore", 25_000) {
                         inst.uiAutomation.rootInActiveWindow?.packageName?.toString()?.endsWith(".documentsui") == true
                     }
-                    inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    assertTrue("Android did not accept Back", inst.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
                 }
                 waitFor("Back did not return from Files to Studio", 15_000) {
                     inst.uiAutomation.rootInActiveWindow?.packageName?.toString() == app.packageName

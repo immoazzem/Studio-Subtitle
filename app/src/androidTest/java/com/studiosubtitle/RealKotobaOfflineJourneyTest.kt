@@ -25,11 +25,10 @@ import org.junit.runner.RunWith
 /** Exercises ordinary StudioApplication, actual SAF, media extraction and production CrispASR.
  * Pinned mode has no supplied transcript or model substitution. The separately labelled tiny
  * control uses known synthetic rows; it cannot qualify real-model inference. */
-@OptIn(ExperimentalTestApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class RealKotobaOfflineJourneyTest : ArchiveQaFixture() {
-    // Queue composition work rather than synchronously resuming a test frame on a model's IO thread.
-    @get:Rule val ui = createEmptyComposeRule(effectContext = kotlinx.coroutines.test.StandardTestDispatcher())
+    @get:Rule val ui = createEmptyComposeRule()
     private val speech get() = StudioPreset.KotobaQ5.model
     private val vad get() = StudioModels.vad
     private val tag = "StudioRealKotoba"
