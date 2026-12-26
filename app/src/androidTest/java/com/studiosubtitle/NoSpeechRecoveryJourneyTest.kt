@@ -407,4 +407,21 @@ class NoSpeechRecoveryJourneyTest {
         }
         Log.i("StudioSpeechQA","PASS stopped and inconclusive local reads did not reach a loader, mark a model corrupt, or request replacement.")
     }
+
+    @Test fun alteredVerifiedStagingCannotReplaceTheInstalledFile() {
+        fixtures();val pin=StudioModels.speech;val expected=installedSpeech.readBytes()
+        // Private test paths, same publication helper as actual Android Downloads. The body
+        // changes exactly the path that was hashed, before the last atomic-rename guard.
+        val stage=File(app.cacheDir,"speech-publish.part").apply { writeBytes(expected) }
+        val previous=File(app.cacheDir,"keep-installed").apply { writeText("previous installation") }
+        val publish=checkNotNull(StudioSpeechFiles.stagedPublisher(stage,pin))
+        stage.inputStream().use { VerifiedModelCopy.verify(it,pin.bytes,pin.sha) }
+        val changed=changed(expected,0)
+        File(app.cacheDir,"new-stage").apply{ writeBytes(changed);assertTrue(renameTo(stage)) }
+        assertFalse(publish(previous));assertEquals("previous installation",previous.readText())
+        assertArrayEquals(changed,stage.readBytes())
+        val link=File(app.cacheDir,"stage-link");android.system.Os.symlink(installedSpeech.path,link.path)
+        assertNull(StudioSpeechFiles.stagedPublisher(link,pin))
+        Log.i("StudioSpeechQA","PASS changed stage after checksum and symlink stage could not replace an installed file.")
+    }
 }

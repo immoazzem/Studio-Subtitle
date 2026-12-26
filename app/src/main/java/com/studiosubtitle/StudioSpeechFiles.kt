@@ -49,6 +49,20 @@ internal object StudioSpeechFiles {
     fun destinationToken(file: File): String? = try { stamp(file)?.toString() } catch(_:ErrnoException) {
         throw IOException("Could not identify the installed model safely. Check its storage.")
     }
+    /** Capture a non-link regular staging inode before hashing. This closure may only run after a
+     * successful digest and destination authorization. Renaming a replacement path is not allowed. */
+    fun stagedPublisher(staged: File, pin: StudioModels.Model): ((File) -> Boolean)? {
+        val first = try { stamp(staged) } catch (_: ErrnoException) { null }
+        if (first == null || !regular(first,pin)) return null
+        return { destination ->
+            if (!same(staged,first)) false
+            else {
+                if (!staged.renameTo(destination)) throw IOException("Could not install the verified model.")
+                true
+            }
+        }
+    }
+
     private class Held(val fd: ParcelFileDescriptor, val named: File, val stamp: Stamp): Closeable {
         fun current() {
             if(!same(named,stamp) || Os.fstat(fd.fileDescriptor).stamp()!=stamp) changed()
@@ -100,7 +114,7 @@ internal object StudioSpeechFiles {
     }
     private fun cleanup(dir:File) {
         dir.listFiles().orEmpty().forEach { link ->
-            if(runCatching{ OsConstants.S_ISLNK(Os.lstat(link.path).st_mode) }.getOrDefault(false)) runCatching{ Os.unlink(link.path) }
+            if(runCatching{ OsConstants.S_ISLNK(Os.lstat(link.path).st_mode) }.getOrDefault(false)) runCatching{ Files.deleteIfExists(link.toPath()) }
         }
         dir.delete() // A nonempty directory is not recursively deleted.
     }

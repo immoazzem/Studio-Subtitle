@@ -39,15 +39,17 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         checkStop: () -> Unit,
         report: (String, Float?) -> Unit
     ) {
-        checkStop()
+        val worker = currentCoroutineContext()
+        val checkTransfer = { worker.ensureActive(); checkStop() }
+        checkTransfer()
         var firstFailure: Exception? = null
         if (!continueOnly) {
-            try { enqueueMissing(models, replace, checkStop) }
+            try { enqueueMissing(models, replace, checkTransfer) }
             catch (c: CancellationException) { throw c }
             catch (e: Exception) { firstFailure = e } // A previous enqueue may already have succeeded.
         }
         for (model in models) {
-            try { observe(model, checkStop, report) }
+            try { observe(model, checkTransfer, report) }
             catch (c: CancellationException) { throw c }
             catch (e: Exception) {
                 // Android enqueues the selected set together. A failed file must not detach the
@@ -82,7 +84,8 @@ internal class StudioModelTransfer(private val context: Context, private val dir
             when (row.status) {
                 DownloadManager.STATUS_SUCCESSFUL -> {
                     report("Verifying " + label, null)
-                    val ok = verify(staged, model, checkStop)
+                    val publish = StudioSpeechFiles.stagedPublisher(staged,model)
+                    val ok = publish != null && verify(staged, model, checkStop)
                     checkStop()
                     if (!ok) {
                         forget(model, id)
@@ -100,7 +103,10 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                         }
                     }
                     checkStop()
-                    check(staged.renameTo(destination)) { "Could not save the verified " + label + "." }
+                    if (publish?.invoke(destination) != true) {
+                        forget(model,id)
+                        error(label + " staging changed after verification. The installed file was kept.")
+                    }
                     if (model == StudioTranslationModel.file) StudioInstalledTranslation.published(destination)
                     forget(model, id)
                     report(label + " is ready", 1f)
@@ -153,7 +159,15 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                 if (old == null || old.status == DownloadManager.STATUS_FAILED) {
                     forget(model, prior)
                     true
-                } else false
+                } else {
+                    // A fresh explicit choice can authorize an already-running Android row,
+                    // including one started by an older app. A restored observer cannot do this.
+                    if (model.name in replace && model != StudioTranslationModel.file) {
+                        val approved = StudioSpeechFiles.destinationToken(File(directory,model.name))
+                        check(preferences.edit().putString(repairKey(model),approved).commit()) { "Could not record the repair choice." }
+                    }
+                    false
+                }
             }
         }
         if (pending.isEmpty()) return
