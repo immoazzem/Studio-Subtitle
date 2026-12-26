@@ -6,12 +6,13 @@ from pathlib import Path
 
 modes = {
     "refs/heads/qa/pipeline-live-cues": [("speech", "whisper-turbo-q8.bin"), ("vad", "firered-vad.gguf")],
+    "refs/heads/qa/queue-process-recovery": [("speech", "whisper-turbo-q8.bin"), ("vad", "firered-vad.gguf")],
     # Keep the production FireRed descriptor and bytes; only the unused ASR is a placeholder.
     "refs/heads/qa/no-speech-recovery": [("speech", "whisper-turbo-q8.bin")],
 }
 mode = modes.get(os.getenv("GITHUB_REF"))
 if os.getenv("GITHUB_ACTIONS") != "true" or mode is None:
-    raise SystemExit("Only for the isolated Pipeline and no-speech QA workflows")
+    raise SystemExit("Only for the isolated Pipeline and recovery QA workflows")
 src = Path("app/src/main/java/com/studiosubtitle/StudioJobs.kt")
 source = src.read_text()
 for key, name in mode:
