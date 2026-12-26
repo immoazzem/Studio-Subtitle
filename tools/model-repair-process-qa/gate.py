@@ -25,17 +25,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200);self.send_header('Content-Length',str(len(data)));self.end_headers()
             self.wfile.write(data);return
         if case.endswith('http'):
-            for _ in range(1500):
+            # Keep the socket live without completing the headers; Android sees the real 404
+            # only after the host's chosen boundary, not an unrelated read-timeout.
+            self.wfile.write(b'HTTP/1.0 404 Not Found\r\n');self.wfile.flush()
+            for i in range(200):
                 if release.exists(): break
-                time.sleep(.1)
-            self.send_error(404);(base/'sent').touch();return
+                self.wfile.write(('X-QA-Wait-%d: 1\r\n'%i).encode());self.wfile.flush();time.sleep(1)
+            self.wfile.write(b'Content-Length: 0\r\nConnection: close\r\n\r\n');self.wfile.flush()
+            (base/'sent').touch();return
         self.send_response(200); self.send_header('Content-Type','application/octet-stream')
-        self.send_header('Content-Length',str(size)); self.send_header('Connection','close');self.end_headers()
-        self.wfile.write(body[:65536]);self.wfile.flush();print('MODEL_FIRST_CHUNK',case,flush=True)
-        for _ in range(1500):
+        self.send_header('Content-Length',str(size)); self.send_header('ETag','"controlled-model"')
+        self.send_header('Connection','close');self.end_headers()
+        offset=65536
+        self.wfile.write(body[:offset]);self.wfile.flush();print('MODEL_FIRST_CHUNK',case,flush=True)
+        for _ in range(200):
             if release.exists(): break
-            time.sleep(.1)
+            self.wfile.write(body[offset:offset+512]);self.wfile.flush();offset+=512;time.sleep(1)
         print('MODEL_GATE_RELEASE',case,release.exists(),flush=True)
-        self.wfile.write(body[65536:]);self.wfile.flush();(base/'sent').touch();print('MODEL_COMPLETE',case,flush=True)
+        self.wfile.write(body[offset:]);self.wfile.flush();(base/'sent').touch();print('MODEL_COMPLETE',case,flush=True)
 class Server(ThreadingHTTPServer): allow_reuse_address=True
 Server(('127.0.0.1',37371),Handler).serve_forever()

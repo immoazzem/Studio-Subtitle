@@ -19,7 +19,7 @@ diagnose(){
 trap 'diagnose "$LINENO"' ERR
 trap 'if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; fi; adb reverse --remove tcp:37371 >/dev/null || true' EXIT
 result=0
-cases=(enqueue-gap speech-done translator-live speech-changed translator-valid speech-http translator-body enqueue-changed before-enqueue)
+cases=(enqueue-gap speech-done translator-live speech-changed translator-valid speech-http translator-body enqueue-changed enqueue-http before-enqueue)
 if [[ "${REPAIR_QA_ONLY_PROBE:-}" == 1 ]]; then cases=(enqueue-gap before-enqueue speech-done); fi
 for case in "${cases[@]}"; do
   current="$case"; echo "BEGIN $case"; dir="$RUNNER_TEMP/repair-death-$case"; mkdir -p "$dir"

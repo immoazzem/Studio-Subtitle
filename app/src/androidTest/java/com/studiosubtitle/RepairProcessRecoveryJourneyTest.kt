@@ -62,22 +62,27 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
         assertEquals(project(),store.projects().single{it.id==project().id})
     }
     private fun damage()=if(translation) vm.state.value.translationModelDamaged else pin.name in vm.state.value.damagedSpeechModels
-    private data class Row(val id:Long,val status:Int,val local:String)
+    private data class Row(val id:Long,val status:Int,val local:String,val reason:Int)
     private fun rows():List<Row> {
         val all=mutableListOf<Row>()
         dm.query(DownloadManager.Query()).use { c->
             while(c.moveToNext()) if(c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI))==pin.url)
                 all+=Row(c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)),c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
-                    c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)).orEmpty())
+                    c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)).orEmpty(),c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)))
         };return all
     }
     private fun fixture() {
-        assumeTrue(case in setOf("speech-done","translator-live","speech-changed","translator-valid","speech-http","translator-body","enqueue-gap","enqueue-changed","before-enqueue"))
+        assumeTrue(case in setOf("speech-done","translator-live","speech-changed","translator-valid","speech-http","translator-body","enqueue-gap","enqueue-changed","enqueue-http","before-enqueue"))
         assertEquals("http://127.0.0.1:37371"+path,pin.url)
         assertTrue(pin.bytes in 100_000L..4_194_304L)
     }
     @Test fun startInEditorAndHoldForHostForceStop() {
-        fixture();target.writeBytes(old());File(store.models,StudioModels.vad.name).writeBytes(ByteArray(4*1024*1024){86})
+        fixture()
+        // Clearing package data does not necessarily clear DownloadProvider's independent DB.
+        // Clean only this isolated emulator's exact synthetic loopback source between cases.
+        val prior=rows().map{it.id};if(prior.isNotEmpty()) dm.remove(*prior.toLongArray())
+        require(rows().isEmpty()){"Prior synthetic OS rows were not cleared: "+rows()}
+        target.writeBytes(old());File(store.models,StudioModels.vad.name).writeBytes(ByteArray(4*1024*1024){86})
         if(translation) File(store.models,StudioModels.speech.name).writeBytes(ByteArray(4*1024*1024){83})
         source().writeBytes(audio());val p=project()
         store.save(p);store.audioFile(p).writeBytes(audio());store.saveRawJapanese(p.id,before);store.saveCues(p.id,edited,true);store.saveEnglish(p.id,english)
@@ -96,7 +101,7 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
             waitFor("editor"){vm.state.value.active?.id==p.id && vm.state.value.englishStale && !vm.state.value.running}
             action(translation)
             waitFor("on-demand mismatch"){!vm.state.value.running && damage() && vm.state.value.error.orEmpty().contains("integrity check",true)}
-            assertEquals(emptyList<String>(),requests());prompt(translation)
+            assertEquals(emptyList<String>(),requests());kept();assertTrue("old bytes before consent",target.readBytes().contentEquals(old()));prompt(translation)
             click(if(translation) "Replace model" else "Replace model files")
             if(cache("boundary").isFile) waitFor("witnessed binder boundary"){cache("witness").isFile && cache("witness").readText()==cache("boundary").readText()}
             if(case=="before-enqueue"){ assertTrue(rows().isEmpty());assertTrue(requests().isEmpty());cache("id").writeText("-1") }
@@ -107,7 +112,7 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
                 cache("id").writeText(row.id.toString())
                 Log.i("StudioRepairDeathQA","LIVE "+case+" actual="+row.id+" recorded="+prefs.getLong(pin.name,-1)+" uri="+row.local)
             }
-            assertArrayEquals(old(),target.readBytes());kept()
+            assertEquals(cache("inode").readText().toLong(),inode(target))
             cache("ready").writeText(Process.myPid().toString())
             SystemClock.sleep(100_000);fail("QA host did not force-stop live app")
         }
@@ -141,7 +146,7 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
         val swapped=case.endsWith("changed") || case.endsWith("valid")
         val expectedInode=cache(if(swapped) "donor-inode" else "inode").readText().toLong()
         assertEquals(expectedInode,inode(target))
-        assertArrayEquals(if(case.endsWith("changed")) other() else if(case.endsWith("valid")) good() else old(),target.readBytes());kept()
+        assertTrue("cold target bytes before launching Studio",target.readBytes().contentEquals(if(case.endsWith("changed")) other() else if(case.endsWith("valid")) good() else old()));kept()
         ActivityScenario.launch(MainActivity::class.java).use {
             if(case=="translator-live"){
                 waitFor("same live repair"){vm.state.value.downloading && vm.state.value.stage.startsWith("Downloading ") && prefs.getLong(pin.name,-1)==rowId}
@@ -160,11 +165,11 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
                 val expected=when{case.endsWith("changed")->"changed";case.endsWith("http")->"HTTP 404";case.endsWith("body")->"verification";else->"not start"}
                 assertTrue("No actionable terminal decision for "+case+": "+s.error,s.error.orEmpty().contains(expected,true))
                 assertTrue("retained mismatch must offer fresh repair",damage());assertEquals(expectedInode,inode(target))
-                assertArrayEquals(if(case.endsWith("changed")) other() else old(),target.readBytes())
+                assertTrue("exact retained target",target.readBytes().contentEquals(if(case.endsWith("changed")) other() else old()))
                 click("Open latest project",description=true);waitFor("editor reopened"){vm.state.value.active?.id==project().id && !vm.state.value.running}
                 prompt(translation);click("Not now");assertFalse(vm.state.value.downloading)
             } else {
-                assertNull(s.error,s.error);assertArrayEquals(good(),target.readBytes())
+                assertNull(s.error,s.error);assertTrue("verified installed bytes",target.readBytes().contentEquals(good()))
                 if(case=="translator-valid") assertEquals("valid local donor wins",expectedInode,inode(target))
                 else assertNotEquals("staged replacement installed",expectedInode,inode(target))
                 assertTrue(if(translation) s.translationModelCanCheck else s.modelsReady)
