@@ -67,3 +67,7 @@ jobs:
             grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$case.log"
             adb logcat -d -s StudioRepairQA:I '*:S' | grep 'StudioRepairQA: PASS '
           done
+
+          adb shell pm clear com.studiosubtitle
+          adb shell am instrument -w -e modelFixture loopback -e class 'com.studiosubtitle.ModelDownloadControlJourneyTest#existingFixedPathTransferReattachesAndStops' com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/legacy-reattach.log"
+          grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/legacy-reattach.log"

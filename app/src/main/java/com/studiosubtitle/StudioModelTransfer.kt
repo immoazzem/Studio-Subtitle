@@ -19,6 +19,9 @@ import kotlinx.coroutines.ensureActive
  * Cancelling the observer or destroying the Activity does not remove the system job.
  */
 internal class StudioModelTransfer(private val context: Context, private val directory: File) {
+    // A positive ID belongs to Android. This marker and its per-request identity are committed
+    // before the binder call, so process death on either side of enqueue is distinguishable.
+    private companion object { const val AWAITING_ANDROID_ID = -2L }
     private val downloads = context.getSystemService(DownloadManager::class.java)
     private val preferences = context.getSharedPreferences("studio_model_downloads_v1", Context.MODE_PRIVATE)
     private data class Row(val status: Int, val reason: Int, val bytes: Long)
@@ -67,7 +70,9 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         currentCoroutineContext().ensureActive()
         checkStop()
         val destination = File(directory, model.name)
-        val id = preferences.getLong(model.name, -1)
+        val id = trackedId(model)
+        if (id == AWAITING_ANDROID_ID)
+            return finishFailure(model, id, checkStop, "Android did not start the " + label(model) + " transfer")
         if (id < 0) return
         val label = label(model)
         val staged = stagedFile(model)
@@ -157,10 +162,10 @@ internal class StudioModelTransfer(private val context: Context, private val dir
 
     private fun enqueueMissing(models: List<StudioModels.Model>, replace: Map<String,String>, checkStop: () -> Unit) {
         val pending = models.filterNot { installed(it, checkStop) }.filter { model ->
-            val prior = preferences.getLong(model.name, -1)
-            if (prior < 0) true
+            val prior = trackedId(model)
+            if (prior == -1L) true
             else {
-                val old = lookup(prior)
+                val old = if (prior == AWAITING_ANDROID_ID) null else lookup(prior)
                 if (old == null || old.status == DownloadManager.STATUS_FAILED) {
                     !finishUnpublished(model, prior, checkStop)
                 } else {
@@ -189,17 +194,57 @@ internal class StudioModelTransfer(private val context: Context, private val dir
             val staged = File(directory, model.name + "." + token + ".part")
             val request = DownloadManager.Request(Uri.parse(model.url))
                 .setTitle("Studio Subtitle: " + label(model))
-                .setDescription("Download continues if you leave the app")
+                .setDescription(transferDescription(token))
                 .setMimeType("application/octet-stream")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationUri(Uri.fromFile(staged))
+            // Publish the *specific* user's choice before asking a different system service to
+            // accept it. Cold recovery only looks for that request; it never issues another GET.
+            check(preferences.edit().putLong(model.name, AWAITING_ANDROID_ID).putString(stageKey(model), token)
+                .putString(sourceKey(model), model.url).putString(repairKey(model), before).commit()) {
+                "Could not record the model download choice. No download was started."
+            }
             val id = downloads.enqueue(request)
-            if (!preferences.edit().putLong(model.name, id).putString(stageKey(model), token)
-                    .putString(repairKey(model), before).commit()) {
-                downloads.remove(id)
-                error("Could not save the model download state.")
+            // If this write fails (or this process dies), the durable preparation is sufficient
+            // to find the existing system job without cancelling or duplicating it.
+            check(preferences.edit().putLong(model.name, id).commit()) {
+                "Android accepted the model download. Reopen Studio to check its progress."
             }
         }
+    }
+
+    private fun sourceKey(model: StudioModels.Model) = "request-source:" + model.name
+    private fun transferDescription(token: String) = "Download continues if you leave the app. Ref: " + token
+
+    /** The ordinary/legacy path is still one preference read. Only an interrupted enqueue scans
+     * this app's DownloadManager rows on the worker. The URL or filename alone is not an ID:
+     * another request can have the same URL, and a genuine failed row may have no local URI. */
+    private fun trackedId(model: StudioModels.Model): Long {
+        val stored = preferences.getLong(model.name, -1)
+        if (stored != AWAITING_ANDROID_ID) return stored
+        val token = checkNotNull(preferences.getString(stageKey(model), null)) { "Missing Android transfer reference." }
+        val source = checkNotNull(preferences.getString(sourceKey(model), null)) { "Missing Android transfer source." }
+        val expectedUri = Uri.fromFile(stagedFile(model)) // validates the journal's UUID/path
+        val description = transferDescription(token)
+        var matched: Long? = null
+        checkNotNull(downloads.query(DownloadManager.Query())) { "Android Downloads did not return a transfer status." }.use { c ->
+            val desc = c.getColumnIndexOrThrow(DownloadManager.COLUMN_DESCRIPTION)
+            val uri = c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI)
+            val local = c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)
+            val id = c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
+            while (c.moveToNext()) {
+                if (c.getString(desc) != description) continue
+                val destination = c.getString(local)
+                check(matched == null && c.getString(uri) == source &&
+                    (destination.isNullOrEmpty() || Uri.parse(destination) == expectedUri)) {
+                    "Android could not uniquely identify the interrupted model transfer. The installed file was kept; no new download was started."
+                }
+                matched = c.getLong(id)
+            }
+        }
+        val found = matched ?: return AWAITING_ANDROID_ID
+        check(preferences.edit().putLong(model.name, found).commit()) { "Could not save the recovered Android transfer ID." }
+        return found
     }
 
     private fun repairKey(model: StudioModels.Model) = "replace:" + model.name
@@ -215,7 +260,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     }
 
     private fun clearRecord(model: StudioModels.Model) {
-        check(preferences.edit().remove(model.name).remove(stageKey(model)).remove(repairKey(model)).commit()) {
+        check(preferences.edit().remove(model.name).remove(stageKey(model)).remove(repairKey(model)).remove(sourceKey(model)).commit()) {
             "Could not update the model download state."
         }
     }
@@ -229,8 +274,10 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     // final filename. Confirm removal before forgetting the ID, even if Android removed it first.
     private fun removeUnpublished(model: StudioModels.Model, id: Long) {
         val staged = stagedFile(model)
-        downloads.remove(id)
-        check(lookup(id) == null) { "Android still lists the selected transfer." }
+        if (id != AWAITING_ANDROID_ID) {
+            downloads.remove(id)
+            check(lookup(id) == null) { "Android still lists the selected transfer." }
+        }
         check(!staged.exists() || staged.delete() || !staged.exists()) { "The temporary file still exists." }
     }
 
@@ -277,9 +324,9 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         val removed = mutableListOf<StudioModels.Model>()
         var unconfirmed = 0
         for (model in models.distinctBy { it.name }) {
-            val id = preferences.getLong(model.name, -1)
-            if (id < 0) continue
             try {
+                val id = trackedId(model)
+                if (id == -1L) continue
                 removeUnpublished(model, id)
                 removed += model
             } catch (_: Exception) { unconfirmed++ } // keep failed records for retry; try every other row

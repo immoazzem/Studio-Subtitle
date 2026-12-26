@@ -176,7 +176,7 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
             }
             assertEquals("Retire only the selected Android row",listOfNotNull(neighbor),rows().map{it.id})
             if(neighbor!=null) assertArrayEquals(neighborBody,neighborFile.readBytes())
-            assertFalse(prefs.contains(pin.name));assertFalse(prefs.contains("stage:"+pin.name));assertFalse(prefs.contains("replace:"+pin.name))
+            assertFalse(prefs.contains(pin.name));assertFalse(prefs.contains("stage:"+pin.name));assertFalse(prefs.contains("replace:"+pin.name));assertFalse(prefs.contains("request-source:"+pin.name))
             assertFalse("staging leftovers",store.models.listFiles().orEmpty().any{it.name.endsWith(".part")});kept()
             assertEquals(if(neighbor!=null) listOf(path+"#neighbor") else listOf(path),requests())
             Log.i("StudioRepairDeathQA","PASS "+case+" pid="+cache("ready").readText()+"->"+Process.myPid()+" osRow="+rowId+
