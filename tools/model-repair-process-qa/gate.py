@@ -17,8 +17,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/qa-count':
             log=base/'requests';d=log.read_bytes() if log.exists() else b''
             self.send_response(200);self.send_header('Content-Length',str(len(d)));self.end_headers();self.wfile.write(d);return
+        neighbor=self.headers.get('X-Studio-QA-Neighbor')=='independent'
+        with (base/'requests').open('a') as f: print(self.path+('#neighbor' if neighbor else ''),file=f)
         if self.path!=path: self.send_error(400);return
-        with (base/'requests').open('a') as f: print(self.path,file=f)
+        if neighbor:
+            data=b'Unrelated QA download, same URL but a different row and destination'
+            self.send_response(200);self.send_header('Content-Length',str(len(data)));self.end_headers()
+            self.wfile.write(data);return
         if case.endswith('http'):
             for _ in range(1500):
                 if release.exists(): break
@@ -26,10 +31,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404);(base/'sent').touch();return
         self.send_response(200); self.send_header('Content-Type','application/octet-stream')
         self.send_header('Content-Length',str(size)); self.send_header('Connection','close');self.end_headers()
-        self.wfile.write(body[:65536]);self.wfile.flush()
+        self.wfile.write(body[:65536]);self.wfile.flush();print('MODEL_FIRST_CHUNK',case,flush=True)
         for _ in range(1500):
             if release.exists(): break
             time.sleep(.1)
-        self.wfile.write(body[65536:]);self.wfile.flush();(base/'sent').touch()
+        print('MODEL_GATE_RELEASE',case,release.exists(),flush=True)
+        self.wfile.write(body[65536:]);self.wfile.flush();(base/'sent').touch();print('MODEL_COMPLETE',case,flush=True)
 class Server(ThreadingHTTPServer): allow_reuse_address=True
 Server(('127.0.0.1',37371),Handler).serve_forever()

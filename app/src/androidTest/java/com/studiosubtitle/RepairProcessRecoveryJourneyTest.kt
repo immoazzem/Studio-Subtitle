@@ -121,10 +121,23 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
             val awaiting=if(case=="translator-live") DownloadManager.STATUS_RUNNING else if(case.endsWith("http")) DownloadManager.STATUS_FAILED else DownloadManager.STATUS_SUCCESSFUL
             val end=SystemClock.elapsedRealtime()+25_000
             while(rows().singleOrNull()?.let{it.id==rowId && it.status==awaiting}!=true && SystemClock.elapsedRealtime()<end) SystemClock.sleep(50)
+            Log.i("StudioRepairDeathQA","COLD "+case+" originalID="+rowId+" rowsBeforeWorker="+rows()+" GETs="+requests())
             assertEquals("expected original real Android row",listOf(rowId),rows().map{it.id})
             assertEquals("OS status before normal app reopened",awaiting,rows().single().status)
             assertEquals(listOf(path),requests())
         }
+        // A same-URL OS row is not the interrupted choice. Keep its ID and bytes untouched.
+        // Only this independently identified control may make its own GET in the pre-enqueue case.
+        val neighborFile=File(store.models,"qa-independent-transfer.bin")
+        val neighborBody="Unrelated QA download, same URL but a different row and destination".toByteArray()
+        val neighbor=if(case=="before-enqueue") {
+            val id=dm.enqueue(DownloadManager.Request(Uri.parse(pin.url)).setTitle("Independent QA download")
+                .addRequestHeader("X-Studio-QA-Neighbor","independent").setDestinationUri(Uri.fromFile(neighborFile)))
+            val until=SystemClock.elapsedRealtime()+20_000
+            while(rows().singleOrNull()?.let{it.id==id && it.status==DownloadManager.STATUS_SUCCESSFUL}!=true && SystemClock.elapsedRealtime()<until) SystemClock.sleep(40)
+            assertEquals(id,rows().single().id);assertArrayEquals(neighborBody,neighborFile.readBytes())
+            assertEquals(listOf(path+"#neighbor"),requests());id
+        } else null
         val swapped=case.endsWith("changed") || case.endsWith("valid")
         val expectedInode=cache(if(swapped) "donor-inode" else "inode").readText().toLong()
         assertEquals(expectedInode,inode(target))
@@ -156,12 +169,13 @@ class RepairProcessRecoveryJourneyTest : RepairScreenFixture() {
                 else assertNotEquals("staged replacement installed",expectedInode,inode(target))
                 assertTrue(if(translation) s.translationModelCanCheck else s.modelsReady)
             }
-            assertTrue("Android transfer row not retired",rows().isEmpty())
+            assertEquals("Retire only the selected Android row",listOfNotNull(neighbor),rows().map{it.id})
+            if(neighbor!=null) assertArrayEquals(neighborBody,neighborFile.readBytes())
             assertFalse(prefs.contains(pin.name));assertFalse(prefs.contains("stage:"+pin.name));assertFalse(prefs.contains("replace:"+pin.name))
             assertFalse("staging leftovers",store.models.listFiles().orEmpty().any{it.name.endsWith(".part")});kept()
-            assertEquals(if(case=="before-enqueue") emptyList<String>() else listOf(path),requests())
+            assertEquals(if(neighbor!=null) listOf(path+"#neighbor") else listOf(path),requests())
             Log.i("StudioRepairDeathQA","PASS "+case+" pid="+cache("ready").readText()+"->"+Process.myPid()+" osRow="+rowId+
-                " GETs="+requests().size+"; verified bytes, inode, no duplicate or leftover, project tracks and audio intact.")
+                " StudioGETs="+requests().count{it==path}+" unrelatedGETs="+requests().count{it.endsWith("#neighbor")}+"; verified bytes, inode, no duplicate or leftover, project tracks and audio intact.")
         }
     }
 }
