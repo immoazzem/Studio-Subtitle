@@ -92,7 +92,7 @@ jobs:
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           result=0
-          for case in stopInsideCpuNodeThenReuseWorker pauseHomeResumeThenStopInsideCpuNode; do
+          for case in stopInsideCpuNodeThenReuseWorker pauseHomeResumeThenStopInsideCpuNode stopWhileCpuIsPausedWithoutResume; do
             adb shell pm clear com.studiosubtitle
             adb shell run-as com.studiosubtitle mkdir -p cache/native-stop-qa
             write_private() { adb shell -T "run-as com.studiosubtitle sh -c 'cat > cache/native-stop-qa/$1'" < "$2"; }

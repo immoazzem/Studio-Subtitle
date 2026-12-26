@@ -55,7 +55,7 @@ class NativeWhisperStopJourneyTest {
         ui.onNodeWithContentDescription("Project tools").performClick()
         tap("Transcribe again"); tap("Run again")
     }
-    private fun scenario(pauseFirst:Boolean) {
+    private fun scenario(pauseFirst:Boolean, stopWhilePaused:Boolean=false) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("nativeStopFixture")=="tensor-free")
         assertEquals("x86_64",Build.SUPPORTED_ABIS.first())
         assertEquals("https://fixture.invalid/empty-whisper",StudioModels.speech.url)
@@ -93,20 +93,32 @@ class NativeWhisperStopJourneyTest {
                     ui.onNodeWithText("Paused").assertIsDisplayed(); assertNull(value("node2-1")); assertNull(value("result-1"))
                     assertTrue(ins.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
                     await("launcher foreground"){ins.uiAutomation.rootInActiveWindow?.packageName?.toString()?.let{it!=app.packageName}==true}
+                    SystemClock.sleep(250) // Exclude launcher-transition work from the pause sample.
+                    val t=SystemClock.elapsedRealtime();val cpu=android.os.Process.getElapsedCpuTime()
+                    SystemClock.sleep(2200)
+                    val wall=SystemClock.elapsedRealtime()-t;val spent=android.os.Process.getElapsedCpuTime()-cpu
+                    Log.i("StudioCpuStopQA","Paused app in background: process CPU "+spent+" ms / wall "+wall+" ms")
+                    assertTrue("An acknowledged Pause must not keep even half a CPU core spinning: "+spent+" CPU ms / "+wall+" wall ms",spent*2<wall)
                     app.startActivity(requireNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     await("activity returned"){ins.uiAutomation.rootInActiveWindow?.packageName?.toString()==app.packageName}
                     ui.onNodeWithText("Paused").assertIsDisplayed(); assertNull(value("node2-1")); assertTrue(held()>=2)
-                    tap("Resume");await("resumed real CPU reached a second computed node"){value("node2-1")==2}
+                    if(!stopWhilePaused) {
+                        tap("Resume");await("resumed real CPU reached a second computed node"){value("node2-1")==2}
+                    }
                 } else release(2)
-                tap("Stop");await("pending stop before CPU may return"){vm.state.value.jobControl==StudioJobControl.STOPPING}
-                ui.onNodeWithText("Stopping…").assertIsDisplayed();ui.onNodeWithText("Stop").assertIsNotEnabled()
-                assertTrue(vm.state.value.running);assertNull(value("closed-1"))
-                SystemClock.sleep(120)
-                val go=SystemClock.elapsedRealtime();release(if(pauseFirst)2 else 1)
+                val stopNode=if(pauseFirst && !stopWhilePaused)2 else 1
+                var go=SystemClock.elapsedRealtime()
+                tap("Stop")
+                if(!stopWhilePaused) {
+                    await("pending stop before CPU may return"){vm.state.value.jobControl==StudioJobControl.STOPPING}
+                    ui.onNodeWithText("Stopping…").assertIsDisplayed();ui.onNodeWithText("Stop").assertIsNotEnabled()
+                    assertTrue(vm.state.value.running);assertNull(value("closed-1"))
+                    SystemClock.sleep(120);go=SystemClock.elapsedRealtime();release(stopNode)
+                }
                 await("native abort or evidence it carried on after Stop",12_000){
                     value("aborted-1")!=null || (!pauseFirst && value("node2-1")!=null) || value("result-1")!=null }
                 assertEquals("ggml carried on after UI Stop without recording GGML_STATUS_ABORTED at the held CPU node",
-                    if(pauseFirst)2 else 1,value("aborted-1"))
+                    stopNode,value("aborted-1"))
                 await("actual native result, session close and worker cleanup"){value("closed-1")!=null && !vm.state.value.running}
                 assertTrue("Whisper must return an interrupted result",requireNotNull(value("result-1"))!=0)
                 assertEquals(value("aborted-1"),value("closed-1"))
@@ -117,7 +129,7 @@ class NativeWhisperStopJourneyTest {
                 assertEquals(previous,saved(project.id));assertEquals(wav,hash(disk.audioFile(project).readBytes()))
                 assertEquals(ja,disk.loadCues(project.id));assertEquals(en,disk.loadEnglish(project.id))
                 Log.i("StudioCpuStopQA","Actual ggml abort after node "+value("aborted-1")+", Whisper returned "+value("result-1")+
-                    ", close returned, both model descriptors released, saved audio/raw/edited/English unchanged; "+elapsed+" ms after releasing QA gate; pauseHomeResume="+pauseFirst)
+                    ", close returned, both model descriptors released, saved audio/raw/edited/English unchanged; "+elapsed+" ms after Stop/unblocking; pauseFirst="+pauseFirst+" stopWhilePaused="+stopWhilePaused)
                 if(!pauseFirst){
                     tap("Studio")
                     rerun()
@@ -131,4 +143,5 @@ class NativeWhisperStopJourneyTest {
     }
     @Test fun stopInsideCpuNodeThenReuseWorker() = scenario(false)
     @Test fun pauseHomeResumeThenStopInsideCpuNode() = scenario(true)
+    @Test fun stopWhileCpuIsPausedWithoutResume() = scenario(true,true)
 }
