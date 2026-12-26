@@ -49,6 +49,8 @@ Model downloads are separate. You can switch tabs or press Home and leave Androi
 
 ## Storage and privacy
 
+**Pipeline → Copy debug log** copies the latest pipeline report. If a later local file operation threw an error, the report also names the action, elapsed time and error category. It does not copy the provider’s error message, the selected file’s name or URI, or any subtitle text. Opening a valid file does not erase the report. [What the Android clipboard test covers](docs/QA-PIPELINE-COPY-DIAGNOSTICS.md).
+
 Source media stays where you picked it. Studio keeps working WAVs and projects in app-managed storage. Subtitle and manual audio exports use Android's file picker. Automatic video WAV saving uses Android's shared media library without broad storage access. Audio-only and subtitle-only imports do not make extra public audio copies. **Clear cached audio** removes the working WAV copies, not your exported files or subtitle edits.
 
 In **Pipeline → Model backups**, back up one model or all installed models to a shared folder such as **Downloads → Studio Models**, not the app's own folder. After reinstalling, use **Restore model files**; Studio checks each file before using it. **Model backups do not include projects, subtitle tracks, audio, or media.** For subtitle work in this QA branch, use **Export → Save project backup** to keep original Japanese, edited captions and saved English in one file. **Restore project backup** opens a new subtitle project without replacing existing projects. Audio and models stay separate. [Backup instructions and limits](docs/PORTABLE-SUBTITLE-PROJECT.md).
