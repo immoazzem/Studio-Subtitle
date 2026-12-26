@@ -101,11 +101,13 @@ class ModelDownloadControlJourneyTest {
             free.writeText((39L shl 20).toString())
             tap("Pipeline"); tap("Download selected models")
             val vm=(ctx.applicationContext as StudioApplication).studio
-            idle("actionable shortage") { vm.state.value.error.orEmpty().contains("Free at least 1 MiB") }
+            idle("actionable shortage") { !vm.state.value.downloading && vm.state.value.error.orEmpty().contains("Free at least 1 MiB") }
+            text(requireNotNull(vm.state.value.error))
             assertTrue(noUnfinished()); assertEquals(0,f.served("speech")+f.served("vad"))
             free.writeText((40L shl 20).toString())
+            tap("Studio"); tap("Pipeline"); tap("Download selected models")
+            idle("retry reached both Android rows") { id(0)>=0 && id(1)>=0 }
             f.limit("speech",64); f.limit("vad",64)
-            tap("Download selected models")
             idle("both verified outputs",32000) { models.all { File(dir,it.name).isFile } && noUnfinished() }
             models.forEachIndexed { i,m -> assertArrayEquals(payload(i),File(dir,m.name).readBytes()) }
         } }
