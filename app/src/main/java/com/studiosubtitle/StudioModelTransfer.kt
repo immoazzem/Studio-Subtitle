@@ -63,11 +63,11 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         checkStop()
         val destination = File(directory, model.name)
         val id = preferences.getLong(model.name, -1)
-        if (StudioModels.isReady(directory, model)) {
-            if (id >= 0) forget(model, id)
+        if (id < 0) return
+        if (installed(model, checkStop)) {
+            forget(model, id)
             return
         }
-        if (id < 0) return
         val label = label(model)
         val staged = stagedFile(model)
 
@@ -88,6 +88,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                         error(label + " did not pass verification. Tap Download models to retry.")
                     }
                     check(staged.renameTo(destination)) { "Could not save the verified " + label + "." }
+                    if (model == StudioTranslationModel.file) StudioInstalledTranslation.published(destination)
                     forget(model, id)
                     report(label + " is ready", 1f)
                     break
@@ -126,8 +127,12 @@ internal class StudioModelTransfer(private val context: Context, private val dir
 
     // Queue the whole explicitly requested model set while the user is here.
     // Android, not this observer, will keep both transfers alive in background.
+    private fun installed(model: StudioModels.Model, checkStop: () -> Unit) =
+        if (model == StudioTranslationModel.file) StudioInstalledTranslation.installedForTransfer(directory, checkStop)
+        else StudioModels.isReady(directory, model)
+
     private fun enqueueMissing(models: List<StudioModels.Model>, checkStop: () -> Unit) {
-        val pending = models.filterNot { StudioModels.isReady(directory, it) }.filter { model ->
+        val pending = models.filterNot { installed(it, checkStop) }.filter { model ->
             val prior = preferences.getLong(model.name, -1)
             if (prior < 0) true
             else {

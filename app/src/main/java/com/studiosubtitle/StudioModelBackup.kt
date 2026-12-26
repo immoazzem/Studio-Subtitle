@@ -21,7 +21,11 @@ internal class StudioModelBackup(private val context: Context, private val store
     private val resolver get() = context.contentResolver
 
     fun installed(): List<StudioBackupAsset> = catalog.mapNotNull { model ->
-        if (!StudioModels.isReady(store.modelLocations(listOf(model)), model)) return@mapNotNull null
+        val dir = store.modelLocations(listOf(model))
+        // A legacy/just-installed text model can still be backed up before its first
+        // translation. The actual backup streams and checks its pin before publication.
+        if (!(if (model == StudioTranslationModel.file) StudioInstalledTranslation.canCheck(dir)
+              else StudioModels.isReady(dir, model))) return@mapNotNull null
         val label = when (model) {
             StudioModels.vad -> "FireRed speech detector"
             StudioModels.whisperSeg -> "WhisperSeg speech detector"
@@ -143,7 +147,9 @@ internal class StudioModelBackup(private val context: Context, private val store
                 ?: error("This backup failed model verification. The installed copy was not changed.")
             checkCancelled()
             // Both paths live in the same app-managed directory; never install a partial copy.
-            check(staged.renameTo(File(store.models, model.name))) { "Could not install the verified model." }
+            val destination = File(store.models, model.name)
+            check(staged.renameTo(destination)) { "Could not install the verified model." }
+            if (model == StudioTranslationModel.file) StudioInstalledTranslation.published(destination)
             return model
         } finally {
             if (staged.exists()) staged.delete()

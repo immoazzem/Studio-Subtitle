@@ -6,6 +6,8 @@ import java.io.File
 internal interface SavedTrackTranslator {
     val modelName: String
     fun isReady(dir: File): Boolean
+    fun canCheckLocal(dir: File): Boolean = isReady(dir)
+    fun needsReplacement(dir: File): Boolean = false
     fun translate(model: File, source: List<Cue>, contextLines: Int,
                   checkCancelled: () -> Unit, progress: (Int, Int) -> Unit): List<Cue>
 }
@@ -13,7 +15,9 @@ internal interface SavedTrackTranslator {
 /** Dedicated text-only inference; media and the speech recognizer are never opened here. */
 internal object StudioTextTranslator : SavedTrackTranslator {
     override val modelName get() = StudioTranslationModel.file.name
-    override fun isReady(dir: File) = StudioModels.isReady(dir, StudioTranslationModel.file)
+    override fun isReady(dir: File) = StudioInstalledTranslation.stateIn(dir) == StudioInstalledTranslation.State.VERIFIED
+    override fun canCheckLocal(dir: File) = StudioInstalledTranslation.canCheck(dir)
+    override fun needsReplacement(dir: File) = StudioInstalledTranslation.stateIn(dir) == StudioInstalledTranslation.State.DAMAGED
     private val loadNative by lazy { System.loadLibrary("studiosubtitle_translate") }
 
     override fun translate(
@@ -23,10 +27,16 @@ internal object StudioTextTranslator : SavedTrackTranslator {
         checkCancelled: () -> Unit,
         progress: (Int, Int) -> Unit,
     ): List<Cue> {
-        checkCancelled()
+        return StudioInstalledTranslation.withVerified(model, checkCancelled) { descriptor ->
+            decodeVerified(model.name, descriptor, source, contextLines, checkCancelled, progress)
+        }
+    }
+
+    private fun decodeVerified(name: String, descriptor: Int, source: List<Cue>, contextLines: Int,
+        checkCancelled: () -> Unit, progress: (Int, Int) -> Unit): List<Cue> {
         loadNative
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-        val handle = nativeOpen(model.absolutePath, threads)
+        val handle = nativeOpen(name, threads, descriptor)
         check(handle != 0L) { "Could not open the local translation model." }
         try {
             return StudioTranslation.translateCues(source, contextLines, checkCancelled, progress) { request ->
@@ -43,7 +53,7 @@ internal object StudioTextTranslator : SavedTrackTranslator {
         }
     }
 
-    private external fun nativeOpen(modelPath: String, threads: Int): Long
+    private external fun nativeOpen(modelName: String, threads: Int, descriptor: Int): Long
     private external fun nativeTranslate(handle: Long, promptUtf8: ByteArray, control: NativeDecodeControl?): ByteArray
     private external fun nativeClose(handle: Long)
 }

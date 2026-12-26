@@ -230,7 +230,7 @@ fun StudioApp(vm: StudioViewModel) {
     }
     fun startTranslation() {
         if (!available || s.englishIssue != null) return
-        if (s.translationModelReady) {
+        if (s.translationModelReady || s.translationModelCanCheck) {
             vm.translateEnglish(translationContext)
             maybeAskForJobNotifications()
         } else confirmTranslatorDownload = true
@@ -571,13 +571,17 @@ fun StudioApp(vm: StudioViewModel) {
         }
         if (confirmTranslatorDownload) AlertDialog(
             onDismissRequest = { confirmTranslatorDownload = false },
-            title = { Text("Download the offline translator?") },
-            text = { Text("${StudioTranslationModel.label} · ${(StudioTranslationModel.file.bytes + 500000) / 1000000} MB. After this one-time download, translation runs on your phone without uploading subtitles.") },
+            title = { Text(if (s.translationModelDamaged) "Replace the offline translator?" else "Download the offline translator?") },
+            text = {
+                val size = "${StudioTranslationModel.label} · ${(StudioTranslationModel.file.bytes + 500000) / 1000000} MB."
+                Text(if (s.translationModelDamaged) "$size The installed file could not be verified. Studio will check its replacement before installing it. Your subtitles stay on your phone. You can restore a verified model backup instead."
+                    else "$size After this one-time download, translation runs on your phone without uploading subtitles.")
+            },
             confirmButton = { TextButton(onClick = {
                 confirmTranslatorDownload = false
                 vm.downloadTranslationModel()
                 maybeAskForJobNotifications()
-            }, enabled = available) { Text("Download model") } },
+            }, enabled = available) { Text(if (s.translationModelDamaged) "Replace model" else "Download model") } },
             dismissButton = { TextButton(onClick = { confirmTranslatorDownload = false }) { Text("Not now") } },
         )
         if (translationOptions) ModalBottomSheet(onDismissRequest = { translationOptions = false }) {

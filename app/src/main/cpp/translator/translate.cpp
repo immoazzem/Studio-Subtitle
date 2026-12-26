@@ -2,6 +2,8 @@
 #include "llama.h"
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
+#include <unistd.h>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -16,11 +18,12 @@ void fail(JNIEnv * e, const char * message) {
     if (kind) { e->ThrowNew(kind, message); e->DeleteLocalRef(kind); }
 }
 struct Session {
+    FILE * input = nullptr;
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
     bool qwen35 = false;
     bool hymt = false;
-    ~Session() { if (ctx) llama_free(ctx); if (model) llama_model_free(model); }
+    ~Session() { if (ctx) llama_free(ctx); if (model) llama_model_free(model); if (input) std::fclose(input); }
 };
 bool cancelled(JNIEnv * env, jobject callback, jmethodID update) {
     return callback && (env->CallBooleanMethod(callback, update, jint(-1)) == JNI_TRUE || env->ExceptionCheck());
@@ -39,14 +42,15 @@ std::string escape_specials(std::string in) {
 }
 }
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_studiosubtitle_StudioTextTranslator_nativeOpen(JNIEnv * env, jobject, jstring path, jint threads) {
-    if (!path) { fail(env, "Missing local translation model."); return 0; }
+Java_com_studiosubtitle_StudioTextTranslator_nativeOpen(JNIEnv * env, jobject, jstring path, jint threads, jint verified_fd) {
+    if (!path || verified_fd < 0) { fail(env, "Missing verified local translation model."); return 0; }
     const char * cpath = env->GetStringUTFChars(path, nullptr);
     if (!cpath) return 0;
     try {
         struct Utf { JNIEnv* e; jstring s; const char* p; ~Utf() { e->ReleaseStringUTFChars(s,p); } } utf{env,path,cpath};
-        std::string model_path(cpath);
-        std::string name = model_path.substr(model_path.find_last_of('/') + 1);
+        // The canonical catalog name selects the template only. Never reopen this path:
+        // Kotlin already checked the exact byte count and digest on the supplied descriptor.
+        std::string name(cpath);
         const bool qwen35 = name == "Qwen3.5-0.8B-Q4_K_M.gguf";
         const bool hymt = name == "Hy-MT2-1.8B-Q4_K_M.gguf";
         if (!qwen35 && !hymt && name != "qwen2.5-0.5b-instruct-q4_k_m.gguf")
@@ -58,7 +62,14 @@ Java_com_studiosubtitle_StudioTextTranslator_nativeOpen(JNIEnv * env, jobject, j
         session->hymt = hymt;
         auto model_params = llama_model_default_params();
         model_params.n_gpu_layers = 0;
-        session->model = llama_model_load_from_file(cpath, model_params);
+        const int owned_fd = ::dup(verified_fd);
+        if (owned_fd < 0) throw std::runtime_error("Could not retain the verified local translation model.");
+        session->input = ::fdopen(owned_fd, "rb");
+        if (!session->input) {
+            ::close(owned_fd);
+            throw std::runtime_error("Could not read the verified local translation model.");
+        }
+        session->model = llama_model_load_from_file_ptr(session->input, model_params);
         if (!session->model) throw std::runtime_error("Could not open the local translation model.");
         auto context = llama_context_default_params();
         context.n_ctx = kContext;

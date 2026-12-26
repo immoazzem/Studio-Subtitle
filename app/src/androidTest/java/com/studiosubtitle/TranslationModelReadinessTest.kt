@@ -1,6 +1,6 @@
 package com.studiosubtitle
 
-import android.os.SystemClock
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -134,5 +135,58 @@ class TranslationModelReadinessTest : ArchiveQaFixture() {
             assertEquals(4096L, asset.length()); unchanged()
             Log.i("StudioPinQA","PASS truncated model identified, repair not forced.")
         }
+    }
+
+    @Test fun failedRepairLeavesTheOldFileAndBothSubtitleRevisionsUntouched() {
+        seed(bad)
+        open {
+            pinFailure(); translate(); ui.onNodeWithText("Replace model").performClick()
+            ui.waitUntil(30_000) { !vm.state.value.downloading && vm.state.value.error?.contains("did not pass verification") == true }
+            idle(); assertArrayEquals(bad,asset.readBytes()); unchanged()
+            assertFalse(store.models.listFiles().orEmpty().any { it.name.endsWith(".part") })
+            Log.i("StudioPinQA","PASS an independently altered HTTP response did not replace the pre-existing model or subtitles.")
+        }
+    }
+    @Test fun anotherLocalCopyCanBeCheckedInsteadOfDownloadingAgain() {
+        seed(bad)
+        assertTrue(store.legacyModels.mkdirs() || store.legacyModels.isDirectory)
+        val legacy = File(store.legacyModels,pin.name).apply { writeBytes(good) }
+        open {
+            pinFailure()
+            translate(); assertEquals("Could not open the local translation model.",finishedError())
+            assertTrue(vm.state.value.translationModelReady)
+            assertArrayEquals(good,legacy.readBytes()); assertArrayEquals(bad,asset.readBytes()); unchanged()
+            Log.i("StudioPinQA","PASS pin-valid legacy fallback was tried locally without downloading or deleting either copy.")
+        }
+    }
+    @Test fun cancelledIntegrityCheckIsNotRecordedAsBadOrVerified() {
+        seed(good)
+        var calls = 0; val stop = CancellationException("fixture pause/stop")
+        try {
+            StudioInstalledTranslation.withVerified(asset,{ if (++calls == 5) throw stop }) { fail("cancelled receipt reached loader") }
+            fail("the cancellation was lost")
+        } catch (caught: CancellationException) { assertSame(stop,caught) }
+        assertEquals(StudioInstalledTranslation.State.UNCHECKED,StudioInstalledTranslation.state(asset))
+        assertArrayEquals(good,asset.readBytes()); unchanged()
+        Log.i("StudioPinQA","PASS cancel during streaming left the file eligible for a local retry, without a false receipt.")
+    }
+    @Test fun reopenedPathCannotChangeWhatTheVerifiedDescriptorReads() {
+        seed(good)
+        val replacement = File(store.models, "qa-replacement").apply { writeBytes(bad) }
+        var readOriginal = false
+        try {
+            StudioInstalledTranslation.withVerified(asset,{}) { descriptor ->
+                assertTrue(replacement.renameTo(asset))
+                ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.fromFd(descriptor)).use {
+                    assertArrayEquals("descriptor must start at offset zero on verified bytes",good,it.readBytes())
+                }
+                readOriginal = true
+            }
+            fail("A replaced named model must not publish a result")
+        } catch(e: java.io.IOException) {
+            assertTrue("expected a file change, not a failed checksum",e.message.orEmpty().contains("changed while in use"))
+        }
+        assertTrue(readOriginal); assertArrayEquals(bad,asset.readBytes()); unchanged()
+        Log.i("StudioPinQA","PASS swapped pathname never redirected verified descriptor; result refused after the swap.")
     }
 }

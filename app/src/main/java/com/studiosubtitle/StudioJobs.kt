@@ -110,6 +110,7 @@ data class StudioState(
     val englishFileRevision: String? = null, val englishIssue: StudioEnglishIssue? = null,
     val englishRecoveryRevision: String? = null, val englishLastOpened: StudioDiskEnglish? = null,
     val translationModelReady: Boolean = false,
+    val translationModelCanCheck: Boolean = false, val translationModelDamaged: Boolean = false,
     val translating: Boolean = false, val modelCopyActive: Boolean = false,
     val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
     val jobControl: StudioJobControl = StudioJobControl.UNAVAILABLE,
@@ -134,7 +135,8 @@ class StudioStore(private val ctx: Context) {
     val legacyModels = File(root, "models")
     val models = File(ctx.getExternalFilesDir(null) ?: root, "studio-models").apply { mkdirs() }
     fun modelLocations(required: List<StudioModels.Model> = StudioModels.defaults): File =
-        if (!StudioModels.available(models, required) && StudioModels.available(legacyModels, required)) legacyModels else models
+        if (required.singleOrNull() == StudioTranslationModel.file) StudioInstalledTranslation.dir(models, legacyModels)
+        else if (!StudioModels.available(models, required) && StudioModels.available(legacyModels, required)) legacyModels else models
 
     private fun entry(id: String) = File(projects, id + ".json")
     private val mediaResults = StudioMediaResultFiles(projects)
@@ -400,6 +402,7 @@ object StudioModels {
         487601967, "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b")
     val defaults = listOf(speech, vad)
     fun isReady(dir: File, model: Model): Boolean {
+        if (model == StudioTranslationModel.file) return StudioInstalledTranslation.stateIn(dir) == StudioInstalledTranslation.State.VERIFIED
         val f = File(dir, model.name)
         return f.isFile && f.length() == model.bytes
     }
@@ -473,9 +476,12 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         val projects = store.projects()
         val count = store.cachedCount()
         _modelAssets.value = backups.installed()
+        val translationDir = translationModelDir()
         _state.update { s ->
             s.copy(projects = projects, modelsReady = missingModelFiles(s).isEmpty(), storageAudioCount = count,
-                translationModelReady = translationModelReady())
+                translationModelReady = savedTranslator.isReady(translationDir),
+                translationModelCanCheck = savedTranslator.canCheckLocal(translationDir),
+                translationModelDamaged = savedTranslator.needsReplacement(translationDir))
         }
     }
     private fun runLocalWork(operation: StudioLocalOperation, action: suspend (check: () -> Unit) -> Unit) =
@@ -768,11 +774,11 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
 
     private fun downloadCatalog() = studioBackupCatalog()
     private fun translationModelDir() = store.modelLocations(listOf(StudioTranslationModel.file))
-    private fun translationModelReady() = savedTranslator.isReady(translationModelDir())
-
     fun downloadTranslationModel() {
-        if (translationModelReady()) {
-            _state.update { it.copy(translationModelReady = true) }
+        val dir = translationModelDir()
+        if (savedTranslator.canCheckLocal(dir)) {
+            _state.update { it.copy(translationModelReady = savedTranslator.isReady(dir), translationModelCanCheck = true,
+                translationModelDamaged = false, info = "A local translator is available. Tap Translate to check it and translate.") }
             return
         }
         watchModels(restore = false, translationOnly = true)
@@ -892,8 +898,10 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 transfers.fetch(selected, continueOnly = restore, checkStop = {
                     if (stop.get()) throw CancellationException("Explicit stop of selected model transfers")
                 }, report = ::progress)
-                if ((translationOnly || pendingTranslation) && translationModelReady()) {
-                    _state.update { it.copy(info = "Translation model ready. Tap Translate to English.", translationModelReady = true) }
+                val translationDir = translationModelDir()
+                if ((translationOnly || pendingTranslation) && savedTranslator.canCheckLocal(translationDir)) {
+                    _state.update { it.copy(info = "Offline translator available. Tap Translate to check it and translate.",
+                        translationModelReady = savedTranslator.isReady(translationDir), translationModelCanCheck = true, translationModelDamaged = false) }
                 } else if (!translationOnly && missingModelFiles(_state.value).isEmpty()) {
                     _state.update { it.copy(info = "Models verified. Ready for offline transcription.") }
                 }
@@ -1892,12 +1900,13 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         if (source.isEmpty()) return
         require(contextLines in setOf(0, 2, 4))
         val originalRevision = studioCueFingerprint(source)
-        runWork("Loading the English translation model", background = true, translating = true, pausable = true) { check ->
+        runWork("Checking and opening the offline English translator", background = true, translating = true, pausable = true) { check ->
             protectEnglish(project.id) { store.expectedEnglish(project.id, selected.englishFileRevision, selected.cues) }
-            check(translationModelReady()) { "Download the offline English translation model first." }
+            val translationDir = translationModelDir()
+            check(savedTranslator.canCheckLocal(translationDir)) { "Check, restore or download the offline English translation model first." }
             val model = savedTranslator.modelName
             diagnostics.note("Offline text translation · " + model + " · " + source.size + " cues")
-            val output = savedTranslator.translate(File(translationModelDir(), model), source, contextLines, check) { done, total ->
+            val output = savedTranslator.translate(File(translationDir, model), source, contextLines, check) { done, total ->
                 progress("Translating to English · Line $done/$total", if (total > 0) done.toFloat() / total else null)
             }
             check()

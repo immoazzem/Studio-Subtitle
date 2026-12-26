@@ -86,6 +86,12 @@ jobs:
           scenario fresh 'TranslationModelReadinessTest#recheckEvenWhenAlreadyVerifiedAndOriginalTimestampRestored'
           scenario fresh 'TranslationModelReadinessTest#missingModelOffersExplicitDownloadWithoutChangingProject'
           scenario fresh 'TranslationModelReadinessTest#truncatedLocalCandidateIsNotAReadyModel'
+          scenario fresh 'TranslationModelReadinessTest#anotherLocalCopyCanBeCheckedInsteadOfDownloadingAgain'
+          scenario fresh 'TranslationModelReadinessTest#cancelledIntegrityCheckIsNotRecordedAsBadOrVerified'
+          scenario fresh 'TranslationModelReadinessTest#reopenedPathCannotChangeWhatTheVerifiedDescriptorReads'
+          # A different bad byte from the already-damaged install; it must never replace it.
+          python3 -c 'import os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"studio-translation-http/translator.gguf"; x=bytearray(p.read_bytes()); x[78]^=1; p.write_bytes(x)'
+          scenario fresh 'TranslationModelReadinessTest#failedRepairLeavesTheOldFileAndBothSubtitleRevisionsUntouched'
           scenario fresh 'PairedTrackIdentityTest#editorTranslatesStoredJapaneseWithoutMediaOrModelAndKeepsRaw'
           scenario keep 'PairedTrackIdentityTest#coldReopenExportsPairedTracksAndRejectsDamagedRetranslation'
           scenario fresh 'PairedTrackIdentityTest#savedMediaTranscriptionPairsByProjectOrderAndRejectsChangedDiskRevision'
@@ -93,5 +99,5 @@ jobs:
           adb logcat -d -s StudioPinQA:I
           cat "$RUNNER_TEMP/translation-http.log"
           count=$(grep -c '"GET /translator.gguf HTTP/1.[01]" 200' "$RUNNER_TEMP/translation-http.log" || true)
-          echo "Translator fixture GETs: $count (expect exactly one, after confirmed repair)."
-          test "$count" -eq 1 && test "$result" -eq 0
+          echo "Translator fixture GETs: $count (expect exactly two, one per confirmed repair; none for missing, declined or local-only cases)."
+          test "$count" -eq 2 && test "$result" -eq 0
