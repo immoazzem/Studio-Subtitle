@@ -108,6 +108,7 @@ data class StudioState(
     val liveTranscript: StudioLiveTranscript? = null,
     val englishTrack: StudioEnglishTrack? = null, val englishStale: Boolean = false,
     val englishFileRevision: String? = null, val englishIssue: StudioEnglishIssue? = null,
+    val englishRecoveryRevision: String? = null, val englishLastOpened: StudioDiskEnglish? = null,
     val translationModelReady: Boolean = false,
     val translating: Boolean = false, val modelCopyActive: Boolean = false,
     val queueActive: Boolean = false, val queuePauseRequested: Boolean = false,
@@ -230,6 +231,7 @@ class StudioStore(private val ctx: Context) {
     internal fun englishSnapshot(id: String, japanese: List<Cue>? = null) =
         StudioEnglishSidecar.read(englishFile(id), japanese)
     fun loadEnglish(id: String): StudioEnglishTrack? = englishSnapshot(id)?.track
+    internal fun recoverableEnglish(id: String, japanese: List<Cue>) = StudioEnglishSidecar.recoverable(englishFile(id), japanese)
 
     internal fun expectedEnglish(id: String, revision: String?, japanese: List<Cue>): StudioDiskEnglish? {
         val disk = englishSnapshot(id, japanese)
@@ -255,7 +257,7 @@ class StudioStore(private val ctx: Context) {
         val bytes = JSONObject().put("version", 1)
             .put("japaneseRevision", track.sourceFingerprint).put("model", track.model)
             .put("contextLines", track.contextLines).put("cues", rows).toString().toByteArray(Charsets.UTF_8)
-        val next = try { StudioEnglishSidecar.decode(bytes, japanese) }
+        val next = try { StudioEnglishSidecar.decode(bytes, japanese).also { require(it.track == track) } }
             catch (_: Exception) { throw java.io.IOException("The new English track could not be verified. It was not saved.") }
         try { atomicWrite(englishFile(id), bytes, verify = true) }
         catch (_: Exception) { throw StudioEnglishFileProblem(StudioEnglishIssue.SAVE_UNVERIFIED) }
@@ -590,6 +592,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             englishIssue = e.issue
             null
         }
+        val recoveryRevision = englishIssue?.let { recoveryRevisionFor(p.id, cues, it) }
         val track = english?.track
         val edit = if (p.mode != StudioMode.EXTRACT) {
             val started = SystemClock.elapsedRealtime()
@@ -619,12 +622,13 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             savedExtractedWav = savedExtractedWav(p), audioSaveWarning = null,
             englishTrack = track, englishStale = track?.matches(cues) == false,
             englishFileRevision = english?.revision, englishIssue = englishIssue,
+            englishRecoveryRevision = recoveryRevision, englishLastOpened = null,
             error = englishIssue?.notice, info = null) }
     }
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
     fun open(p: StudioProject) = runLocalWork(StudioLocalOperation.OPEN_PROJECT) { showProject(p) }
     fun home() { if (!_state.value.running && !_state.value.savingSubtitleCue) _state.update { it.copy(active = null, cues = emptyList(), mediaEditHistory = StudioMediaEditHistory(), info = null, error = null, savedCues = false, hasRawJapanese = false,
-        englishTrack = null, englishStale = false, englishFileRevision = null, englishIssue = null, fidelityTinyQa = null, fasterQaStatus = null, fasterQaRawText = null, fastQaStatus = null, fastQaRawText = null) } }
+        englishTrack = null, englishStale = false, englishFileRevision = null, englishIssue = null, englishRecoveryRevision = null, englishLastOpened = null, fidelityTinyQa = null, fasterQaStatus = null, fasterQaRawText = null, fastQaStatus = null, fastQaRawText = null) } }
     fun setPreset(preset: StudioPreset) {
         if (_state.value.running || _state.value.downloading) return
         engineSettings.edit().putString("preset", preset.name).apply()
@@ -1840,14 +1844,29 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             }
         }
     }
+    private fun recoveryRevisionFor(id: String, japanese: List<Cue>, issue: StudioEnglishIssue): String? =
+        when (issue) {
+            StudioEnglishIssue.UNREADABLE, StudioEnglishIssue.COPIES, StudioEnglishIssue.SAVE_UNVERIFIED ->
+                store.recoverableEnglish(id, japanese)?.revision
+            else -> null
+        }
+
     /** A transient snackbar is not a protection state. Keep actions locked until an explicit,
      * read-only retry has recovered a complete saved copy. Never log exception text or a path. */
     private inline fun <T> protectEnglish(id: String, action: () -> T): T {
         val start = SystemClock.elapsedRealtime()
         try { return action() } catch (e: StudioEnglishFileProblem) {
             diagnostics.localFailure(StudioLocalOperation.READ_ENGLISH, SystemClock.elapsedRealtime() - start, e)
-            _state.update { if (it.active?.id != id) it else it.copy(englishIssue = e.issue,
-                englishFileRevision = null, englishTrack = null, englishStale = false) }
+            val source = _state.value.takeIf { it.active?.id == id }?.cues
+            val recovery = source?.let { recoveryRevisionFor(id, it, e.issue) }
+            _state.update { current ->
+                if (current.active?.id != id) current else {
+                    val last = if (current.englishTrack != null && current.englishFileRevision != null)
+                        StudioDiskEnglish(current.englishTrack, current.englishFileRevision) else current.englishLastOpened
+                    current.copy(englishIssue = e.issue, englishRecoveryRevision = recovery, englishLastOpened = last,
+                        englishFileRevision = null, englishTrack = null, englishStale = false)
+                }
+            }
             throw e
         }
     }
@@ -1861,7 +1880,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             }
             _state.update { if (it.active?.id != id) it else it.copy(englishTrack = disk.track,
                 englishStale = !disk.track.matches(it.cues), englishFileRevision = disk.revision, englishIssue = null,
-                error = null, info = "Saved English is available again.") }
+                englishRecoveryRevision = null, englishLastOpened = null, error = null, info = "Saved English is available again.") }
         }
     }
 
@@ -1898,31 +1917,49 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                     store.replaceEnglish(project.id, selected.englishFileRevision, current.cues, track)
                 }
                 _state.update { it.copy(englishTrack = saved.track, englishStale = false,
-                    englishFileRevision = saved.revision, englishIssue = null,
+                    englishFileRevision = saved.revision, englishIssue = null, englishRecoveryRevision = null, englishLastOpened = null,
                     info = "English track saved in the project.") }
             }
         }
     }
 
     fun exportEnglish(uri: Uri, expectedProject: String? = _state.value.active?.id,
-        expectedRevision: String? = _state.value.englishFileRevision) {
+        expectedRevision: String? = _state.value.englishFileRevision, origin: StudioEnglishExport = StudioEnglishExport.SAVED) {
         val selected = _state.value
         val id = selected.active?.id
-        if (id == null || id != expectedProject || expectedRevision == null || expectedRevision != selected.englishFileRevision) {
-            _state.update { it.copy(error = "The English export selection changed. Choose Save English SRT again.") }
+        val presented = when (origin) {
+            StudioEnglishExport.SAVED -> selected.englishFileRevision
+            StudioEnglishExport.READABLE_COPY -> selected.englishRecoveryRevision
+            StudioEnglishExport.LAST_OPENED_COPY -> selected.englishLastOpened?.revision
+        }
+        if (id == null || id != expectedProject || expectedRevision == null || expectedRevision != presented ||
+            (origin == StudioEnglishExport.SAVED) != (selected.englishIssue == null)) {
+            _state.update { it.copy(error = "The English export selection changed. Choose the English file again.") }
             return
         }
-        if (selected.englishIssue != null) return
         runLocalWork(StudioLocalOperation.SAVE_ENGLISH_SRT) { check ->
-            val track = protectEnglish(id) {
-                store.expectedEnglish(id, expectedRevision, selected.cues)?.track
-                    ?: throw StudioEnglishFileProblem(StudioEnglishIssue.MISSING)
+            val track = when (origin) {
+                StudioEnglishExport.SAVED -> protectEnglish(id) {
+                    store.expectedEnglish(id, expectedRevision, selected.cues)?.track
+                        ?: throw StudioEnglishFileProblem(StudioEnglishIssue.MISSING)
+                }
+                StudioEnglishExport.READABLE_COPY -> protectEnglish(id) {
+                    store.recoverableEnglish(id, selected.cues)?.takeIf { it.revision == expectedRevision }?.track
+                        ?: throw StudioEnglishFileProblem(StudioEnglishIssue.COPIES)
+                }
+                // The person explicitly chose the earlier verified snapshot, NOT current disk.
+                StudioEnglishExport.LAST_OPENED_COPY -> requireNotNull(selected.englishLastOpened).track
             }
             check()
             ctx.contentResolver.openOutputStream(uri, "wt")?.use {
                 it.write(Subtitle.projectSrt(track.cues).toByteArray(Charsets.UTF_8))
             } ?: error("Could not open the export destination.")
-            _state.update { it.copy(info = "English SRT saved.") }
+            val message = when (origin) {
+                StudioEnglishExport.SAVED -> "English SRT saved."
+                StudioEnglishExport.READABLE_COPY -> "Readable English copy exported. The project was not changed."
+                StudioEnglishExport.LAST_OPENED_COPY -> "Last opened English copy exported. The project was not changed."
+            }
+            _state.update { it.copy(info = message) }
         }
     }
 

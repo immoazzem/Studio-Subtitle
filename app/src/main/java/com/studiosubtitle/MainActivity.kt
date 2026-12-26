@@ -146,10 +146,11 @@ fun StudioApp(vm: StudioViewModel) {
     }
     var englishExportProject by rememberSaveable { mutableStateOf<String?>(null) }
     var englishExportRevision by rememberSaveable { mutableStateOf<String?>(null) }
+    var englishExportOrigin by rememberSaveable { mutableStateOf(StudioEnglishExport.SAVED) }
     val saveEnglish = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
-        val id = englishExportProject; val revision = englishExportRevision
-        englishExportProject = null; englishExportRevision = null
-        if (uri != null) vm.exportEnglish(uri, id, revision)
+        val id = englishExportProject; val revision = englishExportRevision; val origin = englishExportOrigin
+        englishExportProject = null; englishExportRevision = null; englishExportOrigin = StudioEnglishExport.SAVED
+        if (uri != null) vm.exportEnglish(uri, id, revision, origin)
     }
     val backupFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val keys = modelBackupKeys.toList()
@@ -200,18 +201,32 @@ fun StudioApp(vm: StudioViewModel) {
     val studioEditorVisible = editorVisible && section == StudioSection.STUDIO
     val available = !s.running && !s.downloading && !s.savingSubtitleCue
     val editorSnackbar = remember { SnackbarHostState() }
-    LaunchedEffect(project?.id, studioEditorVisible, section, s.error, s.info) {
-        if (studioEditorVisible || subtitleOnlyVisible || section == StudioSection.EXPORT || section == StudioSection.PIPELINE)
-            (s.error ?: s.info)?.let { editorSnackbar.showSnackbar(it) }
+    LaunchedEffect(project?.id, studioEditorVisible, section, s.error, s.info, s.englishIssue) {
+        if (studioEditorVisible || subtitleOnlyVisible || section == StudioSection.EXPORT || section == StudioSection.PIPELINE) {
+            // The English panel already explains this hold. Don't cover its Retry/copy buttons
+            // with the same snackbar, especially during repeated reads on a small screen.
+            val visible = s.error ?: s.info
+            if (visible != null && visible != s.englishIssue?.notice && visible != "Saved English is available again.")
+                editorSnackbar.showSnackbar(visible)
+        }
     }
     val shortName = project?.title?.let { it.substringBeforeLast('.', it) }
         ?.ifBlank { "studio-subtitle" } ?: "studio-subtitle"
-    fun chooseEnglishExport() {
+    fun chooseEnglishExport(origin: StudioEnglishExport = StudioEnglishExport.SAVED) {
         val id = project?.id ?: return
-        val revision = s.englishFileRevision ?: return
-        if (s.englishIssue != null) return
-        englishExportProject = id; englishExportRevision = revision
-        saveEnglish.launch(shortName + if (s.englishStale) ".previous.en.srt" else ".en.srt")
+        val revision = when (origin) {
+            StudioEnglishExport.SAVED -> s.englishFileRevision
+            StudioEnglishExport.READABLE_COPY -> s.englishRecoveryRevision
+            StudioEnglishExport.LAST_OPENED_COPY -> s.englishLastOpened?.revision
+        } ?: return
+        if ((origin == StudioEnglishExport.SAVED) != (s.englishIssue == null)) return
+        englishExportProject = id; englishExportRevision = revision; englishExportOrigin = origin
+        val suffix = when (origin) {
+            StudioEnglishExport.SAVED -> if (s.englishStale) ".previous.en.srt" else ".en.srt"
+            StudioEnglishExport.READABLE_COPY -> ".recovered.en.srt"
+            StudioEnglishExport.LAST_OPENED_COPY -> ".last-opened.en.srt"
+        }
+        saveEnglish.launch(shortName + suffix)
     }
     fun startTranslation() {
         if (!available || s.englishIssue != null) return
@@ -224,9 +239,12 @@ fun StudioApp(vm: StudioViewModel) {
     val translationActions: @Composable () -> Unit = {
         StudioTranslationActions(s.cues.any { it.text.isNotBlank() && it.endMs > it.startMs },
             s.englishTrack, s.englishStale, available, s.englishIssue, vm::retryReadingEnglish,
+            onSaveReadable = s.englishRecoveryRevision?.let { { chooseEnglishExport(StudioEnglishExport.READABLE_COPY) } },
+            onSaveLastOpened = s.englishLastOpened?.takeIf { it.revision != s.englishRecoveryRevision }
+                ?.let { { chooseEnglishExport(StudioEnglishExport.LAST_OPENED_COPY) } },
             onSaveJapanese = { saveSrt.launch(shortName + ".ja.srt") },
             onTranslate = ::startTranslation,
-            onSaveEnglish = ::chooseEnglishExport,
+            onSaveEnglish = { chooseEnglishExport() },
             onPreviewEnglish = { englishPreview = true }, onOptions = { translationOptions = true })
     }
     fun saveFormattedFile(output: StudioEditorExport, filename: String = shortName + ".ja." + output.extension) {

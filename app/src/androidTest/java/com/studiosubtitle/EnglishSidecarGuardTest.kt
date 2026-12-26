@@ -13,6 +13,12 @@ import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -22,10 +28,10 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /** Real project screens and storage; all texts below are synthetic fixtures, not model output. */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
 class EnglishSidecarGuardTest : ArchiveQaFixture() {
-    @get:Rule val ui = createEmptyComposeRule()
+    @get:Rule val ui = createEmptyComposeRule(effectContext = StandardTestDispatcher())
     private val project = StudioProject("qa-english-guard", "", "Paper guard.srt", -1, StudioMode.SUBTITLE_ONLY, "paper", 1L)
     private val dir get() = File(app.filesDir, "studio/projects")
     private val file get() = File(dir, project.id + ".en.cues")
@@ -90,6 +96,23 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
         } finally { inst.removeMonitor(monitor) }
     }
 
+    private fun verifiedRetry(model: StudioViewModel, want: StudioEnglishTrack) {
+        // Assert that the file itself is now genuinely readable. A tap must still be delivered
+        // and publish that exact version; an idle clock alone isn't a completed user action.
+        assertEquals(want, store.loadEnglish(project.id))
+        val events = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val observer = CoroutineScope(Dispatchers.Unconfined).launch(start = CoroutineStart.UNDISPATCHED) {
+            model.state.collect { events.add((if (it.running) "busy/" else "idle/") +
+                (it.englishIssue?.name ?: "readable") + (if (it.englishTrack == null) "/no-track" else "/track")) }
+        }
+        try {
+            ui.onNodeWithText("Retry reading English").assertIsEnabled().performScrollTo().performClick()
+            try { ui.waitUntil(12_000) { !model.state.value.running && model.state.value.englishTrack == want } }
+            catch (e: Throwable) { throw AssertionError("Retry tap did not load readable English; events=" + events.toList().takeLast(20), e) }
+        } finally { observer.cancel() }
+        idle(model)
+    }
+
     private fun protectedControls() {
         ui.onNodeWithText("Translate to English").assertIsNotEnabled()
         ui.onNodeWithText("Retry reading English").assertIsEnabled()
@@ -142,7 +165,7 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
             val good = originalEnglish.readBytes(); file.writeBytes(good)
             val stamp = 1_600_000_000_000L
             assertTrue(file.setLastModified(stamp))
-            ui.onNodeWithText("Retry reading English").performScrollTo().performClick(); idle(model)
+            verifiedRetry(model, english)
             ui.onNodeWithText("Retry reading English").assertDoesNotExist()
             assertEquals(english, model.state.value.englishTrack)
             assertTrue(model.state.value.englishStale)
@@ -206,7 +229,7 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
             ui.onNodeWithText("Update English").performScrollTo().performClick(); idle(model)
             assertEquals("English changed since opening; do not even start the decoder", 0, probe.calls)
             assertArrayEquals(surviving, file.readBytes()); protectedControls()
-            ui.onNodeWithText("Retry reading English").performScrollTo().performClick(); idle(model)
+            verifiedRetry(model, newer)
             assertEquals(newer, model.state.value.englishTrack)
             assertArrayEquals(surviving, file.readBytes()); checkJapanese()
         }

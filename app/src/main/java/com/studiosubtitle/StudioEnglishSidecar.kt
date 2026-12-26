@@ -20,7 +20,8 @@ enum class StudioEnglishIssue(val notice: String) {
     SAVE_UNVERIFIED("The English save could not be verified.")
 }
 internal class StudioEnglishFileProblem(val issue: StudioEnglishIssue) : IOException(issue.notice)
-internal data class StudioDiskEnglish(val track: StudioEnglishTrack, val revision: String)
+enum class StudioEnglishExport { SAVED, READABLE_COPY, LAST_OPENED_COPY }
+data class StudioDiskEnglish(val track: StudioEnglishTrack, val revision: String)
 
 /** Inspect without AtomicFile.openRead(): Android may rename a legacy backup OVER a readable
  * base or delete a staging copy just by opening it. Only an explicit save may change a file. */
@@ -59,6 +60,22 @@ internal object StudioEnglishSidecar {
             return decode(bytes, japanese)
         } catch (e: StudioEnglishFileProblem) { throw e }
         catch (_: Exception) { unreadable() } // Parser/provider details can contain subtitle text or a private path.
+    }
+
+    /** This separate opt-in export never establishes the authoritative saved track. Only
+     * independently readable committed candidates qualify; never choose between different
+     * valid versions and never call a possibly unfinished staging file a translation. */
+    @Synchronized fun recoverable(file: File, japanese: List<Cue>): StudioDiskEnglish? {
+        var only: StudioDiskEnglish? = null
+        for (candidate in listOf(file, File(file.path + ".bak"))) {
+            val copy = try {
+                val length = size(candidate) ?: continue
+                decode(exactBytes(candidate, length), japanese)
+            } catch (_: Exception) { continue }
+            if (only != null && only.revision != copy.revision) return null
+            only = copy
+        }
+        return only
     }
 
     /** Exactly the version-1 schema written by Studio. Do not coerce a damaged field, replace
@@ -107,7 +124,19 @@ internal object StudioEnglishSidecar {
         return StudioDiskEnglish(track, stamp)
     }
 
-    private fun JsonReader.string(): String { require(peek() == JsonToken.STRING); return nextString() }
+    private fun JsonReader.string(): String {
+        require(peek() == JsonToken.STRING)
+        return nextString().also { value ->
+            // A strict byte decoder alone cannot see an ASCII JSON escape for an isolated
+            // UTF-16 surrogate. Such a string would silently become "?" in a UTF-8 SRT.
+            var i = 0
+            while (i < value.length) {
+                val ch = value[i++]
+                if (ch.isHighSurrogate()) { require(i < value.length && value[i++].isLowSurrogate()) }
+                else require(!ch.isLowSurrogate())
+            }
+        }
+    }
     private fun JsonReader.integer(): Long { require(peek() == JsonToken.NUMBER); return nextString().toLong() }
     private inline fun JsonReader.fields(read: (String) -> Unit) {
         beginObject()

@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.dp
 internal fun StudioTranslationActions(
     hasJapanese: Boolean, english: StudioEnglishTrack?, stale: Boolean,
     enabled: Boolean, issue: StudioEnglishIssue?, onRetry: () -> Unit,
-    onSaveJapanese: () -> Unit, onTranslate: () -> Unit,
+    onSaveReadable: (() -> Unit)?, onSaveLastOpened: (() -> Unit)?, onSaveJapanese: () -> Unit, onTranslate: () -> Unit,
     onSaveEnglish: () -> Unit, onPreviewEnglish: () -> Unit, onOptions: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -27,11 +27,21 @@ internal fun StudioTranslationActions(
                 onClick = onTranslate)
         }
         if (issue != null) {
-            Text(issue.notice + " Translation and English export are paused. You can still save the Japanese.",
+            Text(issue.notice + " Studio won’t replace it or export it as the saved track. You can still save the Japanese.",
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-            Text("Retry after storage is available. If needed, restore a project backup from Export as a separate project.",
-                color = StudioMuted, style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = onRetry, enabled = enabled) { Text("Retry reading English") }
+            if (onSaveReadable != null) {
+                Text("One readable version can be copied to a separate SRT without picking a winner or repairing the project.",
+                    color = StudioMuted, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onSaveReadable, enabled = enabled) { Text("Save readable English copy") }
+            }
+            if (onSaveLastOpened != null) {
+                Text("The last English you opened is still in memory. Save a copy before retrying or leaving this project.",
+                    color = StudioMuted, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onSaveLastOpened, enabled = enabled) { Text("Save last opened English copy") }
+            }
+            Text("If needed, restore a project backup from Export as a separate project.",
+                color = StudioMuted, style = MaterialTheme.typography.bodySmall)
         } else if (english != null) {
             Text(if (stale) "Japanese changed. The earlier English track is kept separately."
                 else "English · ${english.cues.size} cues · saved in this project",
