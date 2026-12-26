@@ -99,7 +99,8 @@ data class StudioState(
     val mergeStrategy: EnsembleMerge.Strategy = EnsembleMerge.Strategy.PASS1_PRIMARY,
     val savedPresets: List<StudioSavedPreset> = emptyList(),
     val hasAudio: Boolean = false, val modelsReady: Boolean = false, val running: Boolean = false,
-    val downloadStopping: Boolean = false,
+    val speechModelsVerified: Boolean = false, val damagedSpeechModels: List<String> = emptyList(),
+    val speechDownloadBytes: Long = 0L, val downloadStopping: Boolean = false,
     val downloading: Boolean = false, val stage: String = "", val progress: Float? = null, val error: String? = null,
     val info: String? = null, val storageAudioCount: Int = 0, val backgroundWork: Boolean = false,
     val jobStartedMs: Long = 0, val hasRawJapanese: Boolean = false,
@@ -136,7 +137,9 @@ class StudioStore(private val ctx: Context) {
     val models = File(ctx.getExternalFilesDir(null) ?: root, "studio-models").apply { mkdirs() }
     fun modelLocations(required: List<StudioModels.Model> = StudioModels.defaults): File =
         if (required.singleOrNull() == StudioTranslationModel.file) StudioInstalledTranslation.dir(models, legacyModels)
-        else if (!StudioModels.available(models, required) && StudioModels.available(legacyModels, required)) legacyModels else models
+        else if (required.size == 1) StudioSpeechFiles.locations(models,legacyModels,required.single()).first()
+        else if (required.all { StudioSpeechFiles.checkable(StudioSpeechFiles.state(legacyModels,it)) } &&
+            required.any { !StudioSpeechFiles.checkable(StudioSpeechFiles.state(models,it)) }) legacyModels else models
 
     private fun entry(id: String) = File(projects, id + ".json")
     private val mediaResults = StudioMediaResultFiles(projects)
@@ -403,8 +406,7 @@ object StudioModels {
     val defaults = listOf(speech, vad)
     fun isReady(dir: File, model: Model): Boolean {
         if (model == StudioTranslationModel.file) return StudioInstalledTranslation.stateIn(dir) == StudioInstalledTranslation.State.VERIFIED
-        val f = File(dir, model.name)
-        return f.isFile && f.length() == model.bytes
+        return StudioSpeechFiles.state(dir,model) == StudioSpeechFiles.State.VERIFIED
     }
     fun available(dir: File, required: List<Model> = defaults) = required.all { isReady(dir, it) }
 
@@ -478,7 +480,12 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         _modelAssets.value = backups.installed()
         val translationDir = translationModelDir()
         _state.update { s ->
-            s.copy(projects = projects, modelsReady = missingModelFiles(s).isEmpty(), storageAudioCount = count,
+            val selected = selectedSpeechFiles(s).associateWith(::speechState)
+            val needed = selected.filterValues { !StudioSpeechFiles.checkable(it) }
+            s.copy(projects = projects, modelsReady = needed.isEmpty(),
+                speechModelsVerified = selected.values.all { it == StudioSpeechFiles.State.VERIFIED },
+                damagedSpeechModels = needed.filterValues { it == StudioSpeechFiles.State.DAMAGED }.keys.map { it.name },
+                speechDownloadBytes = needed.keys.sumOf { it.bytes }, storageAudioCount = count,
                 translationModelReady = savedTranslator.isReady(translationDir),
                 translationModelCanCheck = savedTranslator.canCheckLocal(translationDir),
                 translationModelDamaged = savedTranslator.needsReplacement(translationDir))
@@ -735,25 +742,14 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         viewModelScope.launch(Dispatchers.IO) { refresh() }
     }
 
-    private fun missingModelFiles(state: StudioState): List<StudioModels.Model> {
-        val presets = listOfNotNull(state.preset, state.secondPreset).distinct()
-        val speech = presets.flatMap { preset ->
-            if (preset.usesWhisperSeg) preset.required.filterNot { model ->
-                StudioModels.isReady(store.modelLocations(listOf(model)), model)
-            } else if (StudioModels.available(store.modelLocations(preset.required), preset.required)) emptyList()
-            else preset.required
-        }
-        val timingModels = presets.flatMap { preset ->
-            listOfNotNull(chronosTimingModel(preset, state.chronosAlign),
-                chronosWhisperTimingModel(preset, state.chronosWhisperTiming))
-        }.distinctBy { it.name }.filterNot {
-            StudioModels.isReady(store.modelLocations(listOf(it)), it)
-        }
-        return (speech + timingModels).distinctBy { it.name }
-    }
+    private fun selectedSpeechFiles(s: StudioState) = listOfNotNull(s.preset,s.secondPreset).flatMap { p ->
+        p.required + listOfNotNull(chronosTimingModel(p,s.chronosAlign),chronosWhisperTimingModel(p,s.chronosWhisperTiming))
+    }.distinctBy { it.name }
+    private fun speechState(pin: StudioModels.Model) = StudioSpeechFiles.state(store.modelLocations(listOf(pin)),pin)
+    private fun missingModelFiles(s: StudioState) = selectedSpeechFiles(s).filterNot { StudioSpeechFiles.checkable(speechState(it)) }
 
-    fun modelSetup() {
-        watchModels(restore = false)
+    fun modelSetup(replace: Set<String> = emptySet()) {
+        watchModels(restore = false, replace = replace)
         if (_state.value.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
     }
     fun trackRunningJob() {
@@ -879,10 +875,15 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun watchModels(restore: Boolean, translationOnly: Boolean = false) {
+    private fun watchModels(restore: Boolean, translationOnly: Boolean = false, replace: Set<String> = emptySet()) {
         if (_state.value.running || watcher?.isActive == true || _state.value.downloading) return
         val files = if (translationOnly) listOf(StudioTranslationModel.file) else missingModelFiles(_state.value)
         if (!restore && files.isEmpty()) return
+        if (!restore && !translationOnly && files.any { speechState(it)==StudioSpeechFiles.State.DAMAGED && it.name !in replace }) {
+            _state.update { it.copy(error="Review the damaged speech models before replacing them.") }
+            viewModelScope.launch(Dispatchers.IO) { refresh() }
+            return
+        }
         val selected = if (restore) downloadCatalog() else files
         val stop = java.util.concurrent.atomic.AtomicBoolean(false)
         synchronized(downloadRequestLock) { activeDownloadStop = stop }
@@ -895,7 +896,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             try {
                 val pendingTranslation = transfers.hasPending(listOf(StudioTranslationModel.file))
                 coroutineContext.ensureActive()
-                transfers.fetch(selected, continueOnly = restore, checkStop = {
+                transfers.fetch(selected, continueOnly = restore, replace = replace, checkStop = {
                     if (stop.get()) throw CancellationException("Explicit stop of selected model transfers")
                 }, report = ::progress)
                 val translationDir = translationModelDir()
@@ -903,7 +904,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                     _state.update { it.copy(info = "Offline translator available. Tap Translate to check it and translate.",
                         translationModelReady = savedTranslator.isReady(translationDir), translationModelCanCheck = true, translationModelDamaged = false) }
                 } else if (!translationOnly && missingModelFiles(_state.value).isEmpty()) {
-                    _state.update { it.copy(info = "Models verified. Ready for offline transcription.") }
+                    _state.update { it.copy(info = "Model downloads finished. Installed files will be checked before transcription.") }
                 }
             } catch (c: CancellationException) {
                 outcome = "Download tracking stopped"
@@ -1468,7 +1469,13 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             return publishProjectAudio(p, out, check)
         }
         autoSaveVideoAudio(p, out, check)
-        check(missingModelFiles(selection).isEmpty()) { "Download the speech models first." }
+        return StudioSpeechFiles.withModels(ctx.cacheDir,store.models,store.legacyModels,selectedSpeechFiles(selection),check,::progress) { dir, current ->
+            recognizeProject(p,selection,check,out,samples,dir,current)
+        }
+    }
+
+    private fun recognizeProject(p: StudioProject, selection: StudioState, check: () -> Unit, out: File,
+        samples: Long, readyDir: File, current: () -> Unit): String {
         val passes = listOf(selection.preset to selection.sensitivity) +
             listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
         val sceneRanges = if (passes.none { it.first.usesWhisperSeg }) null
@@ -1542,7 +1549,6 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         var whisperTimingFailures = 0
         fun runPass(index: Int): List<Cue> {
             val (preset, sensitivity) = passes[index]
-            val readyDir = store.modelLocations(if (preset.usesWhisperSeg) listOf(preset.model) else preset.required)
             val pass = if (passes.size == 2) " · Pass " + (index + 1) + " of 2" else ""
             progress("Preparing speech engine" + pass, null)
             var previousPhase: NativeSpeechPhase? = null
@@ -1561,7 +1567,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             return NativeAsr.transcribe(out, File(readyDir, preset.model.name), {}, check,
                 recipe = preset.recipe, sensitivity = sensitivity, chronosDropNonverbal = selection.chronosDropNonverbal,
                 whisperSegModel = StudioModels.whisperSeg.takeIf { preset.usesWhisperSeg }?.let {
-                    File(store.modelLocations(listOf(it)), it.name)
+                    File(readyDir, it.name)
                 },
                 whisperSegRanges = sceneRanges?.takeIf { preset.usesWhisperSeg },
                 onRawCues = if (index == 0) ({ rawFirst = it }) else null,
@@ -1569,10 +1575,10 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                     _state.update { current -> current.copy(liveTranscript = current.liveTranscript?.append(newCues)) }
                 }) else null,
                 alignerModel = chronosTimingModel(preset, selection.chronosAlign)?.let {
-                    File(store.modelLocations(listOf(it)), it.name)
+                    File(readyDir, it.name)
                 },
                 timerModel = chronosWhisperTimingModel(preset, selection.chronosWhisperTiming)?.let {
-                    File(store.modelLocations(listOf(it)), it.name)
+                    File(readyDir, it.name)
                 },
                 canLoadWhisperTimer = {
                     val memory = ActivityManager.MemoryInfo()
@@ -1609,21 +1615,24 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                     showPhase(phase)
                 })
         }
+        current()
         val first = runPass(0)
         val cues = if (passes.size == 1) first else {
             check()
+            current()
             val second = runPass(1)
             check()
             progress("Merging passes · " + selection.mergeStrategy.id, null)
             EnsembleMerge.merge(first, second, selection.mergeStrategy).cues
         }
         check()
+        current()
         if (cues.isEmpty()) {
             studioEmptyMediaProblem(rawFirst.isNotEmpty(), store.hasMediaResult(p.id))?.let { error(it) }
         }
         progress("Saving subtitles", null)
         synchronized(store) {
-            store.saveMediaResult(p.id, cues, rawFirst, check)
+            store.saveMediaResult(p.id, cues, rawFirst, current)
             // An autosave queued for the previous edit revision must not write into the new result.
             revisions[p.id] = (revisions[p.id] ?: 0L) + 1L
             _state.update { if (it.active?.id == p.id) it.copy(cues = cues, mediaEditHistory = StudioMediaEditHistory(), savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),

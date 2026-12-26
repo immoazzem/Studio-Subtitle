@@ -25,7 +25,7 @@ internal class StudioModelBackup(private val context: Context, private val store
         // A legacy/just-installed text model can still be backed up before its first
         // translation. The actual backup streams and checks its pin before publication.
         if (!(if (model == StudioTranslationModel.file) StudioInstalledTranslation.canCheck(dir)
-              else StudioModels.isReady(dir, model))) return@mapNotNull null
+              else StudioSpeechFiles.checkable(StudioSpeechFiles.state(dir,model)))) return@mapNotNull null
         val label = when (model) {
             StudioModels.vad -> "FireRed speech detector"
             StudioModels.whisperSeg -> "WhisperSeg speech detector"

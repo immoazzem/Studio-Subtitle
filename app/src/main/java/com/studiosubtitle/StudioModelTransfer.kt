@@ -35,13 +35,14 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     suspend fun fetch(
         models: List<StudioModels.Model>,
         continueOnly: Boolean,
+        replace: Set<String> = emptySet(),
         checkStop: () -> Unit,
         report: (String, Float?) -> Unit
     ) {
         checkStop()
         var firstFailure: Exception? = null
         if (!continueOnly) {
-            try { enqueueMissing(models, checkStop) }
+            try { enqueueMissing(models, replace, checkStop) }
             catch (c: CancellationException) { throw c }
             catch (e: Exception) { firstFailure = e } // A previous enqueue may already have succeeded.
         }
@@ -87,6 +88,18 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                         forget(model, id)
                         error(label + " did not pass verification. Tap Download models to retry.")
                     }
+                    if (model != StudioTranslationModel.file) {
+                        val now = StudioSpeechFiles.destinationToken(destination)
+                        if (now != null && now != preferences.getString(repairKey(model),null)) {
+                            // The selected file changed after authorization, possibly during an OS download.
+                            // An already-good new copy wins. A different bad one needs fresh consent.
+                            val valid = installed(model, checkStop)
+                            forget(model,id)
+                            if (valid) return
+                            error("The installed speech model changed while downloading. It was kept. Review the models before retrying.")
+                        }
+                    }
+                    checkStop()
                     check(staged.renameTo(destination)) { "Could not save the verified " + label + "." }
                     if (model == StudioTranslationModel.file) StudioInstalledTranslation.published(destination)
                     forget(model, id)
@@ -129,9 +142,9 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     // Android, not this observer, will keep both transfers alive in background.
     private fun installed(model: StudioModels.Model, checkStop: () -> Unit) =
         if (model == StudioTranslationModel.file) StudioInstalledTranslation.installedForTransfer(directory, checkStop)
-        else StudioModels.isReady(directory, model)
+        else StudioSpeechFiles.installedForTransfer(directory, model, checkStop)
 
-    private fun enqueueMissing(models: List<StudioModels.Model>, checkStop: () -> Unit) {
+    private fun enqueueMissing(models: List<StudioModels.Model>, replace: Set<String>, checkStop: () -> Unit) {
         val pending = models.filterNot { installed(it, checkStop) }.filter { model ->
             val prior = preferences.getLong(model.name, -1)
             if (prior < 0) true
@@ -150,6 +163,9 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         }
         pending.forEach { model ->
             checkStop()
+            val before = if (model == StudioTranslationModel.file) null
+                else StudioSpeechFiles.destinationToken(File(directory,model.name))
+            if (before != null && model.name !in replace) error("This installed model needs explicit repair. Review the damaged models before replacing them.")
             // Android can finish unlinking a removed destination after remove() returns. A new
             // attempt never reuses the old row's path, even when the user immediately retries.
             val token = UUID.randomUUID().toString()
@@ -161,13 +177,15 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationUri(Uri.fromFile(staged))
             val id = downloads.enqueue(request)
-            if (!preferences.edit().putLong(model.name, id).putString(stageKey(model), token).commit()) {
+            if (!preferences.edit().putLong(model.name, id).putString(stageKey(model), token)
+                    .putString(repairKey(model), before).commit()) {
                 downloads.remove(id)
                 error("Could not save the model download state.")
             }
         }
     }
 
+    private fun repairKey(model: StudioModels.Model) = "replace:" + model.name
     private fun stageKey(model: StudioModels.Model) = "stage:" + model.name
     private fun stagedFile(model: StudioModels.Model): File {
         // Downloads begun by previous app versions use the old fixed .part name.
@@ -180,7 +198,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     }
 
     private fun clearRecord(model: StudioModels.Model) {
-        check(preferences.edit().remove(model.name).remove(stageKey(model)).commit()) {
+        check(preferences.edit().remove(model.name).remove(stageKey(model)).remove(repairKey(model)).commit()) {
             "Could not update the model download state."
         }
     }

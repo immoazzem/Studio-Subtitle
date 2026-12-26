@@ -1,0 +1,144 @@
+package com.studiosubtitle
+
+import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructStat
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
+
+/** Display state is cheap. A receipt is never permission to run inference without rereading the pin. */
+internal object StudioSpeechFiles {
+    enum class State { VERIFIED, CANDIDATE, UNREADABLE, DAMAGED, MISSING }
+    private data class Stamp(val dev: Long, val ino: Long, val mode: Int, val size: Long,
+        val mt: Long, val mtn: Long, val ct: Long, val ctn: Long)
+    private fun StructStat.stamp() = Stamp(st_dev,st_ino,st_mode,st_size,st_mtim.tv_sec,st_mtim.tv_nsec,st_ctim.tv_sec,st_ctim.tv_nsec)
+    private data class Receipt(val stamp: Stamp, val pin: String, val state: State)
+    private val receipts = ConcurrentHashMap<String,Receipt>()
+    private fun stamp(file: File): Stamp? = try { Os.lstat(file.path).stamp() } catch(e: ErrnoException) {
+        if(e.errno == OsConstants.ENOENT) null else throw e
+    }
+    private fun regular(s: Stamp, pin: StudioModels.Model) = OsConstants.S_ISREG(s.mode) && s.size == pin.bytes
+    fun state(dir: File, pin: StudioModels.Model): State {
+        val f=File(dir,pin.name); val s=try { stamp(f) } catch(_:ErrnoException){ return State.UNREADABLE }
+        if(s==null) return State.MISSING
+        if(!regular(s,pin)) return State.DAMAGED
+        return receipts[f.absolutePath]?.takeIf{it.stamp==s && it.pin==pin.sha}?.state ?: State.CANDIDATE
+    }
+    fun checkable(s: State) = s==State.CANDIDATE || s==State.VERIFIED || s==State.UNREADABLE
+    fun locations(primary: File, legacy: File, pin: StudioModels.Model) =
+        listOf(primary,legacy).distinct().sortedBy { state(it,pin).ordinal }
+    fun label(pin: StudioModels.Model): String = when(pin) {
+        StudioModels.vad -> "FireRed speech detector"
+        StudioModels.whisperSeg -> "WhisperSeg speech detector"
+        StudioModels.japaneseAligner -> "Japanese alignment model"
+        StudioModels.whisperTimer -> "Whisper Small timing model"
+        else -> StudioPreset.entries.firstOrNull{it.model==pin}?.let{it.label+" · "+it.format.substringBefore(" ·")} ?: pin.name
+    }
+    private class Mismatch(pin: StudioModels.Model): IOException(label(pin)+" failed its installed-file integrity check. " +
+        "Your subtitles were kept. Repair the selected models or restore a verified model backup.")
+    private fun unreadable(pin: StudioModels.Model) = IOException("Could not finish reading "+label(pin)+
+        ". Check local storage and retry transcription. Your subtitles were kept.")
+    private fun changed(): Nothing = throw IOException("A speech model changed while in use. Your subtitles were kept. Try transcription again.")
+    private fun same(file: File, s: Stamp) = try { stamp(file)==s } catch(_:ErrnoException){ false }
+    /** A unique per-transfer token permits only the file the user agreed to replace. */
+    fun destinationToken(file: File): String? = try { stamp(file)?.toString() } catch(_:ErrnoException) {
+        throw IOException("Could not identify the installed model safely. Check its storage.")
+    }
+    private class Held(val fd: ParcelFileDescriptor, val named: File, val stamp: Stamp): Closeable {
+        fun current() {
+            if(!same(named,stamp) || Os.fstat(fd.fileDescriptor).stamp()!=stamp) changed()
+        }
+        override fun close() = fd.close()
+    }
+    private fun open(dir: File, pin: StudioModels.Model, check: ()->Unit, progress:(Long,Long)->Unit): Held {
+        check()
+        val f=File(dir,pin.name)
+        val first=try { stamp(f) } catch(_:ErrnoException){ throw unreadable(pin) }
+        if(first==null || !regular(first,pin)) throw Mismatch(pin)
+        val raw=try { Os.open(f.path,OsConstants.O_RDONLY or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK or OsConstants.O_NOFOLLOW,0) }
+                catch(_:ErrnoException){ throw unreadable(pin) }
+        val fd=try { ParcelFileDescriptor.dup(raw) } finally { Os.close(raw) }
+        val h=Held(fd,f,first)
+        try {
+            h.current()
+            try {
+                ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(fd.fileDescriptor)).use { stream ->
+                    VerifiedModelCopy.verify(stream,pin.bytes,pin.sha,check,progress)
+                }
+            } catch(_:VerifiedModelCopy.VerificationFailure) {
+                h.current()
+                receipts[f.absolutePath]=Receipt(first,pin.sha,State.DAMAGED)
+                throw Mismatch(pin)
+            } catch(_:IOException) {
+                receipts.remove(f.absolutePath);throw unreadable(pin)
+            }
+            check();h.current();Os.lseek(fd.fileDescriptor,0,OsConstants.SEEK_SET)
+            receipts[f.absolutePath]=Receipt(first,pin.sha,State.VERIFIED)
+            return h
+        } catch(t:Throwable){ h.close();throw t }
+    }
+    fun installedForTransfer(dir: File,pin: StudioModels.Model,check:()->Unit): Boolean = when(state(dir,pin)) {
+        State.DAMAGED,State.MISSING -> false
+        else -> try { open(dir,pin,check){_,_->}.use{}; true } catch(_:Mismatch){ false }
+    }
+    private var preparedRoot: File? = null
+    @Synchronized private fun leaseDir(cache: File): File {
+        val root=File(cache,"verified-speech-inputs")
+        check(root.mkdirs() || root.isDirectory) { "Could not prepare private speech model access." }
+        if(preparedRoot!=root) {
+            // Process-death residue: unlink only our private links, never follow a directory symlink.
+            root.listFiles().orEmpty().filter { it.name.startsWith("run-") &&
+                runCatching{ OsConstants.S_ISDIR(Os.lstat(it.path).st_mode) }.getOrDefault(false) }.forEach(::cleanup)
+            preparedRoot=root
+        }
+        return Files.createTempDirectory(root.toPath(),"run-").toFile()
+    }
+    private fun cleanup(dir:File) {
+        dir.listFiles().orEmpty().forEach { link ->
+            if(runCatching{ OsConstants.S_ISLNK(Os.lstat(link.path).st_mode) }.getOrDefault(false)) runCatching{ Os.unlink(link.path) }
+        }
+        dir.delete() // A nonempty directory is not recursively deleted.
+    }
+    /** One full check per distinct selected asset per job, including the second pass and timing.
+     * Keep canonical basenames (some native loaders dispatch by name), but every alias points to
+     * an owned read-only FD, never back to a replaceable external path. No weights are copied. */
+    fun <T> withModels(cache: File, primary: File, legacy: File, pins: List<StudioModels.Model>,
+        check:()->Unit, report:(String,Float?)->Unit, use:(File,()->Unit)->T): T {
+        val dir=leaseDir(cache);val held=ArrayList<Held>()
+        try {
+            for(pin in pins.distinctBy { it.name }) {
+                require(pin.name==File(pin.name).name && pin.name!="." && pin.name!="..")
+                check();val name=label(pin);var failure:IOException?=null;var opened:Held?=null
+                for(location in locations(primary,legacy,pin)) {
+                    when(state(location,pin)) {
+                        State.MISSING -> continue
+                        State.DAMAGED -> { if(failure==null) failure=Mismatch(pin);continue }
+                        else -> Unit
+                    }
+                    var last = -1
+                    try {
+                        opened=open(location,pin,check) { n,total ->
+                            val percent=(n*100/total).toInt()
+                            if(percent!=last) {last=percent;report("Checking "+name,percent/100f)}
+                        }
+                        if(location==legacy) report("Using verified legacy copy · "+name,null)
+                        break
+                    } catch(e:IOException) { if(failure==null || e !is Mismatch) failure=e }
+                }
+                val h=opened ?: throw (failure ?: IOException("Download "+name+" before transcription. Your subtitles were kept."))
+                held+=h
+                Os.symlink("/proc/self/fd/"+h.fd.fd,File(dir,pin.name).path)
+            }
+            val current={ check();held.forEach{it.current()} }
+            current()
+            return use(dir,current)
+        } finally {
+            try { cleanup(dir) } finally { held.asReversed().forEach{it.close()} }
+        }
+    }
+}

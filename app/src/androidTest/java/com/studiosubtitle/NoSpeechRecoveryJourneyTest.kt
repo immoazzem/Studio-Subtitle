@@ -283,16 +283,16 @@ class NoSpeechRecoveryJourneyTest {
     @Test fun badRepairResponseDoesNotOverwriteDamagedDetector()=integrityCase(true,"bad")
     @Test fun validSplitLegacyAndPrimaryArePreferredToDownloading() {
         fixtures();val p=project()
-        val old=File(disk.legacyModels,StudioModels.speech.name)
+        val old=File(disk.legacyModels,StudioModels.vad.name)
         assertTrue(disk.legacyModels.mkdirs()||disk.legacyModels.isDirectory)
-        old.writeBytes(qaSpeech);val corrupt=changed(qaSpeech,qaSpeech.lastIndex);installedSpeech.writeBytes(corrupt)
+        val valid=installedVad.readBytes();old.writeBytes(valid);val corrupt=changed(valid,0);installedVad.writeBytes(corrupt)
         ActivityScenario.launch(MainActivity::class.java).use {
             selectedProject(p);run("Transcribe saved audio",true)
-            assertTrue("A verified alternate plus the independent primary FireRed must be usable without network: "+vm.state.value.error,
+            assertTrue("A verified alternate FireRed plus the independent primary ASR must be usable without network: "+vm.state.value.error,
                 vm.state.value.error.orEmpty().contains("No Japanese lines were recognized."))
             assertTrue("A verified local legacy fallback must be recorded in the pipeline", vm.state.value.jobTrace.any{it.label.contains("legacy copy",true)})
-            detectorOnly();assertArrayEquals(corrupt,installedSpeech.readBytes());assertArrayEquals(qaSpeech,old.readBytes())
-            assertTrue(snapshot(p).isEmpty());Log.i("StudioSpeechQA","PASS verified legacy ASR plus primary real FireRed; neither copy changed or downloaded.")
+            detectorOnly();assertArrayEquals(corrupt,installedVad.readBytes());assertArrayEquals(valid,old.readBytes())
+            assertTrue(snapshot(p).isEmpty());Log.i("StudioSpeechQA","PASS verified legacy real FireRed plus primary ASR; neither copy changed or downloaded.")
         }
     }
     @Test fun previousVerifiedBytesAreCheckedAgainEvenWithRestoredMtime() {
@@ -306,5 +306,105 @@ class NoSpeechRecoveryJourneyTest {
             run("Transcribe saved audio",true);pinProblem(false);assertTrue(snapshot(p).isEmpty())
             assertArrayEquals(wav(),disk.audioFile(p).readBytes());Log.i("StudioSpeechQA","PASS previous successful check did not authorize a later same-size edit with restored mtime.")
         }
+    }
+
+    @Test fun allSelectablePresetsDetectorsTimingsAndSecondPassUseTheInstalledPin() {
+        fixtures()
+        val all=StudioPreset.allFiles
+        assertEquals(14,all.size);assertEquals(13,StudioPreset.entries.size)
+        val bytes=all.associateWith { model ->
+            val good=when(model) {
+                StudioModels.speech -> qaSpeech
+                StudioModels.vad -> installedVad.readBytes()
+                StudioModels.whisperSeg -> File(app.cacheDir,"structural-whisperseg.onnx").readBytes()
+                else -> model.name.toByteArray()
+            }
+            assertEquals(model.bytes,good.size.toLong());assertEquals(model.sha,hash(good));good
+        }
+        fun put(model:StudioModels.Model,b:ByteArray) {
+            val tmp=File.createTempFile("matrix-",".tmp",disk.models)
+            tmp.writeBytes(b);assertTrue(tmp.renameTo(File(disk.models,model.name)))
+        }
+        for((model,good) in bytes) put(model,good)
+        val p=project()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            selectedProject(p)
+            var checked=0
+            fun one(first:StudioPreset, culprit:StudioModels.Model, second:StudioPreset?=null, timing:Boolean=false) {
+                val good=bytes.getValue(culprit)
+                val bad=changed(good,good.lastIndex);put(culprit,bad)
+                inst.runOnMainSync {
+                    vm.setPreset(first);vm.setSecondPreset(second)
+                    if(timing) vm.selectChronosCombinedTiming() else vm.setChronosAlignment(false)
+                }
+                await("local candidates for "+first.name) { vm.state.value.modelsReady && vm.state.value.preset==first && vm.state.value.secondPreset==second }
+                run("Transcribe saved audio",true)
+                val error=vm.state.value.error.orEmpty()
+                assertTrue("expected pre-native pin failure for "+first.name+" / "+culprit.name+"; got "+error,error.contains("integrity check",true))
+                await("only bad model is offered for repair") { !vm.state.value.modelsReady }
+                assertFalse(vm.state.value.jobTrace.any{it.label.startsWith("Detecting speech")||it.label.startsWith("Loading ")})
+                assertArrayEquals(bad,File(disk.models,culprit.name).readBytes())
+                assertTrue(snapshot(p).isEmpty());assertFalse(vm.state.value.downloading);put(culprit,good);checked++
+            }
+            StudioPreset.entries.forEach { one(it,it.model) }
+            one(StudioPreset.ChronosAnimeWhisperSeg,StudioModels.whisperSeg)
+            one(StudioPreset.ChronosQwenQ4,StudioModels.japaneseAligner,timing=true)
+            one(StudioPreset.ChronosQwenWhisperSeg,StudioModels.whisperTimer,timing=true)
+            one(StudioPreset.TurboQ8,StudioPreset.KotobaQ5.model,StudioPreset.KotobaQ5)
+            assertEquals(17,checked);assertArrayEquals(wav(),disk.audioFile(p).readBytes())
+            Log.i("StudioSpeechQA","PASS 17 ordinary Transcribe starts: all 13 selectable presets, WhisperSeg, forced-alignment, Whisper Small timing and second-pass-only weight. No decoder, no output, no network.")
+        }
+    }
+
+    @Test fun realOrtLoadsCanonicalVerifiedSingleFileAlias() {
+        fixtures()
+        val detector=File(app.cacheDir,"structural-whisperseg.onnx").readBytes()
+        assertEquals(StudioModels.whisperSeg.sha,hash(detector))
+        File(disk.models,StudioModels.whisperSeg.name).writeBytes(detector)
+        val asr=StudioPreset.ChronosAnimeWhisperSeg.model
+        File(disk.models,asr.name).writeBytes(asr.name.toByteArray())
+        val p=project()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            selectedProject(p);inst.runOnMainSync { vm.setPreset(StudioPreset.ChronosAnimeWhisperSeg) }
+            await("structural detector candidate") { vm.state.value.modelsReady && vm.state.value.preset==StudioPreset.ChronosAnimeWhisperSeg }
+            run("Transcribe saved audio",true)
+            assertTrue("Expected real ORT to produce only the declared constant negative logits, got: "+vm.state.value.error,
+                vm.state.value.error.orEmpty().contains("No Japanese lines were recognized."))
+            assertTrue(vm.state.value.jobTrace.any{it.label.contains("WhisperSeg") && it.label.startsWith("Detecting speech")})
+            assertFalse(vm.state.value.jobTrace.any{it.label.startsWith("Loading ")})
+            assertTrue(snapshot(p).isEmpty());Log.i("StudioSpeechQA","PASS Android ONNX Runtime actually opened and ran a verified, canonical single-file alias; structural constant logits only, no real WhisperSeg weights.")
+        }
+    }
+    @Test fun swapCannotRerouteHeldInputAndTemporaryLinksAreRemoved() {
+        fixtures();val pin=StudioModels.speech;val original=installedSpeech;val good=original.readBytes()
+        var aliases:File?=null;var sawOriginal=false
+        try {
+            StudioSpeechFiles.withModels(app.cacheDir,disk.models,disk.legacyModels,listOf(pin),{},{_,_->}) { dir,current ->
+                aliases=dir;val link=File(dir,pin.name);assertTrue(android.system.Os.readlink(link.path).startsWith("/proc/self/fd/"))
+                val newer=File(disk.models,"replacement").apply{writeBytes(changed(good,0))}
+                assertTrue(newer.renameTo(original));assertArrayEquals(good,link.readBytes());sawOriginal=true
+                current()
+            }
+            fail("The changed original filename must not authorize a subtitle commit")
+        } catch(e:java.io.IOException){assertTrue("expected file-identity failure, got "+e.message,e.message.orEmpty().contains("changed while in use"))}
+        assertTrue(sawOriginal);assertFalse(checkNotNull(aliases).exists());assertArrayEquals(changed(good,0),original.readBytes())
+        Log.i("StudioSpeechQA","PASS native alias retained the original inode after rename; final guard refused publication and removed only the temporary links.")
+    }
+    @Test fun cancellationAndReadFailureNeverAuthorizeDamageOrOutput() {
+        fixtures()
+        for(stop in listOf(true,false)) {
+            var calls=0;var entered=false
+            try {
+                StudioSpeechFiles.withModels(app.cacheDir,disk.models,disk.legacyModels,listOf(StudioModels.speech),{
+                    if(++calls==5) { if(stop) throw kotlinx.coroutines.CancellationException("stop")
+                        else throw java.io.IOException("transient input") }
+                },{_,_->}) { _,_-> entered=true }
+                fail("incomplete check accepted")
+            } catch(e:kotlinx.coroutines.CancellationException){ assertTrue(stop) }
+              catch(e:java.io.IOException){ assertFalse(stop);assertTrue(e.message.orEmpty().contains("retry transcription")) }
+            assertFalse(entered);assertEquals(StudioSpeechFiles.State.CANDIDATE,StudioSpeechFiles.state(disk.models,StudioModels.speech))
+            assertArrayEquals(qaSpeech,installedSpeech.readBytes())
+        }
+        Log.i("StudioSpeechQA","PASS stopped and inconclusive local reads did not reach a loader, mark a model corrupt, or request replacement.")
     }
 }

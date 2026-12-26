@@ -39,7 +39,9 @@ jobs:
           cmake --build "$RUNNER_TEMP/real-jni" --target studiosubtitle_jni --parallel 3
           out=app/build/generated/fidelity-emulator-jni/x86_64
           mkdir -p "$out"; cp "$RUNNER_TEMP/real-jni/libstudiosubtitle_jni.so" "$out/"
-          python3 scripts/qa-speech-pin-fixture.py
+          python3 -m venv "$RUNNER_TEMP/onnx-fixture-venv"
+          "$RUNNER_TEMP/onnx-fixture-venv/bin/pip" -q install --only-binary=:all: 'onnx==1.20.1'
+          "$RUNNER_TEMP/onnx-fixture-venv/bin/python" scripts/qa-speech-pin-fixture.py
           bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Provision only the real 2.36 MB FireRed detector; no ASR weights
         run: |
@@ -97,10 +99,11 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           result=0; total=0
-          for case in changedAsrRejectedAndDeclineMakesNoRequest changedFireRedRejectedBeforeRealDetectorOpens truncatedFireRedOffersExplicitRepairWithoutDownloading confirmedRepairReplacesOnlyCorruptAsrAndReachesRealNativeLoader badRepairResponseDoesNotOverwriteDamagedDetector validSplitLegacyAndPrimaryArePreferredToDownloading previousVerifiedBytesAreCheckedAgainEvenWithRestoredMtime emptyRerunKeepsEditedJapaneseRawAndEnglish emptyRerunKeepsRawOnlyOriginal emptyFirstRunOffersSameAudioAgainWithoutPhantomCues legacyEmptyCheckpointInQueueReallyRetriesInsteadOfClaimingComplete actualSpeechReachesUnavailableAsrAndKeepsSavedTracks; do
+          for case in realOrtLoadsCanonicalVerifiedSingleFileAlias swapCannotRerouteHeldInputAndTemporaryLinksAreRemoved cancellationAndReadFailureNeverAuthorizeDamageOrOutput allSelectablePresetsDetectorsTimingsAndSecondPassUseTheInstalledPin changedAsrRejectedAndDeclineMakesNoRequest changedFireRedRejectedBeforeRealDetectorOpens truncatedFireRedOffersExplicitRepairWithoutDownloading confirmedRepairReplacesOnlyCorruptAsrAndReachesRealNativeLoader badRepairResponseDoesNotOverwriteDamagedDetector validSplitLegacyAndPrimaryArePreferredToDownloading previousVerifiedBytesAreCheckedAgainEvenWithRestoredMtime emptyRerunKeepsEditedJapaneseRawAndEnglish emptyRerunKeepsRawOnlyOriginal emptyFirstRunOffersSameAudioAgainWithoutPhantomCues legacyEmptyCheckpointInQueueReallyRetriesInsteadOfClaimingComplete actualSpeechReachesUnavailableAsrAndKeepsSavedTracks; do
             total=$((total+1)); adb shell pm clear com.studiosubtitle
             adb shell run-as com.studiosubtitle mkdir -p cache
             adb shell -T "run-as com.studiosubtitle sh -c 'cat > cache/recovery-vad.gguf'" < "$RUNNER_TEMP/recovery-vad.gguf"
+            adb shell -T "run-as com.studiosubtitle sh -c 'cat > cache/structural-whisperseg.onnx'" < "$RUNNER_TEMP/structural-whisperseg.onnx"
             adb shell -T "run-as com.studiosubtitle sh -c 'cat > cache/permitted-neutral.wav'" < "$RUNNER_TEMP/permitted-neutral.wav"
             adb shell am instrument -w -e noSpeechFixture speech-integrity -e class "com.studiosubtitle.NoSpeechRecoveryJourneyTest#$case" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/$case.log"
             if ! grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$case.log"; then result=1; echo "::error::Failed $case"; fi

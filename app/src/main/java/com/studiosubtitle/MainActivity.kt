@@ -112,7 +112,12 @@ fun StudioApp(vm: StudioViewModel) {
         }
     }
     fun runMediaJob() { vm.start(); maybeAskForJobNotifications() }
-    fun startModelDownloads() { vm.modelSetup(); maybeAskForJobNotifications() }
+    var confirmSpeechRepair by rememberSaveable { mutableStateOf(false) }
+    fun startModelDownloads() {
+        if (s.damagedSpeechModels.isNotEmpty()) confirmSpeechRepair=true
+        else { vm.modelSetup(); maybeAskForJobNotifications() }
+    }
+    val speechDownloadAction = if (s.damagedSpeechModels.isEmpty()) "Download selected models" else "Repair selected models"
     var clear by rememberSaveable { mutableStateOf(false) }
     var rerun by rememberSaveable { mutableStateOf(false) }
     var projectTools by rememberSaveable { mutableStateOf(false) }
@@ -308,7 +313,7 @@ fun StudioApp(vm: StudioViewModel) {
                             }
                         }
                         if (!s.modelsReady) Button(onClick = ::startModelDownloads, enabled = available,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) { Text("Download selected models") }
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) { Text(speechDownloadAction) }
                     }
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (section == StudioSection.QUEUE) {
@@ -529,7 +534,7 @@ fun StudioApp(vm: StudioViewModel) {
                 }
                 TextButton(onClick = { projectTools = false; section = StudioSection.PIPELINE }, enabled = available) { Text("Transcription presets") }
                 if (!s.modelsReady) TextButton(onClick = { projectTools = false; startModelDownloads() },
-                    enabled = available) { Text("Download selected models") }
+                    enabled = available) { Text(speechDownloadAction) }
                 s.audioSaveWarning?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 wavAction?.let { label ->
                     TextButton(onClick = { projectTools = false; manageProjectWav() }, enabled = available) { Text(label) }
@@ -569,6 +574,21 @@ fun StudioApp(vm: StudioViewModel) {
                 TextButton(onClick = { modelBackups = false }) { Text("Done") }
             }
         }
+        if (confirmSpeechRepair) AlertDialog(
+            onDismissRequest = { confirmSpeechRepair=false },
+            title = { Text("Replace damaged speech models?") },
+            text = {
+                val labels=StudioPreset.allFiles.filter { it.name in s.damagedSpeechModels }.joinToString { StudioSpeechFiles.label(it) }
+                val mb=(s.speechDownloadBytes+999999L)/1000000L
+                Text("Needs repair: "+labels+". Download up to "+mb+" MB for damaged or missing selected files. " +
+                    "Studio checks a replacement before installing it. Other models and your subtitles stay untouched. You can also restore a verified backup.")
+            },
+            confirmButton = { TextButton(onClick = {
+                confirmSpeechRepair=false
+                vm.modelSetup(s.damagedSpeechModels.toSet());maybeAskForJobNotifications()
+            }, enabled = available && s.damagedSpeechModels.isNotEmpty()) { Text("Replace model files") } },
+            dismissButton = { TextButton(onClick = { confirmSpeechRepair=false }) { Text("Not now") } }
+        )
         if (confirmTranslatorDownload) AlertDialog(
             onDismissRequest = { confirmTranslatorDownload = false },
             title = { Text(if (s.translationModelDamaged) "Replace the offline translator?" else "Download the offline translator?") },
@@ -728,13 +748,15 @@ private fun ModelCard(s: StudioState, download: () -> Unit, onPresets: () -> Uni
             Text("Transcription preset", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(s.preset.label + " · " + s.preset.format + " · " + s.sensitivity.name)
             if (s.secondPreset != null) Text("Pass 2: " + s.secondPreset.label + " · " + s.mergeStrategy.id)
-            Text(if (s.modelsReady) "Models ready for offline use"
+            Text(if (s.damagedSpeechModels.isNotEmpty()) "A selected speech model needs repair."
+                else if (s.speechModelsVerified) "Models verified for offline use"
+                else if (s.modelsReady) "Installed locally. Studio checks the files before transcription."
                 else "One-time setup · " + listOfNotNull(s.preset, s.secondPreset).distinct()
                     .sumOf { it.sizeMb } + " MB for selected weights, plus speech detection models")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = onPresets) { Text(if (s.running || s.downloading) "View preset" else "Choose preset") }
                 if (!s.modelsReady) TextButton(onClick = download, enabled = !s.running && !s.downloading) {
-                    Text("Download models")
+                    Text(if (s.damagedSpeechModels.isEmpty()) "Download models" else "Repair models")
                 }
             }
         }
