@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REF') != 'refs/heads/qa/model-download-stop':
+if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('GITHUB_REF') not in ('refs/heads/qa/model-download-stop','refs/heads/qa/model-repair-terminal'):
     raise SystemExit('Only for the isolated public Android QA workflow')
 src = Path('app/src/main/java/com/studiosubtitle/StudioJobs.kt')
 s = src.read_text()
@@ -17,6 +17,15 @@ for key, name, byte in [('speech', 'whisper-turbo-q8.bin', b'S'), ('vad', 'firer
     if n != 1:
         raise SystemExit(f'Expected exactly one pinned {key} descriptor')
 src.write_text(s)
+if os.environ['GITHUB_REF'] == 'refs/heads/qa/model-repair-terminal':
+    # The real descriptor stays in source, in ordinary builds and throughout host tests/lint.
+    p=Path('app/src/main/java/com/studiosubtitle/StudioTranslationModel.kt')
+    old=p.read_text()
+    pattern=r'"https://huggingface\.co/[^"]+",\s*1133080448,\s*"[a-f0-9]{64}"'
+    payload=b'T'*393229
+    text,count=re.subn(pattern, '"http://127.0.0.1:37371/translator", '+str(len(payload))+', "'+hashlib.sha256(payload).hexdigest()+'"',old)
+    if count!=1: raise SystemExit('Expected one translation pin')
+    p.write_text(text)
 # No extra permission or change of device settings. Only loopback is allowed for HTTP in this throwaway debug APK.
 root = Path('app/src/debug')
 manifest = root / 'AndroidManifest.xml'
