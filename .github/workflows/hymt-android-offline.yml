@@ -84,9 +84,9 @@ jobs:
             sleep 1
           done
           test -f "$run/hymt-guest-ready"
-          # Enough real disk for host file + guest data growth; a headroom failure transfers zero bytes.
+          # Enough real disk for host file + guest backup + current installed model; a headroom failure transfers zero bytes.
           df -h "$run"; free -h
-          test "$(df -Pk "$run" | awk 'END {print $4}')" -ge 3100000
+          test "$(df -Pk "$run" | awk 'END {print $4}')" -ge 4500000
           base='https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/6c541cd9ceb0f6ae60efb2c29fb597a498203db1/'
           file='Hy-MT2-1.8B-Q4_K_M.gguf'
           # One bounded logical GET (HTTPS redirects permitted); no retries or cached weights.

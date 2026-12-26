@@ -20,7 +20,7 @@ test -c /dev/kvm
 emulator -avd hymt -no-window -no-audio -no-snapshot -no-boot-anim -partition-size 8192 \
   -memory 5120 -cores 2 -gpu swiftshader_indirect > "$run/hymt-emulator.log" 2>&1 &
 emu=$!
-trap 'status=$?; if [ "$status" -ne 0 ]; then tail -35 "$run/hymt-emulator.log"; adb logcat -d -s StudioRealHyMT:I AndroidRuntime:E libc:F DEBUG:F ActivityManager:I 2>/dev/null | tail -90 || true; fi; kill "$emu" 2>/dev/null || true' EXIT
+trap 'status=$?; if [ "$status" -ne 0 ]; then tail -35 "$run/hymt-emulator.log"; timeout 5 adb logcat -d -s StudioRealHyMT:I AndroidRuntime:E libc:F DEBUG:F ActivityManager:I 2>/dev/null | tail -90 || true; fi; kill "$emu" 2>/dev/null || true' EXIT
 timeout 300 adb wait-for-device
 timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
 android_sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
@@ -29,13 +29,11 @@ guest_mem=$(adb shell cat /proc/meminfo | tr -d '\r' | awk '/^MemAvailable:/ {pr
 guest_disk=$(adb shell df -k /data | tr -d '\r' | awk 'END {print $4}')
 echo "Android api=$android_sdk ABI=$android_abi heap=$(adb shell getprop dalvik.vm.heapgrowthlimit) available-KiB=$guest_mem free-data-KiB=$guest_disk"
 [[ "$android_sdk" == 35 && "$android_abi" == x86_64 ]]
-(( guest_mem >= 2359296 && guest_disk >= 2097152 ))
+(( guest_mem >= 2359296 && guest_disk >= 3145728 ))
 adb install app/build/outputs/apk/debug/app-debug.apk
 adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 app=com.studiosubtitle
 folder=/sdcard/Download/StudioProjectQa
-device=/sdcard/Android/data/com.studiosubtitle/files/studio-models
-weight=Hy-MT2-1.8B-Q4_K_M.gguf
 adb shell mkdir -p "$folder"
 adb push tools/hymt-android-qa/HyMT-neutral.srt "$folder/HyMT-neutral.srt"
 adb shell run-as "$app" mkdir -p cache
@@ -51,11 +49,11 @@ scenario() {
   grep -Fq "$marker" "$run/$method.device"
 }
 scenario realPickerImportAndDeclineMissingWeights 'PASS real Files picker'
-# Exercise exactly the provisioning path using a small harmless probe before ANY weight transfer.
-adb shell -T "run-as $app sh -c 'cat > $device/.qa-storage-probe'" < tools/hymt-android-qa/HyMT-neutral.srt
-adb exec-out "run-as $app cat $device/.qa-storage-probe" | cmp - tools/hymt-android-qa/HyMT-neutral.srt
-adb shell run-as "$app" rm "$device/.qa-storage-probe"
-echo "Real user entry and storage probe passed. Guest ready for one pinned file."
+# On modern Android the shell and app have different scoped-storage views. Supply a
+# real user-selectable backup document instead of writing inside Android/data as shell.
+adb push tools/hymt-android-qa/HyMT-neutral.srt "$folder/HyMT-backup.gguf"
+scenario rejectWrongSizedBackupThroughTheActualRestorePicker 'PASS real backup picker rejected'
+echo "Real import and exact model backup-picker route passed. Guest ready for one pinned file."
 touch "$run/hymt-guest-ready"
 for ((n=0;n<450;n++)); do
   [[ -f "$run/hymt-verified" ]] && break
@@ -63,10 +61,10 @@ for ((n=0;n<450;n++)); do
   sleep 1
 done
 test -f "$run/hymt-verified"
-timeout 240 adb shell -T "run-as $app sh -c 'cat > $device/$weight'" < "$run/hymt-verified"
-test "$(adb shell run-as "$app" stat -c %s "$device/$weight" | tr -d '\r')" = 1133080448
-echo '1,133,080,448 bytes staged; the next ordinary Translate button performs independent device-side verification.'
+timeout 240 adb push "$run/hymt-verified" "$folder/HyMT-backup.gguf"
+test "$(adb shell stat -c %s "$folder/HyMT-backup.gguf" | tr -d '\r')" = 1133080448
+scenario restoreGenuineWeightsThroughTheActualRestorePicker 'PASS actual pinned backup restored'
 scenario translateWithOfficialWeightsAndSaveGeneratedEnglish 'PASS official verified-FD decode'
 scenario forceStoppedAppReopensShowsAndExportsExactGeneratedTrack 'PASS true force-stop/cold reopen'
 adb exec-out cat "$folder/HyMT-neutral.srt" | cmp - tools/hymt-android-qa/HyMT-neutral.srt
-echo '3/3 positive device markers. Original picker document is byte-for-byte unchanged. No cloud/model endpoint was reachable by the emulator.'
+echo '5/5 positive device markers. Original picker document is byte-for-byte unchanged. No cloud/model endpoint was reachable by the emulator.'

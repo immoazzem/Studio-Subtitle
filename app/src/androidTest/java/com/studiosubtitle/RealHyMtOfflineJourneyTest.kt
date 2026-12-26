@@ -89,6 +89,35 @@ class RealHyMtOfflineJourneyTest : ArchiveQaFixture() {
             Log.i("StudioRealHyMT","PASS real Files picker, saved source identity, no weights, explicit download declined.")
         }
     }
+    private fun restoreFromFiles(genuine: Boolean) {
+        gate()
+        val dst = File(store.models, canonical)
+        assertFalse(dst.exists())
+        ActivityScenario.launch(MainActivity::class.java).use {
+            ui.onNodeWithText("Pipeline").performClick()
+            ui.onNodeWithText("Model backups").assertIsEnabled().performScrollTo().performClick()
+            realPickers {
+                ui.onNodeWithText("Restore model files").assertIsEnabled().performScrollTo().performClick()
+                tapPicker { it == "HyMT-backup.gguf" || it == "HyMT-backup" }
+            }
+            ui.waitUntil(240_000L) {
+                val state = vm.state.value
+                !state.running && (state.error != null || state.info == "1 verified model restored.")
+            }
+            if (genuine) {
+                assertNull(vm.state.value.error,vm.state.value.error)
+                assertEquals("1 verified model restored.",vm.state.value.info)
+                assertEquals(StudioTranslationModel.file.bytes,dst.length())
+                Log.i("StudioRealHyMT","PASS actual pinned backup restored from Android Files to the ordinary current model folder.")
+            } else {
+                assertTrue(vm.state.value.error,vm.state.value.error.orEmpty().contains("does not match a supported model size or name"))
+                assertFalse(dst.exists())
+                Log.i("StudioRealHyMT","PASS real backup picker rejected an unsupported-size probe before any weight download.")
+            }
+        }
+    }
+    @Test fun rejectWrongSizedBackupThroughTheActualRestorePicker() = restoreFromFiles(false)
+    @Test fun restoreGenuineWeightsThroughTheActualRestorePicker() = restoreFromFiles(true)
     @Test fun translateWithOfficialWeightsAndSaveGeneratedEnglish() {
         gate()
         val model = File(store.models, canonical)
