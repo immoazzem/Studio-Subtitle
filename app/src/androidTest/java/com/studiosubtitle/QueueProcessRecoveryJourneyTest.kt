@@ -58,7 +58,12 @@ class QueueProcessRecoveryJourneyTest {
     private fun await(what:String, until:()->Boolean) {
         val end=SystemClock.elapsedRealtime()+25_000
         while(!until()) {
-            if(SystemClock.elapsedRealtime()>=end) throw AssertionError("Timed out: "+what)
+            if(SystemClock.elapsedRealtime()>=end) {
+                val s=vm.state.value
+                throw AssertionError("Timed out: "+what+"; running="+s.running+"; stage="+s.stage+
+                    "; live="+s.liveTranscript?.total+"; queued="+vm.batchEntries.value.map{it.status}+
+                    "; error="+s.error+"; queue error="+vm.batchEntries.value.singleOrNull()?.error)
+            }
             SystemClock.sleep(30)
         }
     }
@@ -83,6 +88,12 @@ class QueueProcessRecoveryJourneyTest {
     @Test fun holdLiveJobForExternalForceStop() {
         guard()
         assertFalse(ready.exists())
+        // pm clear is not a synchronization boundary for shared-volume fixture gates.
+        for (i in 1..3) {
+            val gate=File(disk.models,StudioModels.speech.name+".allow"+i)
+            if(gate.exists()) assertTrue(gate.delete())
+            assertFalse(gate.exists())
+        }
         for (m in listOf(StudioModels.speech,StudioModels.vad)) File(disk.models,m.name).writeText(m.name)
         app.getSharedPreferences("studio_notice_choice",0).edit().putBoolean("asked",true).commit()
         val uri=source(); val saved=mode=="saved"

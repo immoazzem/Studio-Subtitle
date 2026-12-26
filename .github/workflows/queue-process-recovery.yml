@@ -61,7 +61,9 @@ jobs:
           result=0
           target=com.studiosubtitle
           runner=com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner
+          : > "$RUNNER_TEMP/summary.log"
           for recovery in missing replaced original saved; do
+            adb logcat -c
             adb shell pm clear "$target"
             prefix="$RUNNER_TEMP/recovery-$recovery"
             adb shell am instrument -w -e recoveryCase "$recovery" -e class 'com.studiosubtitle.QueueProcessRecoveryJourneyTest#holdLiveJobForExternalForceStop' "$runner" > "$prefix-before.log" &
@@ -82,8 +84,9 @@ jobs:
             if adb shell pidof "$target" | grep -q '[0-9]'; then echo "Target still alive"; exit 1; fi
             adb shell am instrument -w -e recoveryCase "$recovery" -e class 'com.studiosubtitle.QueueProcessRecoveryJourneyTest#reopenAfterRealDeathAndUseOrdinaryControls' "$runner" | tee "$prefix-after.log"
             grep -Eq '^OK \(1 test\)' "$prefix-after.log" || result=1
+            adb logcat -d -s StudioProcessQA:I '*:S' >> "$RUNNER_TEMP/summary.log"
           done
-          adb logcat -d -s StudioProcessQA:I '*:S' | tee "$RUNNER_TEMP/summary.log"
+          cat "$RUNNER_TEMP/summary.log"
           test "$result" == 0
           for label in 'Deleted source:' 'Changed source and invalid checkpoint:' 'Intact source:' 'An ordinary Studio rerun killed mid-decode'; do
             grep -Fq "$label" "$RUNNER_TEMP/summary.log"

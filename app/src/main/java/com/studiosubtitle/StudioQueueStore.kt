@@ -28,6 +28,8 @@ internal data class StudioQueueEntry(
     val error: String? = null,
     val projectId: String? = null,
     val attempts: Int = 0,
+    // The source revision selected on the first attempt. Not a completion receipt.
+    val recoveryProjectId: String? = null,
 )
 
 /** Own one instance per app process. Entries use the exact URI granted by the document picker. */
@@ -56,6 +58,16 @@ internal class StudioQueueStore(context: Context) {
         val claimed = next.copy(status = StudioQueueStatus.RUNNING, updatedAt = System.currentTimeMillis(),
             error = null, projectId = null, attempts = next.attempts + 1)
         existing.map { if (it.id == claimed.id) claimed else it } to claimed
+    }
+
+    /** Commit the prepared project identity before extraction/recognition can begin. It survives
+     * Stop, process death and Retry; only complete() can publish the separate Open subtitles ID. */
+    suspend fun bindProject(id: String, projectId: String): Unit = change { rows ->
+        val row = rows.single { it.id == id }
+        check(row.status == StudioQueueStatus.RUNNING && (row.recoveryProjectId == null || row.recoveryProjectId == projectId)) {
+            "The queue item changed before its project could be saved."
+        }
+        rows.map { if (it.id == id) it.copy(recoveryProjectId = projectId) else it } to Unit
     }
 
     suspend fun complete(id: String, projectId: String?) =
@@ -113,7 +125,8 @@ internal class StudioQueueStore(context: Context) {
                     StudioQueueMode.valueOf(e.getString("mode")), StudioQueueStatus.valueOf(e.getString("status")),
                     e.getLong("createdAt"), e.getLong("updatedAt"),
                     if (e.isNull("error")) null else e.getString("error"),
-                    if (e.isNull("projectId")) null else e.getString("projectId"), e.optInt("attempts"))
+                    if (e.isNull("projectId")) null else e.getString("projectId"), e.optInt("attempts"),
+                    if (e.isNull("recoveryProjectId")) null else e.getString("recoveryProjectId"))
             }.getOrNull()
         }
     }.getOrDefault(emptyList())
@@ -122,5 +135,6 @@ internal class StudioQueueStore(context: Context) {
         put("id", id); put("uri", uri.toString()); put("title", title); put("mode", mode.name); put("status", status.name)
         put("createdAt", createdAt); put("updatedAt", updatedAt); put("error", error ?: JSONObject.NULL)
         put("projectId", projectId ?: JSONObject.NULL); put("attempts", attempts)
+        recoveryProjectId?.let { put("recoveryProjectId", it) }
     }
 }

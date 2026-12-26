@@ -1557,6 +1557,27 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         _state.update { if (it.queueActive) it.copy(queuePauseRequested = !it.queuePauseRequested) else it }
     }
 
+    private suspend fun projectForQueue(item: StudioQueueEntry): StudioProject {
+        val mode = if (item.mode == StudioQueueMode.VIDEO) StudioMode.VIDEO else StudioMode.AUDIO
+        val bound = item.recoveryProjectId
+        if (bound != null) {
+            // Never guess by filename or URI alone. Multiple revisions at one URI are distinct
+            // projects. Check the binding before reading any tracks or the private recovery WAV.
+            store.projects().firstOrNull {
+                it.id == bound && it.uri == item.uri.toString() && it.mode == mode && it.track >= 0 &&
+                    sha256(it.fingerprint + ":" + it.track + ":" + it.mode.name) == bound
+            }?.let { return it }
+        }
+        val track = StudioMedia.audioTracks(ctx, item.uri).firstOrNull() ?: error("No supported audio track in this file.")
+        val key = store.fingerprint(item.uri)
+        val id = sha256(key + ":" + track.index + ":" + mode.name)
+        check(bound == null || bound == id) { "The queued file changed. Add it again to start a new project." }
+        val project = StudioProject(id, item.uri.toString(), item.title, track.index, mode, key, System.currentTimeMillis())
+        store.save(project, verify = true)
+        queue.bindProject(item.id, id)
+        return project
+    }
+
     fun runBatch() {
         val selection = _state.value
         if (batchEntries.value.none { it.status == StudioQueueStatus.QUEUED }) return
@@ -1577,16 +1598,11 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                         check()
                         _state.update { it.copy(liveTranscript = null) }
                         progress("Opening queued media", null)
-                        val mode = if (item.mode == StudioQueueMode.VIDEO) StudioMode.VIDEO else StudioMode.AUDIO
-                        val tracks = StudioMedia.audioTracks(ctx, item.uri)
-                        val track = tracks.firstOrNull() ?: error("No supported audio track in this file.")
-                        val key = store.fingerprint(item.uri)
-                        val id = sha256(key + ":" + track.index + ":" + mode.name)
-                        val project = StudioProject(id, item.uri.toString(), item.title, track.index, mode, key, System.currentTimeMillis())
-                        store.save(project)
-                        // Queue retries never discard manually edited subtitles.
-                        if (!store.hasMediaResult(id)) processProject(project, selection, check)
-                        queue.complete(item.id, id)
+                        val project = projectForQueue(item)
+                        // Saved edits are never rerun. With no saved result, prepareProjectAudio
+                        // uses the valid recovery WAV or rechecks the exact original fingerprint.
+                        if (!store.hasMediaResult(project.id)) processProject(project, selection, check)
+                        queue.complete(item.id, project.id)
                         completed++
                         progress("Queued item complete", null)
                         refresh()
