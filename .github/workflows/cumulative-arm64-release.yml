@@ -1,0 +1,61 @@
+name: ARM64 unsigned release packaging
+on:
+  push:
+    branches: [qa/cumulative-arm64-release-packaging]
+    paths-ignore: ['docs/**']
+permissions:
+  contents: read
+jobs:
+  packaging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Install Android toolchain
+        run: |
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(command -v sdkmanager || true)"
+          if [[ -z "$manager" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          fi
+          test -x "$manager"
+          export ANDROID_HOME="$sdk"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+      - name: Fetch pinned native sources
+        run: |
+          bash scripts/prepare-crispasr.sh
+          bash scripts/prepare-llama.sh
+          bash scripts/prepare-classic-ct2.sh
+      - name: Build normal unsigned release and run release checks
+        run: bash gradlew :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease --stacktrace
+      - name: Inspect actual release package (no upload or signing)
+        run: |
+          set -eu
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          ! "$bt/apksigner" verify "$apk" || exit 1
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          cat "$RUNNER_TEMP/badging" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:|uses-permission:)"
+          grep -q "package: name='com.studiosubtitle' versionCode='14' versionName='0.1.13'" "$RUNNER_TEMP/badging"
+          grep -qx "sdkVersion:'28'" "$RUNNER_TEMP/badging"
+          grep -qx "targetSdkVersion:'35'" "$RUNNER_TEMP/badging"
+          ! grep -q "application-debuggable" "$RUNNER_TEMP/badging" || exit 1
+          python3 scripts/verify-arm64-release-closure.py "$apk" "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/28"
+          python3 scripts/verify-android-translator.py "$apk"
+          python3 scripts/verify-android-whisperseg.py "$apk"
+          python3 scripts/verify-android-classic-ct2-apk.py "$apk"
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as X
+          reports=[X.parse(f).getroot() for f in glob.glob('app/build/test-results/testReleaseUnitTest/TEST-*.xml')]
+          print({k:sum(int(r.get(k,0)) for r in reports) for k in ('tests','skipped','failures','errors')})
+          assert reports
+          PY
