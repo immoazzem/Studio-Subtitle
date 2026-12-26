@@ -181,22 +181,8 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         }
         if (pending.isEmpty()) return
         check(directory.mkdirs() || directory.isDirectory) { "Model storage is not available." }
-        // StatFs already reflects bytes on disk (including installed files being repaired).
-        // Reserve only future writes from live, journaled Studio requests on this volume.
-        val reserved = studioBackupCatalog().sumOf { model ->
-            val id = trackedId(model)
-            val row = if (id >= 0) lookup(id) else null
-            if (row != null && row.status in setOf(DownloadManager.STATUS_PENDING,
-                    DownloadManager.STATUS_PAUSED, DownloadManager.STATUS_RUNNING))
-                model.bytes - row.bytes.coerceIn(0L, model.bytes)
-            else 0L
-        }
-        val required = pending.sumOf { it.bytes } + reserved + (32L shl 20)
-        val free = StatFs(directory.path).availableBytes
-        check(free >= required) {
-            val deficit = required - free
-            "Not enough model storage. Free at least " + (1 + (deficit - 1) / (1L shl 20)) +
-                " MiB and retry. No new download was started."
+        check(StatFs(directory.path).availableBytes > pending.sumOf { it.bytes } + 32L * 1024 * 1024) {
+            "Not enough space for these models."
         }
         pending.forEach { model ->
             checkStop()
