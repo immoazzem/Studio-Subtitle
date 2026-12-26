@@ -44,17 +44,20 @@ class NoSpeechRecoveryJourneyTest {
             .put("data".toByteArray()).putInt(2*n).array()
     }
     private fun fixtures() {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("noSpeechFixture") == "real-firered")
+        val pinFixture = InstrumentationRegistry.getArguments().getString("noSpeechFixture")
+        assumeTrue(pinFixture in listOf("real-firered","speech-integrity"))
         assertEquals("x86_64",Build.SUPPORTED_ABIS.first())
         val vad=StudioModels.vad; val speech=StudioModels.speech
         assertEquals(2357952L,vad.bytes)
-        assertEquals("https://fixture.invalid/speech",speech.url)
-        assertEquals(speech.name.length.toLong(),speech.bytes)
+        val asr = if(pinFixture == "speech-integrity") {
+            assertEquals("http://127.0.0.1:38375/speech.bin",speech.url); qaSpeech
+        } else { assertEquals("https://fixture.invalid/speech",speech.url);speech.name.toByteArray() }
+        assertEquals(asr.size.toLong(),speech.bytes);assertEquals(speech.sha,hash(asr))
         val real = File(app.cacheDir,"recovery-vad.gguf")
         assertEquals(vad.bytes,real.length())
         assertEquals(vad.sha,hash(real.readBytes()))
         real.copyTo(File(disk.models,vad.name))
-        File(disk.models,speech.name).writeText(speech.name)
+        File(disk.models,speech.name).writeBytes(asr)
         app.getSharedPreferences("studio_notice_choice",0).edit().putBoolean("asked",true).commit()
     }
     private fun snapshot(p: StudioProject) = File(app.filesDir,"studio/projects").listFiles().orEmpty()
@@ -198,5 +201,110 @@ class NoSpeechRecoveryJourneyTest {
                 Log.i("StudioRecoveryQA","Legacy empty markers reopened without a blank editor; Queue Run and Retry both used the actual detector and offered Retry, never Open subtitles.")
             }
         } finally { resolver.delete(uri,null,null) }
+    }
+
+    private val qaSpeech get() = ByteArray(393229) { (it * 13 + 7).toByte() }
+    private val installedSpeech get() = File(disk.models, StudioModels.speech.name)
+    private val installedVad get() = File(disk.models, StudioModels.vad.name)
+    private fun changed(bytes: ByteArray, offset: Int) = bytes.clone().also { it[offset]=(it[offset].toInt() xor 1).toByte() }
+    private fun pinProblem(detector: Boolean) {
+        val msg=vm.state.value.error.orEmpty()
+        assertTrue("Expected a pin failure before opening native, got: "+msg, msg.contains("integrity check",true))
+        assertTrue("Must name the affected component: "+msg,msg.contains(if(detector) "FireRed" else "Whisper Turbo",true))
+        assertFalse("No detector or decoder may start with an unchecked set",
+            vm.state.value.jobTrace.any { it.label.startsWith("Detecting speech") || it.label.startsWith("Loading Whisper") })
+        await("repair became available"){!vm.state.value.modelsReady}
+        assertFalse(vm.state.value.downloading)
+    }
+    private fun selectedProject(p: StudioProject) {
+        await("fixture is listed"){vm.state.value.projects.any { it.id==p.id }}
+        ui.onNodeWithContentDescription("Open latest project").performClick()
+        await("ordinary editor is open"){vm.state.value.active?.id==p.id && !vm.state.value.running}
+    }
+    private fun retryRecognition() {
+        ui.onNodeWithContentDescription("Project tools").performClick()
+        ui.onNodeWithText("Transcribe again").assertIsEnabled().performClick()
+        run("Run again")
+    }
+    private fun repairDialog() {
+        ui.onNodeWithContentDescription("Project tools").performClick()
+        ui.onNodeWithText("Repair selected models").performClick()
+        ui.onNodeWithText("Replace damaged speech models?").assertIsDisplayed()
+    }
+    private fun integrityCase(detector:Boolean, repair:String="decline", truncated:Boolean=false) {
+        fixtures()
+        val media=File(app.cacheDir,"permitted-neutral.wav").readBytes()
+        val p=project(media)
+        disk.saveRawJapanese(p.id,listOf(Cue(100,600,"元の字幕。")))
+        disk.saveCues(p.id,keptJa,true);disk.saveEnglish(p.id,keptEn)
+        val before=snapshot(p);assertEquals(3,before.size)
+        val target=if(detector) installedVad else installedSpeech
+        val sibling=if(detector) installedSpeech else installedVad
+        val siblingBytes=sibling.readBytes();val good=target.readBytes()
+        val bad=if(truncated) good.copyOf(129) else changed(good,if(detector) 0 else good.lastIndex)
+        target.writeBytes(bad)
+        fun kept() {
+            assertEquals(before,snapshot(p));assertArrayEquals(media,disk.audioFile(p).readBytes())
+            assertEquals(keptJa,disk.loadCues(p.id));assertEquals(keptEn,disk.loadEnglish(p.id))
+            assertArrayEquals(siblingBytes,sibling.readBytes())
+        }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            selectedProject(p)
+            if(!truncated) { retryRecognition();pinProblem(detector) }
+            kept();assertArrayEquals(bad,target.readBytes())
+            repairDialog()
+            if(repair=="decline") {
+                ui.onNodeWithText("Not now").performClick();assertFalse(vm.state.value.downloading)
+                assertArrayEquals(bad,target.readBytes());kept()
+            } else {
+                ui.onNodeWithText("Replace model files").performClick()
+                if(repair=="good") {
+                    await("the verified Android transfer installed the correct bytes"){ !vm.state.value.downloading && vm.state.value.modelsReady && target.readBytes().contentEquals(good) }
+                    kept();retryRecognition()
+                    assertTrue("A valid pin must reach the true native Whisper loader, even though the ASR fixture is not weights: "+vm.state.value.error,
+                        vm.state.value.error.orEmpty().contains("open the selected Whisper-family model"))
+                    assertTrue(vm.state.value.jobTrace.any { it.label.startsWith("Detecting speech") })
+                    assertTrue(vm.state.value.jobTrace.any { it.label.startsWith("Loading Whisper") })
+                    assertTrue(vm.state.value.modelsReady)
+                } else {
+                    await("bad server bytes rejected"){ !vm.state.value.downloading && vm.state.value.error.orEmpty().contains("did not pass verification") }
+                    assertArrayEquals(bad,target.readBytes());assertFalse(vm.state.value.modelsReady)
+                    assertFalse(disk.models.listFiles().orEmpty().any { it.name.endsWith(".part") })
+                }
+                kept()
+            }
+            Log.i("StudioSpeechQA","PASS "+(if(detector) "FireRed" else "Whisper Turbo")+" "+repair+" truncated="+truncated+"; WAV, raw/edited Japanese, previous English and unaffected model byte-identical.")
+        }
+    }
+    @Test fun changedAsrRejectedAndDeclineMakesNoRequest()=integrityCase(false)
+    @Test fun changedFireRedRejectedBeforeRealDetectorOpens()=integrityCase(true)
+    @Test fun truncatedFireRedOffersExplicitRepairWithoutDownloading()=integrityCase(true,truncated=true)
+    @Test fun confirmedRepairReplacesOnlyCorruptAsrAndReachesRealNativeLoader()=integrityCase(false,"good")
+    @Test fun badRepairResponseDoesNotOverwriteDamagedDetector()=integrityCase(true,"bad")
+    @Test fun validSplitLegacyAndPrimaryArePreferredToDownloading() {
+        fixtures();val p=project()
+        val old=File(disk.legacyModels,StudioModels.speech.name)
+        assertTrue(disk.legacyModels.mkdirs()||disk.legacyModels.isDirectory)
+        old.writeBytes(qaSpeech);val corrupt=changed(qaSpeech,qaSpeech.lastIndex);installedSpeech.writeBytes(corrupt)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            selectedProject(p);run("Transcribe saved audio",true)
+            assertTrue("A verified alternate plus the independent primary FireRed must be usable without network: "+vm.state.value.error,
+                vm.state.value.error.orEmpty().contains("No Japanese lines were recognized."))
+            assertTrue("A verified local legacy fallback must be recorded in the pipeline", vm.state.value.jobTrace.any{it.label.contains("legacy copy",true)})
+            detectorOnly();assertArrayEquals(corrupt,installedSpeech.readBytes());assertArrayEquals(qaSpeech,old.readBytes())
+            assertTrue(snapshot(p).isEmpty());Log.i("StudioSpeechQA","PASS verified legacy ASR plus primary real FireRed; neither copy changed or downloaded.")
+        }
+    }
+    @Test fun previousVerifiedBytesAreCheckedAgainEvenWithRestoredMtime() {
+        fixtures();val p=project()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            selectedProject(p);run("Transcribe saved audio",true);detectorOnly()
+            assertTrue(vm.state.value.error.orEmpty().contains("No Japanese lines were recognized."))
+            val time=installedSpeech.lastModified()
+            java.io.RandomAccessFile(installedSpeech,"rw").use{ it.seek(qaSpeech.lastIndex.toLong());it.write(qaSpeech.last().toInt() xor 1) }
+            assertTrue(installedSpeech.setLastModified(time));assertEquals(time,installedSpeech.lastModified())
+            run("Transcribe saved audio",true);pinProblem(false);assertTrue(snapshot(p).isEmpty())
+            assertArrayEquals(wav(),disk.audioFile(p).readBytes());Log.i("StudioSpeechQA","PASS previous successful check did not authorize a later same-size edit with restored mtime.")
+        }
     }
 }
