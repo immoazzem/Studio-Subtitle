@@ -49,6 +49,7 @@ jobs:
           adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell mkdir -p /sdcard/Download/StudioProjectQa
           result=0
           target=com.studiosubtitle
           runner=com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner
@@ -67,7 +68,17 @@ jobs:
           scenario 'EnglishSidecarGuardTest#damageDuringTranslationCannotBeOverwrittenAtPublish' fresh
           scenario 'EnglishSidecarGuardTest#changedEnglishDuringExportDoesNotTruncateTheDestination' fresh
           scenario 'EnglishSidecarGuardTest#onlyUncommittedStagingIsNotPresentedAsNewOrDeleted' fresh
+          scenario 'EnglishSidecarGuardTest#aSoleReadableLegacyBackupCanBeOpenedAndExportedWithoutRenamingIt' fresh
+          scenario 'EnglishSidecarGuardTest#invalidUtf8TrailingDataAndInvalidSavedFieldsCannotBeExportedAsValidEnglish' fresh
           scenario 'PairedTrackIdentityTest#editorTranslatesStoredJapaneseWithoutMediaOrModelAndKeepsRaw' fresh
           scenario 'PairedTrackIdentityTest#coldReopenExportsPairedTracksAndRejectsDamagedRetranslation' keep
           scenario 'PairedTrackIdentityTest#savedMediaTranscriptionPairsByProjectOrderAndRejectsChangedDiskRevision' fresh
           test "$result" -eq 0
+          adb pull '/sdcard/Download/StudioProjectQa/Paper guard.previous.en.srt' "$RUNNER_TEMP/verified.en.srt"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          actual = (Path(os.environ['RUNNER_TEMP'])/'verified.en.srt').read_text(encoding='utf-8').strip()
+          assert actual.splitlines() == ['0009','00:00:03,011 --> 00:00:05,007','Afternoon.','','2','00:00:00,053 --> 00:00:03,319','Morning.']
+          print('Real Files export retained both labels, order, millisecond boundaries and saved English.')
+          PY

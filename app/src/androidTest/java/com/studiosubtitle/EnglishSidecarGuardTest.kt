@@ -1,6 +1,11 @@
 package com.studiosubtitle
 
+import android.app.Instrumentation
+import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -111,6 +116,11 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
             protectedControls()
             ui.onNodeWithText("Retry reading English").performScrollTo().performClick(); idle(model)
             protectedControls(); assertArrayEquals(damaged, file.readBytes())
+            // The app already knows this project had English; temporary disappearance is no permission to replace it.
+            val displaced = File(dir, "qa-displaced-fragment")
+            assertTrue(file.renameTo(displaced))
+            ui.onNodeWithText("Retry reading English").performScrollTo().performClick(); idle(model)
+            protectedControls(); assertFalse(file.exists()); assertArrayEquals(damaged, displaced.readBytes())
             // Simulate storage recovery: the original bytes become readable again. The APP must only read.
             val good = originalEnglish.readBytes(); file.writeBytes(good)
             val stamp = 1_600_000_000_000L
@@ -123,6 +133,22 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
             ui.onNodeWithText("View English").performScrollTo().performClick()
             ui.onNodeWithText("Earlier English track").assertExists()
             ui.onNodeWithText(english.cues.first().text).assertExists()
+            val monitor = object : Instrumentation.ActivityMonitor() {
+                override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                    if (intent.action == Intent.ACTION_CREATE_DOCUMENT)
+                        intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, folderUri)
+                    return null
+                }
+            }
+            inst.addMonitor(monitor)
+            try {
+                // The sheet and the underlying screen may each contain a Save button: exercise the sheet.
+                ui.onAllNodesWithText("Save previous English SRT").onLast().performScrollTo().performClick()
+                tapPicker { it.equals("Save", ignoreCase = true) }
+                ui.waitUntil(25_000) { model.state.value.info == "English SRT saved." || model.state.value.error != null }
+                idle(model)
+                assertEquals("English SRT saved.", model.state.value.info)
+            } finally { inst.removeMonitor(monitor) }
             assertArrayEquals(good, file.readBytes()); assertEquals(stamp, file.lastModified())
             assertEquals(0, probe.calls); checkJapanese()
         }
@@ -204,5 +230,44 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
             assertArrayEquals(originalEnglish.readBytes(), stage.readBytes()); assertEquals(0, probe.calls)
             checkJapanese()
         }
+    }
+
+    @Test fun aSoleReadableLegacyBackupCanBeOpenedAndExportedWithoutRenamingIt() {
+        seed(); val backup = File(file.path + ".bak")
+        assertTrue(file.renameTo(backup)); val exact = backup.readBytes()
+        open { model, probe ->
+            assertEquals(english, model.state.value.englishTrack)
+            ui.onNodeWithText("Save previous English SRT").assertIsEnabled()
+            val target = File(app.cacheDir, "legacy.en.srt")
+            inst.runOnMainSync { model.exportEnglish(Uri.fromFile(target)) }; idle(model)
+            assertEquals(english.cues, StudioSrtImport.parseProject(target.readBytes()))
+            assertFalse("Opening a sole backup should not rename it as a side effect", file.exists())
+            assertArrayEquals(exact, backup.readBytes()); assertEquals(0, probe.calls); checkJapanese()
+        }
+    }
+
+    @Test fun invalidUtf8TrailingDataAndInvalidSavedFieldsCannotBeExportedAsValidEnglish() {
+        seed()
+        val bytes = originalEnglish.readBytes()
+        val json = bytes.toString(Charsets.UTF_8)
+        val brokenEncoding = bytes.copyOf()
+        val offset = json.indexOf("Afternoon.")
+        assertTrue(offset > 0)
+        brokenEncoding[json.substring(0, offset).toByteArray(Charsets.UTF_8).size] = 0xff.toByte()
+        val bad = linkedMapOf(
+            "invalid UTF-8" to brokenEncoding,
+            "trailing document" to (json + " { }").toByteArray(),
+            "empty cue array" to JSONObject(json).put("cues", JSONArray()).toString().toByteArray(),
+            "false revision" to JSONObject(json).put("japaneseRevision", "missing").toString().toByteArray(),
+            "unsupported settings" to JSONObject(json).put("contextLines", 11).toString().toByteArray()
+        )
+        val accepted = mutableListOf<String>()
+        for ((kind, sample) in bad) {
+            file.writeBytes(sample)
+            if (runCatching { store.loadEnglish(project.id) }.isSuccess) accepted.add(kind)
+            assertArrayEquals("Reading altered a rejected English sidecar: " + kind, sample, file.readBytes())
+        }
+        assertEquals("Malformed English was treated as a saved translation", emptyList<String>(), accepted)
+        checkJapanese()
     }
 }
