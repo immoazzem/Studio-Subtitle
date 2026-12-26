@@ -776,7 +776,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     private fun translationModelDir() = store.modelLocations(listOf(StudioTranslationModel.file))
     fun downloadTranslationModel(reviewed: Map<String,String>) {
         val dir = translationModelDir()
-        if (savedTranslator.canCheckLocal(dir)) {
+        if (reviewed.isEmpty() && savedTranslator.canCheckLocal(dir)) {
             _state.update { it.copy(translationModelReady = savedTranslator.isReady(dir), translationModelCanCheck = true,
                 translationModelDamaged = false, info = "A local translator is available. Tap Translate to check it and translate.") }
             return
@@ -881,7 +881,11 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun watchModels(restore: Boolean, translationOnly: Boolean = false, replace: Map<String,String> = emptyMap()) {
         if (_state.value.running || watcher?.isActive == true || _state.value.downloading) return
-        val files = if (translationOnly) listOf(StudioTranslationModel.file) else missingModelFiles(_state.value)
+        // An explicitly reviewed file may have become a fresh same-length candidate while the
+        // dialog was visible. Check it once on the worker rather than silently dropping the tap.
+        val files = if (translationOnly) listOf(StudioTranslationModel.file) else selectedSpeechFiles(_state.value).filter {
+            it.name in replace || !StudioSpeechFiles.checkable(speechState(it))
+        }
         if (!restore && files.isEmpty()) return
         if (!restore && !translationOnly && files.any { speechState(it)==StudioSpeechFiles.State.DAMAGED && it.name !in replace }) {
             _state.update { it.copy(error="Review the damaged speech models before replacing them.") }
