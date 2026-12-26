@@ -136,6 +136,7 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
     }
 
     @Test fun reopenedRetryIsDurableAndEnglishIsPrevious() {
+        assertTrue("Previous case must actually have staged post-commit journal bytes", File(projects, "$id.media-edit").isFile)
         ActivityScenario.launch(MainActivity::class.java).use {
             openLatest()
             assertNew()

@@ -46,7 +46,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -93,6 +92,8 @@ fun StudioEditor(
     wav: File?,
     cues: List<Cue>,
     onCuesChanged: (List<Cue>) -> Boolean,
+    undoEnabled: Boolean, redoEnabled: Boolean,
+    onUndo: () -> Boolean, onRedo: () -> Boolean,
     onExportFormat: ((StudioEditorExport) -> Unit)? = null,
     projectKey: String? = null,
     onExport: () -> Unit,
@@ -122,29 +123,6 @@ fun StudioEditor(
     var exporting by remember(source) { mutableStateOf(false) }
     var cleanDialog by remember(source) { mutableStateOf(false) }
     val playback = remember(source) { StudioPlayback() }
-    val undo = remember(source) { mutableStateListOf<List<Cue>>() }
-    val redo = remember(source) { mutableStateListOf<List<Cue>>() }
-    var lastConfirmed by remember(source) { mutableStateOf(cues) }
-    // An Undo/Redo tap moves history only when its requested list actually commits.
-    var historyDirection by remember(source) { mutableStateOf(0) }
-    LaunchedEffect(cues) {
-        if (lastConfirmed != cues) {
-            when {
-                historyDirection == -1 && undo.lastOrNull() == cues -> {
-                    undo.removeAt(undo.lastIndex); redo.add(lastConfirmed)
-                }
-                historyDirection == 1 && redo.lastOrNull() == cues -> {
-                    redo.removeAt(redo.lastIndex); undo.add(lastConfirmed)
-                }
-                else -> {
-                    if (undo.size >= 30) undo.removeAt(0)
-                    undo.add(lastConfirmed); redo.clear()
-                }
-            }
-            lastConfirmed = cues
-            historyDirection = 0
-        }
-    }
     var editing by remember(source) { mutableStateOf<Int?>(null) }
     var draft by remember(source) { mutableStateOf<Cue?>(null) }
     var selected by remember(source) { mutableStateOf<Int?>(null) }
@@ -196,12 +174,7 @@ fun StudioEditor(
         } else null
     }
 
-    fun update(next: List<Cue>): Boolean {
-        if (next == cues) return true
-        if (!onCuesChanged(next)) return false
-        historyDirection = 0
-        return true
-    }
+    fun update(next: List<Cue>): Boolean = next == cues || onCuesChanged(next)
 
     val scriptScroll = rememberLazyListState()
     val selection = if (playback.playing) activeIndex ?: selected else selected ?: activeIndex
@@ -241,14 +214,10 @@ fun StudioEditor(
         val stageLimit = (maxHeight - timelineHeight - 48.dp - 40.dp - 140.dp).coerceAtLeast(45.dp)
         val stageHeight = minOf(if (isVideo) 332.dp else 124.dp, stageLimit)
         Column(Modifier.fillMaxSize()) {
-            StudioEditorHeader(projectTitle, onBack, onProjectTools, undo.isNotEmpty(), redo.isNotEmpty(),
+            StudioEditorHeader(projectTitle, onBack, onProjectTools, undoEnabled, redoEnabled,
                 cues.any { it.text.isNotBlank() } || onSaveRawJapanese != null,
-                onUndo = {
-                    undo.lastOrNull()?.let { if (onCuesChanged(it)) { historyDirection = -1; selected = null } }
-                },
-                onRedo = {
-                    redo.lastOrNull()?.let { if (onCuesChanged(it)) { historyDirection = 1; selected = null } }
-                },
+                onUndo = { if (onUndo()) selected = null },
+                onRedo = { if (onRedo()) selected = null },
                 onExport = { exporting = true },
             )
             if (!compactEdit) StudioEditorCanvas(

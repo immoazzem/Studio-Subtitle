@@ -334,6 +334,8 @@ fun StudioApp(vm: StudioViewModel) {
                         StudioEditor(source = Uri.parse(project.uri), isVideo = project.mode.video,
                             wav = if (s.hasAudio) vm.audioPath(project) else null, cues = s.cues,
                             onCuesChanged = vm::updateCues, projectKey = project.id,
+                            undoEnabled = s.mediaEditHistory.undo.isNotEmpty(), redoEnabled = s.mediaEditHistory.redo.isNotEmpty(),
+                            onUndo = vm::undoMediaEdit, onRedo = vm::redoMediaEdit,
                             onExportFormat = { saveFormattedFile(it) },
                             onExport = { saveSrt.launch(shortName + ".ja.srt") },
                             projectTitle = project.title,

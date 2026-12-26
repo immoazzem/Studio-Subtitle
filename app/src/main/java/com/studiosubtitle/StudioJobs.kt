@@ -73,13 +73,27 @@ internal fun studioEmptyMediaProblem(hasRaw: Boolean, hasSavedResult: Boolean): 
 }
 
 enum class StudioMediaEditPhase { WRITING, DURABLE_RETRY, MEMORY_RETRY, CONFLICT, DAMAGED }
+enum class StudioMediaEditAction { CHANGE, UNDO, REDO }
 data class StudioMediaEdit(val id: String, val proposed: List<Cue>, val phase: StudioMediaEditPhase,
-    val couldNotDiscard: Boolean = false)
+    val couldNotDiscard: Boolean = false, val action: StudioMediaEditAction = StudioMediaEditAction.CHANGE)
+
+/** One open media project, in memory. Update together with the verified cues, not by observing a UI frame. */
+data class StudioMediaEditHistory(val undo: List<List<Cue>> = emptyList(), val redo: List<List<Cue>> = emptyList()) {
+    internal fun committed(action: StudioMediaEditAction, previous: List<Cue>, target: List<Cue>): StudioMediaEditHistory =
+        when {
+            action == StudioMediaEditAction.UNDO && undo.lastOrNull() == target ->
+                copy(undo = undo.dropLast(1), redo = (redo + listOf(previous)).takeLast(30))
+            action == StudioMediaEditAction.REDO && redo.lastOrNull() == target ->
+                copy(undo = (undo + listOf(previous)).takeLast(30), redo = redo.dropLast(1))
+            else -> StudioMediaEditHistory((undo + listOf(previous)).takeLast(30))
+        }
+}
 
 data class StudioState(
     val projects: List<StudioProject> = emptyList(), val pick: StudioPick? = null,
     val active: StudioProject? = null, val cues: List<Cue> = emptyList(), val savedCues: Boolean = false,
     val savingSubtitleCue: Boolean = false, val mediaEdit: StudioMediaEdit? = null,
+    val mediaEditHistory: StudioMediaEditHistory = StudioMediaEditHistory(),
     val preset: StudioPreset = StudioPreset.TurboQ8, val sensitivity: NativeSensitivity = NativeSensitivity.Balanced,
     val secondPreset: StudioPreset? = null, val secondSensitivity: NativeSensitivity = NativeSensitivity.Aggressive,
     val mergeStrategy: EnsembleMerge.Strategy = EnsembleMerge.Strategy.PASS1_PRIMARY,
@@ -569,6 +583,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         val fidelity = if (!p.mode.subtitleOnly && (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
             runCatching { StudioFidelityProjectHistory.read(store.fidelityQaRoot(), p.id) }.getOrNull() else null
         _state.update { it.copy(active = p, pick = null, cues = cues, savingSubtitleCue = edit != null, mediaEdit = edit,
+            mediaEditHistory = StudioMediaEditHistory(),
             savedCues = if (p.mode.subtitleOnly) store.hasCues(p.id) else store.hasMediaResult(p.id, cues), fidelityTinyQa = fidelity,
             fastQaStatus = fastQa.getOrNull()?.let(StudioClassicFastProjectQa::statusText)
                 ?: if (fastQa.isFailure) "Saved Fast QA diagnostic could not be opened." else null,
@@ -582,7 +597,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     }
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
     fun open(p: StudioProject) = runLocalWork(StudioLocalOperation.OPEN_PROJECT) { showProject(p) }
-    fun home() { if (!_state.value.running && !_state.value.savingSubtitleCue) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false, hasRawJapanese = false,
+    fun home() { if (!_state.value.running && !_state.value.savingSubtitleCue) _state.update { it.copy(active = null, cues = emptyList(), mediaEditHistory = StudioMediaEditHistory(), info = null, error = null, savedCues = false, hasRawJapanese = false,
         englishTrack = null, englishStale = false, fidelityTinyQa = null, fasterQaStatus = null, fasterQaRawText = null, fastQaStatus = null, fastQaRawText = null) } }
     fun setPreset(preset: StudioPreset) {
         if (_state.value.running || _state.value.downloading) return
@@ -938,7 +953,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 check(!store.hasCues(p.id)) { "This project already has subtitles. They were kept." }
                 store.saveCues(p.id, result.cues, verify = true)
             }
-            _state.update { if (it.active?.id == p.id) it.copy(cues = result.cues, savedCues = true,
+            _state.update { if (it.active?.id == p.id) it.copy(cues = result.cues, mediaEditHistory = StudioMediaEditHistory(), savedCues = true,
                 hasRawJapanese = false, info = "${result.cues.size} Classic preview subtitles ready.")
                 else it }
         }
@@ -1347,7 +1362,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                     if (!gate.compareAndSet(0, 2)) throw CancellationException("Classic preview cancelled before saving.")
                     store.saveCues(p.id, cues, verify = true)
                     _state.update { current ->
-                        if (current.active == p) current.copy(cues = cues, savedCues = true, hasRawJapanese = false,
+                        if (current.active == p) current.copy(cues = cues, mediaEditHistory = StudioMediaEditHistory(), savedCues = true, hasRawJapanese = false,
                             englishStale = current.englishTrack?.matches(cues) == false,
                             info = "${cues.size} $title subtitles ready.") else current
                     }
@@ -1573,7 +1588,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             store.saveMediaResult(p.id, cues, rawFirst, check)
             // An autosave queued for the previous edit revision must not write into the new result.
             revisions[p.id] = (revisions[p.id] ?: 0L) + 1L
-            _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),
+            _state.update { if (it.active?.id == p.id) it.copy(cues = cues, mediaEditHistory = StudioMediaEditHistory(), savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),
                 englishStale = it.englishTrack?.matches(cues) == false) else it }
         }
         return if (cues.isEmpty()) {
@@ -1737,14 +1752,21 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         }
     }
     /** Only verified disk state is published as cues/English freshness. The pending draft is separate. */
-    fun updateCues(cues: List<Cue>): Boolean {
+    fun updateCues(cues: List<Cue>) = changeMediaCues(cues, StudioMediaEditAction.CHANGE)
+    fun undoMediaEdit(): Boolean = _state.value.mediaEditHistory.undo.lastOrNull()?.let {
+        changeMediaCues(it, StudioMediaEditAction.UNDO)
+    } ?: false
+    fun redoMediaEdit(): Boolean = _state.value.mediaEditHistory.redo.lastOrNull()?.let {
+        changeMediaCues(it, StudioMediaEditAction.REDO)
+    } ?: false
+    private fun changeMediaCues(cues: List<Cue>, action: StudioMediaEditAction): Boolean {
         val state = _state.value
         val p = state.active ?: return false
         if (p.mode !in setOf(StudioMode.VIDEO, StudioMode.AUDIO) || !state.savedCues ||
             state.running || state.savingSubtitleCue) return false
         if (state.cues == cues) return true
         revisions[p.id] = (revisions[p.id] ?: 0L) + 1L
-        writeMediaEdit(StudioMediaEdit(p.id, cues.toList(), StudioMediaEditPhase.WRITING), state.cues)
+        writeMediaEdit(StudioMediaEdit(p.id, cues.toList(), StudioMediaEditPhase.WRITING, action = action), state.cues)
         return true
     }
     fun retryMediaEdit() {
@@ -1785,7 +1807,8 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 if (state.active?.id != edit.id) state
                 else if (failure != null) state.copy(mediaEdit = edit.copy(phase = failure, couldNotDiscard = false))
                 else state.copy(cues = edit.proposed, englishStale = state.englishTrack?.matches(edit.proposed) == false,
-                    savingSubtitleCue = false, mediaEdit = null)
+                    savingSubtitleCue = false, mediaEdit = null,
+                    mediaEditHistory = state.mediaEditHistory.committed(edit.action, previous, edit.proposed))
             }
         }
     }
@@ -1803,7 +1826,8 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                     rows
                 }
                 _state.update { if (it.active?.id != edit.id) it else it.copy(mediaEdit = null, savingSubtitleCue = false,
-                    cues = confirmed, englishStale = it.englishTrack?.matches(confirmed) == false) }
+                    cues = confirmed, englishStale = it.englishTrack?.matches(confirmed) == false,
+                    mediaEditHistory = if (confirmed == it.cues) it.mediaEditHistory else StudioMediaEditHistory()) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 diagnostics.localFailure(StudioLocalOperation.DISCARD_MEDIA_EDIT, SystemClock.elapsedRealtime() - started, e)
