@@ -29,6 +29,8 @@ This ports the local post-transcription and standalone-SRT workflows, not the de
 service, cloud providers, or the full model/style matrix. Project tracks
 are local to the installation; SRT exports are independent files.
 
+If an installed translator fails its checksum, Studio keeps both subtitle tracks and asks before replacing the model. A temporary read failure can be retried locally. [Installed model integrity, repair, and Android verification](QA-TRANSLATION-MODEL-READINESS.md).
+
 ## Verification
 
 On Linux CPU, the exact model and production Kotlin/JNI pipeline translated a
