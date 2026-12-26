@@ -7,6 +7,11 @@ import android.provider.DocumentsContract
 import org.json.JSONArray
 import org.json.JSONObject
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.key
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.lifecycle.viewModelScope
@@ -72,12 +77,26 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
         app.getSharedPreferences("studio_notice_choice",0).edit().putBoolean("asked",true).commit()
         ActivityScenario.launch(MainActivity::class.java).use { activity ->
             lateinit var model: StudioViewModel
-            activity.onActivity { a -> model = StudioViewModel(app, probe); a.setContent { StudioApp(model) } }
-            ui.waitUntil(15_000) { model.state.value.projects.any { it.id == project.id } && model.state.value.translationModelReady }
-            ui.onNodeWithContentDescription("Open latest project").assertIsEnabled().performClick()
-            ui.waitUntil(15_000) { model.state.value.active?.id == project.id && !model.state.value.running }
-            idle(model); block(model, probe)
+            activity.onActivity { a ->
+                model = StudioViewModel(app, probe)
+                a.setContent {
+                    // The Activity initially mounts its default model. Do not drive that earlier
+                    // composition while the controlled translator's own screen is still mounting.
+                    key(model) { Box(Modifier.fillMaxSize().testTag("guard-qa-mounted")) { StudioApp(model) } }
+                }
+            }
+            openLatest(model); block(model, probe)
         }
+    }
+    private fun waitEnabled(matcher: SemanticsMatcher) {
+        ui.waitUntil(15_000) { ui.onAllNodes(matcher and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+    }
+    private fun openLatest(model: StudioViewModel) {
+        ui.waitUntil(15_000) { model.state.value.projects.any { it.id == project.id } && model.state.value.translationModelReady }
+        val opener = hasContentDescription("Open latest project") and hasAnyAncestor(hasTestTag("guard-qa-mounted"))
+        waitEnabled(opener); ui.onNode(opener and isEnabled()).performClick()
+        ui.waitUntil(15_000) { model.state.value.active?.id == project.id && !model.state.value.running }
+        idle(model)
     }
     private fun saveThroughFiles(label: String, model: StudioViewModel, expectedInfo: String) {
         val monitor = object : Instrumentation.ActivityMonitor() {
@@ -89,6 +108,7 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
         }
         inst.addMonitor(monitor)
         try {
+            waitEnabled(hasText(label))
             ui.onAllNodesWithText(label).onLast().assertIsEnabled().performScrollTo().performClick()
             tapPicker { it.equals("Save", ignoreCase = true) }
             ui.waitUntil(25_000) { model.state.value.info == expectedInfo }
@@ -114,6 +134,8 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
     }
 
     private fun protectedControls() {
+        // Disk work can finish before its final enabled frame is laid out by the queued dispatcher.
+        waitEnabled(hasText("Retry reading English"))
         ui.onNodeWithText("Translate to English").assertIsNotEnabled()
         ui.onNodeWithText("Retry reading English").assertIsEnabled()
         ui.onNodeWithText("Save Japanese SRT").assertIsEnabled()
@@ -262,8 +284,7 @@ class EnglishSidecarGuardTest : ArchiveQaFixture() {
             protectedControls()
             // Last-opened rescue is not represented as a saved/cold-recoverable version.
             ui.onNodeWithText("Projects").performScrollTo().performClick()
-            ui.onNodeWithContentDescription("Open latest project").performClick()
-            ui.waitUntil(15_000) { model.state.value.active?.id == project.id && !model.state.value.running }
+            openLatest(model)
             protectedControls(); ui.onNodeWithText("Save last opened English copy").assertDoesNotExist()
             assertEquals(0, probe.calls); checkJapanese()
         }

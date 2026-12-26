@@ -72,6 +72,7 @@ jobs:
           scenario 'EnglishSidecarGuardTest#differingReadableBaseAndBackupAreNeverAutomaticallyChosenForRecoveryExport' fresh
           scenario 'EnglishSidecarGuardTest#aSoleReadableLegacyBackupCanBeOpenedAndExportedWithoutRenamingIt' fresh
           scenario 'EnglishSidecarGuardTest#invalidUtf8TrailingDataAndInvalidSavedFieldsCannotBeExportedAsValidEnglish' fresh
+          scenario 'SystemClockEnglishRetryTest#normalActivityAndPhysicalRetryTapReadRecoveredEnglishWithoutChangingIt' fresh
           scenario 'PairedTrackIdentityTest#editorTranslatesStoredJapaneseWithoutMediaOrModelAndKeepsRaw' fresh
           scenario 'PairedTrackIdentityTest#coldReopenExportsPairedTracksAndRejectsDamagedRetranslation' keep
           scenario 'PairedTrackIdentityTest#savedMediaTranscriptionPairsByProjectOrderAndRejectsChangedDiskRevision' fresh
