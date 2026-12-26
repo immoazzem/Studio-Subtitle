@@ -64,6 +64,14 @@ data class StudioLiveTranscript(val title: String, val total: Int = 0, val recen
     }
 }
 
+/** An empty cleaned result may only publish a raw-only first result, never replace prior work. */
+internal fun studioEmptyMediaProblem(hasRaw: Boolean, hasSavedResult: Boolean): String? {
+    if (hasRaw && !hasSavedResult) return null
+    val reason = if (hasRaw) "No Japanese lines remained after cleanup." else "No Japanese lines were recognized."
+    val kept = if (hasSavedResult) " Your saved subtitles were kept." else ""
+    return reason + kept + " Check the audio track or try a different sensitivity."
+}
+
 data class StudioState(
     val projects: List<StudioProject> = emptyList(), val pick: StudioPick? = null,
     val active: StudioProject? = null, val cues: List<Cue> = emptyList(), val savedCues: Boolean = false,
@@ -141,6 +149,11 @@ class StudioStore(private val ctx: Context) {
         }.getOrNull()
     }.sortedByDescending { it.opened }
     fun hasCues(id: String) = cueFile(id).isFile
+    // Older builds wrote [] and a zero-byte SRT even when there was nothing to open.
+    // A nonempty raw-only result is real and must stay available for export.
+    internal fun hasMediaResult(id: String, edited: List<Cue> = loadCues(id)): Boolean =
+        edited.isNotEmpty() || rawJapaneseSrt(id) != null
+
     fun loadCues(id: String): List<Cue> {
         if (!hasCues(id)) return emptyList()
         val a = JSONArray(AtomicFile(cueFile(id)).readFully().toString(Charsets.UTF_8))
@@ -492,7 +505,8 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             runCatching { store.loadFastQa(p.id) } else Result.success(null)
         val fidelity = if (!p.mode.subtitleOnly && (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
             runCatching { StudioFidelityProjectHistory.read(store.fidelityQaRoot(), p.id) }.getOrNull() else null
-        _state.update { it.copy(active = p, pick = null, cues = cues, savedCues = store.hasCues(p.id), fidelityTinyQa = fidelity,
+        _state.update { it.copy(active = p, pick = null, cues = cues,
+            savedCues = if (p.mode.subtitleOnly) store.hasCues(p.id) else store.hasMediaResult(p.id, cues), fidelityTinyQa = fidelity,
             fastQaStatus = fastQa.getOrNull()?.let(StudioClassicFastProjectQa::statusText)
                 ?: if (fastQa.isFailure) "Saved Fast QA diagnostic could not be opened." else null,
             fastQaRawText = fastQa.getOrNull()?.let(StudioClassicFastProjectQa::rawDisplay),
@@ -1488,14 +1502,16 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             EnsembleMerge.merge(first, second, selection.mergeStrategy).cues
         }
         check()
+        if (cues.isEmpty()) {
+            studioEmptyMediaProblem(rawFirst.isNotEmpty(), store.hasMediaResult(p.id))?.let { error(it) }
+        }
         progress("Saving subtitles", null)
         store.saveCues(p.id, cues)
         store.saveRawJapanese(p.id, rawFirst)
         _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),
             englishStale = it.englishTrack?.matches(cues) == false) else it }
         return if (cues.isEmpty()) {
-            if (rawFirst.isEmpty()) "No Japanese subtitles were recognized. Check the selected audio track and sensitivity."
-            else "No lines remained after cleanup. Raw Japanese SRT is available."
+            "No lines remained after cleanup. Raw Japanese SRT is available."
         } else {
             val timing = when {
                 fallbackTotal == 0 -> ""
@@ -1569,7 +1585,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                         val project = StudioProject(id, item.uri.toString(), item.title, track.index, mode, key, System.currentTimeMillis())
                         store.save(project)
                         // Queue retries never discard manually edited subtitles.
-                        if (!store.hasCues(id)) processProject(project, selection, check)
+                        if (!store.hasMediaResult(id)) processProject(project, selection, check)
                         queue.complete(item.id, id)
                         completed++
                         progress("Queued item complete", null)

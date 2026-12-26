@@ -618,7 +618,7 @@ fun StudioApp(vm: StudioViewModel) {
             confirmButton = { TextButton(onClick = { clear = false; vm.clearAudio() }) { Text("Clear") } },
             dismissButton = { TextButton(onClick = { clear = false }) { Text("Keep") } })
         if (rerun) AlertDialog(onDismissRequest = { rerun = false }, title = { Text("Transcribe again?") },
-            text = { Text("A successful run replaces current subtitles, including manual edits. Export the current SRT first if you want a copy.") },
+            text = { Text("A run that produces subtitles replaces your current subtitles, including manual edits. If no usable lines remain, your saved tracks are kept. Export the current SRT first if you want a copy.") },
             confirmButton = { TextButton(onClick = { rerun = false; runMediaJob() }) { Text("Run again") } },
             dismissButton = { TextButton(onClick = { rerun = false }) { Text("Cancel") } })
     }

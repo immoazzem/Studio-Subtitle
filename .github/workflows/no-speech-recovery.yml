@@ -49,6 +49,24 @@ jobs:
             'https://huggingface.co/cstr/firered-vad-GGUF/resolve/f965baa5daf11f6dbad5fd10068455666980c717/firered-vad.gguf' -o recovery-vad.gguf
           test "$(wc -c < recovery-vad.gguf)" -eq 2357952
           echo '72d37db1a5d2a9db386d1452b3f54d13f97bea79710105fc65acd050ea7db600  recovery-vad.gguf' | sha256sum -c -
+      - name: Prepare the previously verified nine-second FLEURS neutral speech control outside the APK
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error --retry 2 --max-time 90 --max-filesize 576000 \
+            'https://raw.githubusercontent.com/immoazzem/Studio-Subtitle/01dd5115cc319bd027660a73f8174894aa9998aa/tools/classic-ct2-qa/neutral-ja.f32' -o neutral.f32
+          test "$(wc -c < neutral.f32)" -eq 576000
+          echo '826a0088803dc1b4d095c5e804921d9778864540ffffd83fb3f2f3e7a38f7ebd  neutral.f32' | sha256sum -c -
+          python3 - <<'PY'
+          import math, struct, wave
+          from pathlib import Path
+          audio = Path('neutral.f32').read_bytes()
+          pcm = bytearray()
+          for (v,) in struct.iter_unpack('<f', audio):
+              pcm.extend(struct.pack('<h', max(-32768, min(32767, math.floor(v*32768)))))
+          with wave.open('permitted-neutral.wav','wb') as out:
+              out.setparams((1,2,16000,0,'NONE','not compressed')); out.writeframes(pcm)
+          PY
       - name: Run ordinary no-speech project and queue journeys
         run: |
           set -euo pipefail
@@ -72,15 +90,18 @@ jobs:
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           result=0
-          for case in emptyRerunKeepsEditedJapaneseRawAndEnglish emptyRerunKeepsRawOnlyOriginal emptyFirstRunOffersSameAudioAgainWithoutPhantomCues legacyEmptyCheckpointInQueueReallyRetriesInsteadOfClaimingComplete; do
+          for case in emptyRerunKeepsEditedJapaneseRawAndEnglish emptyRerunKeepsRawOnlyOriginal emptyFirstRunOffersSameAudioAgainWithoutPhantomCues legacyEmptyCheckpointInQueueReallyRetriesInsteadOfClaimingComplete actualSpeechReachesUnavailableAsrAndKeepsSavedTracks; do
             adb shell pm clear com.studiosubtitle
             adb shell run-as com.studiosubtitle mkdir -p cache
             adb shell -T "run-as com.studiosubtitle sh -c 'cat > cache/recovery-vad.gguf'" < "$RUNNER_TEMP/recovery-vad.gguf"
+            if [[ "$case" == actualSpeech* ]]; then
+              adb shell -T "run-as com.studiosubtitle sh -c 'cat > cache/permitted-neutral.wav'" < "$RUNNER_TEMP/permitted-neutral.wav"
+            fi
             adb shell am instrument -w -e noSpeechFixture real-firered -e class "com.studiosubtitle.NoSpeechRecoveryJourneyTest#$case" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/$case.log"
             grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$case.log" || result=1
           done
           adb logcat -d -s StudioRecoveryQA:I '*:S' > "$RUNNER_TEMP/proof.log"
           cat "$RUNNER_TEMP/proof.log"; test "$result" == 0
-          for label in 'edited Japanese, original and English' 'raw-only original' 'Two actual no-speech runs' 'Legacy empty markers'; do
+          for label in 'edited Japanese, original and English' 'raw-only original' 'Two actual no-speech runs' 'Legacy empty markers' 'Permitted nine-second speech'; do
             grep -Fq "$label" "$RUNNER_TEMP/proof.log"
           done

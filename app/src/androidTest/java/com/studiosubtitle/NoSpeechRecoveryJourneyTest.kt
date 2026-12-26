@@ -23,7 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /** The release media worker and real FireRed native detector see three seconds of digital silence.
- * Only the unused ASR descriptor is replaced; this fixture cannot ever decode a transcript. */
+ * Only the ASR descriptor is replaced; the speech control verifies that the placeholder cannot decode. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class NoSpeechRecoveryJourneyTest {
@@ -60,12 +60,11 @@ class NoSpeechRecoveryJourneyTest {
     private fun snapshot(p: StudioProject) = File(app.filesDir,"studio/projects").listFiles().orEmpty()
         .filter { it.name.startsWith(p.id+".") && !it.name.endsWith(".json") }
         .associate { it.name to hash(it.readBytes()) }
-    private fun project(): StudioProject {
-        val w=wav()
+    private fun project(w: ByteArray = wav()): StudioProject {
         val file=File(app.cacheDir,"Quiet.wav").apply { writeBytes(w) }
         val p=StudioProject("quiet-project",Uri.fromFile(file).toString(),"Quiet.wav",0,StudioMode.AUDIO,"quiet-fixture",1L)
         disk.save(p); disk.audioFile(p).writeBytes(w)
-        assertEquals(48000L,StudioMedia.wavSampleCount(disk.audioFile(p)))
+        assertEquals((w.size - 44L) / 2,StudioMedia.wavSampleCount(disk.audioFile(p)))
         return p
     }
     private fun await(label:String, ready:()->Boolean) {
@@ -134,6 +133,29 @@ class NoSpeechRecoveryJourneyTest {
                 ui.onNodeWithText("Transcribe saved audio").assertExists()
             }
             Log.i("StudioRecoveryQA","Two actual no-speech runs left the recovery audio and retry action, with zero subtitle files.")
+        }
+    }
+    @Test fun actualSpeechReachesUnavailableAsrAndKeepsSavedTracks() {
+        fixtures()
+        val source=File(app.cacheDir,"permitted-neutral.wav")
+        assertEquals(144000L,StudioMedia.wavSampleCount(source))
+        val p=project(source.readBytes())
+        disk.saveRawJapanese(p.id,listOf(Cue(100,600,"元の字幕。")))
+        disk.saveCues(p.id,keptJa,true);disk.saveEnglish(p.id,keptEn)
+        val before=snapshot(p);assertEquals(3,before.size)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            open(p)
+            ui.onNodeWithContentDescription("Project tools").performClick()
+            ui.onNodeWithText("Transcribe again").performClick()
+            run("Run again")
+            val trace=vm.state.value.jobTrace.map{it.label}
+            assertTrue(trace.any{it.startsWith("Detecting speech")})
+            assertTrue("Real detector must distinguish this permitted speech from silence",
+                trace.any{it.startsWith("Loading Whisper")})
+            assertTrue(vm.state.value.error.orEmpty().contains("open the selected Whisper-family model"))
+            assertNull(vm.state.value.liveTranscript);assertEquals(before,snapshot(p))
+            assertEquals(keptJa,disk.loadCues(p.id));assertEquals(keptEn,disk.loadEnglish(p.id))
+            Log.i("StudioRecoveryQA","Permitted nine-second speech reached ASR load, failed closed on the QA placeholder, and kept all saved tracks.")
         }
     }
     @Test fun legacyEmptyCheckpointInQueueReallyRetriesInsteadOfClaimingComplete() {
