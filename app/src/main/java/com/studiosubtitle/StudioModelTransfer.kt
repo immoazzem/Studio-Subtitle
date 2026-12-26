@@ -72,7 +72,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         val destination = File(directory, model.name)
         val id = trackedId(model)
         if (id == AWAITING_ANDROID_ID)
-            return finishFailure(model, id, checkStop, "Android did not start the " + label(model) + " transfer")
+            return finishFailure(model, id, checkStop, "Android does not list the " + label(model) + " transfer")
         if (id < 0) return
         val label = label(model)
         val staged = stagedFile(model)
