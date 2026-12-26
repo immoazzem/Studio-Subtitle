@@ -117,7 +117,8 @@ class StudioStore(private val ctx: Context) {
         if (!StudioModels.available(models, required) && StudioModels.available(legacyModels, required)) legacyModels else models
 
     private fun entry(id: String) = File(projects, id + ".json")
-    private fun cueFile(id: String) = File(projects, id + ".cues")
+    private val mediaResults = StudioMediaResultFiles(projects)
+    private fun cueFile(id: String) = mediaResults.current(id).edited
     private fun englishFile(id: String) = File(projects, id + ".en.cues")
     fun audioFile(p: StudioProject) = File(audio, sha256(p.fingerprint + ":" + p.track) + ".wav")
     fun cachedCount() = audio.listFiles()?.count { it.extension == "wav" } ?: 0
@@ -148,7 +149,7 @@ class StudioStore(private val ctx: Context) {
                 StudioMode.valueOf(j.getString("mode")), j.getString("fingerprint"), j.getLong("opened"))
         }.getOrNull()
     }.sortedByDescending { it.opened }
-    fun hasCues(id: String) = cueFile(id).isFile
+    fun hasCues(id: String) = mediaResults.current(id).hasEdited()
     // Older builds wrote [] and a zero-byte SRT even when there was nothing to open.
     // A nonempty raw-only result is real and must stay available for export.
     internal fun hasMediaResult(id: String, edited: List<Cue> = loadCues(id)): Boolean =
@@ -166,11 +167,9 @@ class StudioStore(private val ctx: Context) {
         if (row.isNull("sourceId")) null else row.getString("sourceId"))
     private fun cueRow(c: Cue) = JSONObject().put("start", c.startMs).put("end", c.endMs).put("text", c.text)
         .apply { c.sourceId?.let { put("sourceId", it) } }
-    fun saveCues(id: String, cues: List<Cue>, verify: Boolean = false) {
-        val a = JSONArray()
-        cues.forEach { a.put(cueRow(it)) }
-        atomicWrite(cueFile(id), a.toString(), verify)
-    }
+    private fun cueJson(cues: List<Cue>) = JSONArray().apply { cues.forEach { put(cueRow(it)) } }.toString()
+    fun saveCues(id: String, cues: List<Cue>, verify: Boolean = false) =
+        atomicWrite(cueFile(id), cueJson(cues), verify)
 
     fun loadEnglish(id: String): StudioEnglishTrack? = try {
         val data = JSONObject(AtomicFile(englishFile(id)).readFully().toString(Charsets.UTF_8))
@@ -200,10 +199,19 @@ class StudioStore(private val ctx: Context) {
     internal fun fastQaRoot() = File(root, "fast-qa")
     internal fun loadFastQa(id: String) = StudioFastQaHistory.load(fastQaRoot(), id)
 
-    private fun rawSrtFile(id: String) = File(projects, id + ".raw-ja.srt")
+    private fun rawSrtFile(id: String) = mediaResults.current(id).raw
     fun rawJapaneseSrt(id: String): File? = rawSrtFile(id).takeIf { it.isFile && it.length() > 0 }
-    fun saveRawJapanese(id: String, cues: List<Cue>) =
-        atomicWrite(rawSrtFile(id), if (cues.isEmpty()) "" else Subtitle.srt(cues, preserveRecognizerSpacing = true))
+    private fun rawText(cues: List<Cue>) =
+        if (cues.isEmpty()) "" else Subtitle.srt(cues, preserveRecognizerSpacing = true)
+    fun saveRawJapanese(id: String, cues: List<Cue>) = atomicWrite(rawSrtFile(id), rawText(cues))
+
+    internal fun saveMediaResult(id: String, edited: List<Cue>, raw: List<Cue>, check: () -> Unit) {
+        mediaResults.publish(id, { next ->
+            atomicWrite(next.edited, cueJson(edited), verify = true)
+            check()
+            atomicWrite(next.raw, rawText(raw), verify = true)
+        }, check)
+    }
 
     fun sourceTitle(uri: Uri, fallback: String = "Untitled media"): String =
         info(uri, OpenableColumns.DISPLAY_NAME) ?: fallback
@@ -1506,10 +1514,13 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             studioEmptyMediaProblem(rawFirst.isNotEmpty(), store.hasMediaResult(p.id))?.let { error(it) }
         }
         progress("Saving subtitles", null)
-        store.saveCues(p.id, cues)
-        store.saveRawJapanese(p.id, rawFirst)
-        _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),
-            englishStale = it.englishTrack?.matches(cues) == false) else it }
+        synchronized(store) {
+            store.saveMediaResult(p.id, cues, rawFirst, check)
+            // An autosave queued for the previous edit revision must not write into the new result.
+            revisions[p.id] = (revisions[p.id] ?: 0L) + 1L
+            _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),
+                englishStale = it.englishTrack?.matches(cues) == false) else it }
+        }
         return if (cues.isEmpty()) {
             "No lines remained after cleanup. Raw Japanese SRT is available."
         } else {
@@ -1671,7 +1682,9 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         }
     }
     fun updateCues(cues: List<Cue>) {
-        val id = _state.value.active?.id ?: return
+        val state = _state.value
+        if (state.running) return
+        val id = state.active?.id ?: return
         val rev = (revisions[id] ?: 0L) + 1L
         revisions[id] = rev
         _state.update { it.copy(cues = cues, englishStale = it.englishTrack?.matches(cues) == false) }

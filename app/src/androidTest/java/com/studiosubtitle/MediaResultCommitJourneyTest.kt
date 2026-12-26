@@ -169,6 +169,21 @@ class MediaResultCommitJourneyTest {
             if(!queued) {assertEquals(english,vm.state.value.englishTrack);assertTrue(vm.state.value.englishStale)
                 assertEquals(evidence.getString("englishBytes"),hash(enFile(id).readBytes()))}
             assertEquals(listOf(id),disk.projects().map{it.id});assertArrayEquals(wav(),disk.audioFile(p).readBytes())
+            if(case=="rerun-after") {
+                // The real editor's autosave callback must target the committed revision, not
+                // the old flat file. A second ordinary rerun must replace an existing selector.
+                val manuallyEdited=decoded.toMutableList().apply { this[0]=this[0].copy(text="手動の編集。") }
+                InstrumentationRegistry.getInstrumentation().runOnMainSync { vm.updateCues(manuallyEdited) }
+                await("manual edit persisted"){disk.loadCues(id)==manuallyEdited}
+                assertEquals(decoded,raw(id));assertEquals(english,disk.loadEnglish(id))
+                val last=vm.state.value.jobStartedMs
+                rerun()
+                await("second ordinary rerun replaces the active pair"){val st=vm.state.value
+                    st.jobStartedMs>last && !st.running && st.cues==decoded}
+                assertEquals(decoded,disk.loadCues(id));assertEquals(decoded,raw(id))
+                assertEquals(evidence.getString("englishBytes"),hash(enFile(id).readBytes()))
+                Log.i("StudioCommitQA","Editor callback saved into the active revision; a second ordinary rerun replaced it without touching English.")
+            }
             Log.i("StudioCommitQA","PASS "+case+": same project and complete tracks after witnessed process death.")
         }
     }
