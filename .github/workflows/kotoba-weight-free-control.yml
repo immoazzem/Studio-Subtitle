@@ -1,0 +1,61 @@
+name: Kotoba transcription diagnostics without weights
+on:
+  push:
+    branches: ['qa/kotoba-android-offline']
+    paths-ignore: ['**/*.md']
+permissions:
+  contents: read
+jobs:
+  android:
+    name: API 35 x86_64 · controlled worker sampling and actual export pickers · no weights
+    if: github.event.repository.private == false && github.run_attempt == 1 && !startsWith(github.event.head_commit.message, 'test(kotoba-pinned):')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Check ordinary host suite and build the bounded no-model diagnostic only
+        run: |
+          set -euo pipefail
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          docs=[E.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert sum(int(d.get('tests',0)) for d in docs) >= 337
+          assert all(int(d.get('failures',0)) + int(d.get('errors',0)) == 0 for d in docs)
+          print('Unmodified-catalog host suite:', {k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')})
+          PY
+
+          python3 tools/kotoba-android-qa/prepare-control.py
+          ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          out=app/build/generated/fidelity-emulator-jni/x86_64
+          mkdir -p "$out"
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" -Wall -Werror -fPIC -shared "$RUNNER_TEMP/controlled.c" -o "$out/libstudiosubtitle_jni.so"
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+          bash gradlew --stop
+      - name: Prepare standard KVM emulator and check host resources before acquiring weights
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n kotoba -k "$image" --path "$ANDROID_AVD_HOME/kotoba.avd" --force
+          printf '\nhw.ramSize=5120\nhw.cpu.ncore=2\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/kotoba.avd/config.ini"
+          df -h "$RUNNER_TEMP"; free -h
+          test "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" -ge 12000000
+          test "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" -ge 7500000
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}')" -ge 4100000
+      - name: Run cold process, controlled file picker, phase and output checks without ASR model access
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- env -i HOME="$HOME" PATH=/usr/sbin:/usr/bin:/bin LANG=C.UTF-8 \
+            ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" ANDROID_AVD_HOME="$RUNNER_TEMP/avds" \
+            bash tools/kotoba-android-qa/run-device.sh "$RUNNER_TEMP" control-no-weights

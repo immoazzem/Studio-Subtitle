@@ -8,7 +8,7 @@ permissions:
 jobs:
   android:
     name: API 35 x86_64 · actual pinned Kotoba Q5 speech recognition · no network during inference
-    if: github.event.repository.private == false && github.run_attempt == 1
+    if: github.event.repository.private == false && github.run_attempt == 1 && startsWith(github.event.head_commit.message, 'test(kotoba-pinned):')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

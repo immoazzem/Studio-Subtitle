@@ -3,6 +3,12 @@ set -euo pipefail
 # Launched inside a new disposable Linux network namespace; the host downloads two bounded public
 # model files only *after* this script verifies Android resources and the actual picker flow.
 run=$1
+mode=${2:-pinned-offline}
+case "$mode" in
+  pinned-offline) source="$run/permitted-neutral.wav"; title=Gap-year.wav; deadline=540;;
+  control-no-weights) source="$run/control.wav"; title=QA-control.wav; deadline=180;;
+  *) echo "Unknown QA mode"; exit 2;;
+esac
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:/usr/sbin:/usr/bin:/bin"
 ip link set lo up
 test "$(ip -o link show | awk -F ': ' '{print $2}' | xargs)" = "lo"
@@ -35,7 +41,7 @@ adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 app=com.studiosubtitle
 folder=/sdcard/Download/StudioProjectQa
 adb shell mkdir -p "$folder"
-adb push "$run/permitted-neutral.wav" "$folder/Gap-year.wav"
+adb push "$source" "$folder/$title"
 printf 'This is deliberately not a model.\n' > "$run/invalid-model"
 adb push "$run/invalid-model" "$folder/Probe.bin"
 scenario() {
@@ -43,13 +49,25 @@ scenario() {
   adb shell am force-stop "$app"
   if adb shell pidof "$app" | grep -q '[0-9]'; then echo 'Force-stop not witnessed'; return 1; fi
   adb logcat -c
-  timeout 540 adb shell am instrument -w -e realKotoba pinned-offline -e class "com.studiosubtitle.RealKotobaOfflineJourneyTest#$method" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$run/$method.log"
+  timeout "$deadline" adb shell am instrument -w -e realKotoba "$mode" -e class "com.studiosubtitle.RealKotobaOfflineJourneyTest#$method" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$run/$method.log"
   adb logcat -d -s StudioRealKotoba:I | tee "$run/$method.device"
   grep -Eq '^OK \(1 test\)' "$run/$method.log"
   grep -Fq "$marker" "$run/$method.device"
 }
 scenario selectKotobaAndImportTheLicensedSpeechThroughFiles 'PASS ordinary Kotoba Q5 preset'
 scenario rejectInvalidBackupBeforeWeightTransfer 'PASS exact backup picker rejected'
+if [[ "$mode" == control-no-weights ]]; then
+  adb push "$run/vad-control.gguf" "$folder/FireRed-backup.gguf"
+  scenario restoreActualDetector 'PASS restored catalog pin firered-vad.gguf'
+  adb push "$run/kotoba-control.bin" "$folder/Kotoba-backup.bin"
+  scenario restoreActualKotoba 'PASS restored catalog pin ggml-kotoba-whisper-v2.0-q5_0.bin'
+  scenario ordinaryTranscribeRunsTheRealDetectorAndWhisper 'PASS weight-free controlled decoder'
+  grep -Fq 'PASS diagnosed active controlled worker early' "$run/ordinaryTranscribeRunsTheRealDetectorAndWhisper.device"
+  scenario coldReopenAndExportBothRealFiles 'PASS cold reopen, byte-identical raw'
+  adb exec-out cat "$folder/$title" | cmp - "$source"
+  echo 'Six intentionally weight-free Android controls. No real recognition or translation was tested.'
+  exit 0
+fi
 touch "$run/kotoba-guest-ready"
 await_pin() {
   local file=$1
@@ -62,13 +80,13 @@ await_pin() {
 }
 await_pin vad-verified
 timeout 60 adb push "$run/vad-verified" "$folder/FireRed-backup.gguf"
-scenario restoreActualDetector 'PASS restored genuine firered-vad.gguf'
+scenario restoreActualDetector 'PASS restored catalog pin firered-vad.gguf'
 touch "$run/vad-installed"
 await_pin kotoba-verified
 timeout 200 adb push "$run/kotoba-verified" "$folder/Kotoba-backup.bin"
 test "$(adb shell stat -c %s "$folder/Kotoba-backup.bin" | tr -d '\r')" = 537819875
-scenario restoreActualKotoba 'PASS restored genuine ggml-kotoba-whisper-v2.0-q5_0.bin'
+scenario restoreActualKotoba 'PASS restored catalog pin ggml-kotoba-whisper-v2.0-q5_0.bin'
 scenario ordinaryTranscribeRunsTheRealDetectorAndWhisper 'PASS production FireRed and Kotoba decode'
 scenario coldReopenAndExportBothRealFiles 'PASS cold reopen, byte-identical raw'
-adb exec-out cat "$folder/Gap-year.wav" | cmp - "$run/permitted-neutral.wav"
+adb exec-out cat "$folder/$title" | cmp - "$source"
 echo '6/6 executed Android markers. Input picker document byte-identical. No non-loopback network path to offload inference.'
