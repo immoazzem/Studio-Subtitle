@@ -1,0 +1,134 @@
+package com.studiosubtitle
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.system.Os
+import android.util.Log
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.security.MessageDigest
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Real FireRed and CrispASR Whisper CPU graphs with the upstream tensor-free testing file.
+ * Only the speech pin and passive native witnesses/rendezvous differ from the ordinary worker. */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class NativeWhisperStopJourneyTest {
+    @get:Rule val ui = createEmptyComposeRule()
+    private val ins get() = InstrumentationRegistry.getInstrumentation()
+    private val app get() = ins.targetContext.applicationContext as StudioApplication
+    private val vm get() = app.studio
+    private val disk get() = StudioStore(app)
+    private val qa get() = File(app.cacheDir,"native-stop-qa")
+    private fun marker(name:String) = File(qa,name)
+    private fun release(i:Int) { marker("release"+i+"-1").writeText("go") }
+    private fun value(name:String) = if(marker(name).isFile) marker(name).readText().trim().toIntOrNull() else null
+    private fun hash(b:ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+    private fun await(label:String, ms:Long=30_000, pred:()->Boolean) {
+        val end=SystemClock.elapsedRealtime()+ms
+        while(!pred()) {
+            if(SystemClock.elapsedRealtime()>=end) throw AssertionError("Waiting for "+label+"; state="+vm.state.value.jobControl+
+                " stage="+vm.state.value.stage+" error="+vm.state.value.error+" probe="+qa.list().orEmpty().sorted().joinToString())
+            SystemClock.sleep(25)
+        }
+    }
+    private fun tap(s:String) = ui.onNodeWithText(s).performClick()
+    private fun saved(id:String) = File(app.filesDir,"studio/projects").listFiles().orEmpty()
+        .filter{it.name.startsWith(id+".") && !it.name.endsWith(".json")}.associate{it.name to hash(it.readBytes())}
+    private fun held():Int {
+        val inodes=listOf(StudioModels.speech,StudioModels.vad).map{Os.stat(File(disk.models,it.name).path)}
+        return File("/proc/self/fd").listFiles().orEmpty().count { f -> runCatching{ val s=Os.stat(f.path)
+            inodes.any{it.st_dev==s.st_dev && it.st_ino==s.st_ino} }.getOrDefault(false) }
+    }
+    private fun rerun() {
+        ui.onNodeWithContentDescription("Project tools").performClick()
+        tap("Transcribe again"); tap("Run again")
+    }
+    private fun scenario(pauseFirst:Boolean) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("nativeStopFixture")=="tensor-free")
+        assertEquals("x86_64",Build.SUPPORTED_ABIS.first())
+        assertEquals("https://fixture.invalid/empty-whisper",StudioModels.speech.url)
+        val source=marker("speech.wav"); assertEquals(144000L,StudioMedia.wavSampleCount(source))
+        for((p,src) in listOf(StudioModels.speech to marker("dummy-weights-free"),StudioModels.vad to marker("vad"))) {
+            assertEquals(p.bytes,src.length()); assertEquals(p.sha,hash(src.readBytes()))
+            src.copyTo(File(disk.models,p.name))
+        }
+        val project=StudioProject("cpu-stop",Uri.fromFile(source).toString(),"Morning.wav",0,StudioMode.AUDIO,"neutral",1L)
+        disk.save(project); source.copyTo(disk.audioFile(project))
+        val ja=listOf(Cue(140,750,"前の編集。","007"))
+        val en=StudioEnglishTrack(studioCueFingerprint(ja),"qa",0,listOf(Cue(140,750,"Earlier edit.","007")))
+        disk.saveRawJapanese(project.id,listOf(Cue(90,610,"朝です。")));disk.saveCues(project.id,ja,true);disk.saveEnglish(project.id,en)
+        val previous=saved(project.id);assertEquals(3,previous.size)
+        val wav=hash(disk.audioFile(project).readBytes())
+        app.getSharedPreferences("studio_notice_choice",0).edit().putBoolean("asked",true).commit()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            try {
+                await("installed files and project"){vm.state.value.modelsReady && vm.state.value.projects.any{it.id==project.id}}
+                ui.onNodeWithContentDescription("Open latest project").performClick()
+                await("ordinary project screen"){vm.state.value.active?.id==project.id && !vm.state.value.running}
+                rerun()
+                await("real Whisper CPU node after FireRed, not model load",60_000){value("node1-1")==1}
+                assertTrue(vm.state.value.stage.contains("Chunk")); assertTrue(held()>=2)
+                tap("Pipeline"); ui.onNodeWithText("STUDIO SUBTITLE / SETTINGS").assertIsDisplayed()
+                if(pauseFirst) {
+                    tap("Pause"); await("pending pause"){vm.state.value.jobControl==StudioJobControl.PAUSING}
+                    ui.onNodeWithText("Pausing…").assertIsDisplayed()
+                    // The control polls JNI no more than once per 80 ms. This rendezvous spans one poll interval.
+                    SystemClock.sleep(120);release(1)
+                    await("first CPU-node poll or positive witness that compute continued"){
+                        vm.state.value.jobControl==StudioJobControl.PAUSED || value("node2-1")!=null || value("result-1")!=null}
+                    assertEquals("Pause passed another real CPU node instead of parking in the active Whisper graph",
+                        StudioJobControl.PAUSED,vm.state.value.jobControl)
+                    ui.onNodeWithText("Paused").assertIsDisplayed(); assertNull(value("node2-1")); assertNull(value("result-1"))
+                    assertTrue(ins.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+                    await("launcher foreground"){ins.uiAutomation.rootInActiveWindow?.packageName?.toString()?.let{it!=app.packageName}==true}
+                    app.startActivity(requireNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    await("activity returned"){ins.uiAutomation.rootInActiveWindow?.packageName?.toString()==app.packageName}
+                    ui.onNodeWithText("Paused").assertIsDisplayed(); assertNull(value("node2-1")); assertTrue(held()>=2)
+                    tap("Resume");await("resumed real CPU reached a second computed node"){value("node2-1")==2}
+                } else release(2)
+                tap("Stop");await("pending stop before CPU may return"){vm.state.value.jobControl==StudioJobControl.STOPPING}
+                ui.onNodeWithText("Stopping…").assertIsDisplayed();ui.onNodeWithText("Stop").assertIsNotEnabled()
+                assertTrue(vm.state.value.running);assertNull(value("closed-1"))
+                SystemClock.sleep(120)
+                val go=SystemClock.elapsedRealtime();release(if(pauseFirst)2 else 1)
+                await("native abort or evidence it carried on after Stop",12_000){
+                    value("aborted-1")!=null || (!pauseFirst && value("node2-1")!=null) || value("result-1")!=null }
+                assertEquals("ggml carried on after UI Stop without recording GGML_STATUS_ABORTED at the held CPU node",
+                    if(pauseFirst)2 else 1,value("aborted-1"))
+                await("actual native result, session close and worker cleanup"){value("closed-1")!=null && !vm.state.value.running}
+                assertTrue("Whisper must return an interrupted result",requireNotNull(value("result-1"))!=0)
+                assertEquals(value("aborted-1"),value("closed-1"))
+                val elapsed=SystemClock.elapsedRealtime()-go
+                assertNull(vm.state.value.error);assertTrue(vm.state.value.info.orEmpty().contains("cancelled",true))
+                assertNull(vm.state.value.liveTranscript);assertEquals(0,held())
+                assertTrue(File(app.cacheDir,"verified-speech-inputs").listFiles().orEmpty().isEmpty())
+                assertEquals(previous,saved(project.id));assertEquals(wav,hash(disk.audioFile(project).readBytes()))
+                assertEquals(ja,disk.loadCues(project.id));assertEquals(en,disk.loadEnglish(project.id))
+                Log.i("StudioCpuStopQA","Actual ggml abort after node "+value("aborted-1")+", Whisper returned "+value("result-1")+
+                    ", close returned, both model descriptors released, saved audio/raw/edited/English unchanged; "+elapsed+" ms after releasing QA gate; pauseHomeResume="+pauseFirst)
+                if(!pauseFirst){
+                    tap("Studio")
+                    rerun()
+                    await("fresh real decoder finishes normally",120_000){value("closed-2")!=null && !vm.state.value.running}
+                    assertEquals(0,value("result-2"));assertNull(value("aborted-2"));assertTrue(requireNotNull(value("closed-2"))>2)
+                    assertEquals(previous,saved(project.id));assertEquals(0,held())
+                    Log.i("StudioCpuStopQA","Fresh same-process no-Stop control: "+value("closed-2")+" computed nodes, Whisper status 0; tensor-free output is not recognition evidence.")
+                }
+            } finally {release(1);release(2)}
+        }
+    }
+    @Test fun stopInsideCpuNodeThenReuseWorker() = scenario(false)
+    @Test fun pauseHomeResumeThenStopInsideCpuNode() = scenario(true)
+}
