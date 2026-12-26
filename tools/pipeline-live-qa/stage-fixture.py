@@ -6,6 +6,7 @@ from pathlib import Path
 
 modes = {
     "refs/heads/qa/pipeline-live-cues": [("speech", "whisper-turbo-q8.bin"), ("vad", "firered-vad.gguf")],
+    "refs/heads/qa/atomic-media-result": [("speech", "whisper-turbo-q8.bin"), ("vad", "firered-vad.gguf")],
     "refs/heads/qa/queue-process-recovery": [("speech", "whisper-turbo-q8.bin"), ("vad", "firered-vad.gguf")],
     # Keep the production FireRed descriptor and bytes; only the unused ASR is a placeholder.
     "refs/heads/qa/no-speech-recovery": [("speech", "whisper-turbo-q8.bin")],
