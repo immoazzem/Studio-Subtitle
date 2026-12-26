@@ -45,12 +45,22 @@ internal object StudioSpeechFiles {
         ". Check local storage and retry transcription. Your subtitles were kept.")
     private fun changed(): Nothing = throw IOException("A speech model changed while in use. Your subtitles were kept. Try transcription again.")
     private fun same(file: File, s: Stamp) = try { stamp(file)==s } catch(_:ErrnoException){ false }
-    /** Android Downloads can change an old app-external file's mode and ctime without changing
-     * its data. Across a transfer/restart, consent follows the old content, not transient metadata.
-     * Within each actual read, still require a stable non-link regular file and the held descriptor. */
-    fun replacementToken(file: File, pin: StudioModels.Model, check: () -> Unit): String? {
+    private fun selectionKey(s: Stamp?) = s?.let {
+        listOf(it.dev,it.ino,it.mode,it.size,it.mt,it.mtn,it.ct,it.ctn).joinToString(":")
+    } ?: "absent"
+    /** Cheap identity for the particular destination displayed in a repair dialog. Never hash
+     * weights on the UI thread. An inaccessible destination cannot yield an installable grant. */
+    fun repairSelection(file: File): String = try { selectionKey(stamp(file)) } catch (_: ErrnoException) { "unreadable" }
+    class Replacement(val token: String?, val stillCurrent: () -> Boolean)
+    /** From confirmation to the first worker read the selected name must still identify the
+     * reviewed file. Across the subsequent OS transfer, consent follows its content (the OS can
+     * re-stamp untouched bytes). Each read is held/stable, with a final identity check before publish. */
+    fun replacementSnapshot(file: File, pin: StudioModels.Model, reviewed: String?, check: () -> Unit): Replacement {
         check()
-        val first = try { stamp(file) } catch (_: ErrnoException) { throw unreadable(pin) } ?: return null
+        val first = try { stamp(file) } catch (_: ErrnoException) { throw unreadable(pin) }
+        if (reviewed != null && selectionKey(first) != reviewed)
+            throw IOException("The installed model changed after the repair dialog opened. It was kept. Review the current file before replacing it.")
+        if (first == null) return Replacement(null) { try { stamp(file) == null } catch (_: ErrnoException) { false } }
         if (!OsConstants.S_ISREG(first.mode) || first.size !in 0L..(pin.bytes+64L*1024*1024))
             throw IOException("Cannot safely replace this unusual installed file. It was kept. Move it aside or restore a verified backup.")
         return hold(file, first, pin).use { h ->
@@ -59,9 +69,11 @@ internal object StudioSpeechFiles {
             }
             h.current();check()
             if (fp.bytes != first.size) changed()
-            "content-v1:"+fp.bytes+":"+fp.sha256
+            Replacement("content-v1:"+fp.bytes+":"+fp.sha256) { same(file, first) }
         }
     }
+    fun replacementToken(file: File, pin: StudioModels.Model, check: () -> Unit) =
+        replacementSnapshot(file, pin, null, check).token
     fun published(file: File) { receipts.remove(file.absolutePath) }
 
     /** Capture a non-link regular staging inode before hashing. This closure may only run after a

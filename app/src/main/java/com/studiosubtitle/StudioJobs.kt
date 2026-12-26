@@ -748,7 +748,11 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     private fun speechState(pin: StudioModels.Model) = StudioSpeechFiles.state(store.modelLocations(listOf(pin)),pin)
     private fun missingModelFiles(s: StudioState) = selectedSpeechFiles(s).filterNot { StudioSpeechFiles.checkable(speechState(it)) }
 
-    fun modelSetup(replace: Set<String> = emptySet()) {
+    /** Called only when the actual repair dialog is presented. This is metadata, not a model read. */
+    fun reviewModelRepairs(names: Collection<String>) = HashMap(downloadCatalog().filter { it.name in names }
+        .associate { it.name to StudioSpeechFiles.repairSelection(File(store.models, it.name)) })
+
+    fun modelSetup(replace: Map<String,String> = emptyMap()) {
         watchModels(restore = false, replace = replace)
         if (_state.value.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
     }
@@ -770,15 +774,14 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
 
     private fun downloadCatalog() = studioBackupCatalog()
     private fun translationModelDir() = store.modelLocations(listOf(StudioTranslationModel.file))
-    fun downloadTranslationModel(replaceDamaged: Boolean) {
+    fun downloadTranslationModel(reviewed: Map<String,String>) {
         val dir = translationModelDir()
         if (savedTranslator.canCheckLocal(dir)) {
             _state.update { it.copy(translationModelReady = savedTranslator.isReady(dir), translationModelCanCheck = true,
                 translationModelDamaged = false, info = "A local translator is available. Tap Translate to check it and translate.") }
             return
         }
-        watchModels(restore = false, translationOnly = true,
-            replace = if (replaceDamaged) setOf(StudioTranslationModel.file.name) else emptySet())
+        watchModels(restore = false, translationOnly = true, replace = reviewed)
         if (_state.value.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
     }
 
@@ -876,7 +879,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun watchModels(restore: Boolean, translationOnly: Boolean = false, replace: Set<String> = emptySet()) {
+    private fun watchModels(restore: Boolean, translationOnly: Boolean = false, replace: Map<String,String> = emptyMap()) {
         if (_state.value.running || watcher?.isActive == true || _state.value.downloading) return
         val files = if (translationOnly) listOf(StudioTranslationModel.file) else missingModelFiles(_state.value)
         if (!restore && files.isEmpty()) return

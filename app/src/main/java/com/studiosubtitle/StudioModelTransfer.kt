@@ -4,9 +4,9 @@ import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
 import android.os.StatFs
+import android.system.ErrnoException
 import java.io.File
 import java.io.IOException
-import android.system.ErrnoException
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -37,7 +37,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     suspend fun fetch(
         models: List<StudioModels.Model>,
         continueOnly: Boolean,
-        replace: Set<String> = emptySet(),
+        replace: Map<String,String> = emptyMap(),
         checkStop: () -> Unit,
         report: (String, Float?) -> Unit
     ) {
@@ -69,18 +69,23 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         val destination = File(directory, model.name)
         val id = preferences.getLong(model.name, -1)
         if (id < 0) return
-        if (installed(model, checkStop)) {
-            // A restored local copy (including a publish immediately before process death) wins.
-            if (finishUnpublished(model, id, checkStop)) return
-            error("The installed model changed while downloading. Its current file was kept. " + retryHint(model))
-        }
         val label = label(model)
         val staged = stagedFile(model)
+        var checkLocal = true
 
         while (true) {
             currentCoroutineContext().ensureActive()
             checkStop()
-            val row = lookup(id) ?: terminalFailure(model, id, checkStop, "Android removed the " + label + " transfer")
+            val row = lookup(id) ?: return finishFailure(model, id, checkStop, "Android removed the " + label + " transfer")
+            // Inspect an already failed/removed row first: a storage read error must not strand
+            // that terminal record. Recovery of an already-published valid install still wins.
+            if (checkLocal && row.status != DownloadManager.STATUS_FAILED) {
+                checkLocal = false
+                if (installed(model, checkStop)) {
+                    if (finishUnpublished(model, id, checkStop)) return
+                    error("The installed model changed while downloading. Its current file was kept. " + retryHint(model))
+                }
+            }
             when (row.status) {
                 DownloadManager.STATUS_SUCCESSFUL -> {
                     report("Verifying " + label, null)
@@ -89,16 +94,17 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                         if (publish == null || !verify(staged, model, checkStop))
                             throw IOException(label + " did not pass verification")
                         checkStop()
-                        val now = StudioSpeechFiles.replacementToken(destination, model, checkStop)
-                        if (now != null && now != preferences.getString(repairKey(model), null)) false
+                        val target = StudioSpeechFiles.replacementSnapshot(destination, model, null, checkStop)
+                        checkStop()
+                        if (target.token != null && target.token != preferences.getString(repairKey(model), null) ||
+                            !target.stillCurrent()) false
                         else {
-                            checkStop()
                             if (!publish(destination)) throw IOException(label + " staging changed after verification. The installed file was kept")
                             true
                         }
                     } catch (c: CancellationException) { throw c } // an observer cancellation must not cancel Android's row
                     catch (e: Exception) {
-                        terminalFailure(model, id, checkStop, e.message ?: "The downloaded model could not be installed")
+                        return finishFailure(model, id, checkStop, e.message ?: "The downloaded model could not be installed")
                     }
                     if (!installedNow) {
                         // Covers both model families and old rows without a replacement token.
@@ -120,7 +126,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                         in 400..599 -> "Server returned HTTP " + row.reason
                         else -> "Android download error " + row.reason
                     }
-                    terminalFailure(model, id, checkStop, reason + " for " + label)
+                    return finishFailure(model, id, checkStop, reason + " for " + label)
                 }
                 DownloadManager.STATUS_PAUSED -> {
                     val why = when (row.reason) {
@@ -149,7 +155,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         if (model == StudioTranslationModel.file) StudioInstalledTranslation.installedForTransfer(directory, checkStop)
         else StudioSpeechFiles.installedForTransfer(directory, model, checkStop)
 
-    private fun enqueueMissing(models: List<StudioModels.Model>, replace: Set<String>, checkStop: () -> Unit) {
+    private fun enqueueMissing(models: List<StudioModels.Model>, replace: Map<String,String>, checkStop: () -> Unit) {
         val pending = models.filterNot { installed(it, checkStop) }.filter { model ->
             val prior = preferences.getLong(model.name, -1)
             if (prior < 0) true
@@ -161,7 +167,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                     // A fresh explicit choice can authorize an already-running Android row,
                     // including one started by an older app. A restored observer cannot do this.
                     if (model.name in replace) {
-                        val approved = StudioSpeechFiles.replacementToken(File(directory,model.name),model,checkStop)
+                        val approved = StudioSpeechFiles.replacementSnapshot(File(directory,model.name),model,replace[model.name],checkStop).token
                         check(preferences.edit().putString(repairKey(model),approved).commit()) { "Could not record the repair choice." }
                     }
                     false
@@ -175,7 +181,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         }
         pending.forEach { model ->
             checkStop()
-            val before = StudioSpeechFiles.replacementToken(File(directory,model.name),model,checkStop)
+            val before = StudioSpeechFiles.replacementSnapshot(File(directory,model.name),model,replace[model.name],checkStop).token
             if (before != null && model.name !in replace) error("This installed model needs explicit repair. Review the damaged models before replacing them.")
             // Android can finish unlinking a removed destination after remove() returns. A new
             // attempt never reuses the old row's path, even when the user immediately retries.
@@ -261,9 +267,8 @@ internal class StudioModelTransfer(private val context: Context, private val dir
             else -> "Check local storage and try transcription again."
         }
 
-    private fun terminalFailure(model: StudioModels.Model, id: Long, checkStop: () -> Unit, reason: String): Nothing {
-        finishUnpublished(model, id, checkStop)
-        error(reason.trimEnd('.') + ". " + retryHint(model))
+    private fun finishFailure(model: StudioModels.Model, id: Long, checkStop: () -> Unit, reason: String) {
+        if (!finishUnpublished(model, id, checkStop)) error(reason.trimEnd('.') + ". " + retryHint(model))
     }
 
     /** An explicit Stop removes every selected OS job before doing any potentially long local

@@ -574,36 +574,45 @@ fun StudioApp(vm: StudioViewModel) {
                 TextButton(onClick = { modelBackups = false }) { Text("Done") }
             }
         }
-        if (confirmSpeechRepair) AlertDialog(
-            onDismissRequest = { confirmSpeechRepair=false },
-            title = { Text("Replace damaged speech models?") },
-            text = {
-                val labels=StudioPreset.allFiles.filter { it.name in s.damagedSpeechModels }.joinToString { StudioSpeechFiles.label(it) }
-                val mb=(s.speechDownloadBytes+999999L)/1000000L
-                Text("Needs repair: "+labels+". Download up to "+mb+" MB for damaged or missing selected files. " +
-                    "Studio checks a replacement before installing it. Other models and your subtitles stay untouched. You can also restore a verified backup.")
-            },
-            confirmButton = { TextButton(onClick = {
-                confirmSpeechRepair=false
-                vm.modelSetup(s.damagedSpeechModels.toSet());maybeAskForJobNotifications()
-            }, enabled = available && s.damagedSpeechModels.isNotEmpty()) { Text("Replace model files") } },
-            dismissButton = { TextButton(onClick = { confirmSpeechRepair=false }) { Text("Not now") } }
-        )
-        if (confirmTranslatorDownload) AlertDialog(
-            onDismissRequest = { confirmTranslatorDownload = false },
-            title = { Text(if (s.translationModelDamaged) "Replace the offline translator?" else "Download the offline translator?") },
-            text = {
-                val size = "${StudioTranslationModel.label} · ${(StudioTranslationModel.file.bytes + 500000) / 1000000} MB."
-                Text(if (s.translationModelDamaged) "$size The installed file could not be verified. Studio will check its replacement before installing it. Your subtitles stay on your phone. You can restore a verified model backup instead."
-                    else "$size After this one-time download, translation runs on your phone without uploading subtitles.")
-            },
-            confirmButton = { TextButton(onClick = {
-                confirmTranslatorDownload = false
-                vm.downloadTranslationModel(replaceDamaged = s.translationModelDamaged)
-                maybeAskForJobNotifications()
-            }, enabled = available) { Text(if (s.translationModelDamaged) "Replace model" else "Download model") } },
-            dismissButton = { TextButton(onClick = { confirmTranslatorDownload = false }) { Text("Not now") } },
-        )
+        if (confirmSpeechRepair) {
+            val reviewed = rememberSaveable { vm.reviewModelRepairs(s.damagedSpeechModels) }
+            AlertDialog(
+                onDismissRequest = { confirmSpeechRepair=false },
+                title = { Text("Replace damaged speech models?") },
+                text = {
+                    val labels=StudioPreset.allFiles.filter { it.name in reviewed }.joinToString { StudioSpeechFiles.label(it) }
+                    val mb=(s.speechDownloadBytes+999999L)/1000000L
+                    Text("Needs repair: "+labels+". Download up to "+mb+" MB for damaged or missing selected files. " +
+                        "Studio checks a replacement before installing it. Other models and your subtitles stay untouched. You can also restore a verified backup.")
+                },
+                confirmButton = { TextButton(onClick = {
+                    confirmSpeechRepair=false
+                    vm.modelSetup(reviewed);maybeAskForJobNotifications()
+                }, enabled = available && reviewed.isNotEmpty()) { Text("Replace model files") } },
+                dismissButton = { TextButton(onClick = { confirmSpeechRepair=false }) { Text("Not now") } }
+            )
+        }
+        if (confirmTranslatorDownload) {
+            val reviewed = rememberSaveable {
+                vm.reviewModelRepairs(if (s.translationModelDamaged) listOf(StudioTranslationModel.file.name) else emptyList())
+            }
+            val replacing = StudioTranslationModel.file.name in reviewed
+            AlertDialog(
+                onDismissRequest = { confirmTranslatorDownload = false },
+                title = { Text(if (replacing) "Replace the offline translator?" else "Download the offline translator?") },
+                text = {
+                    val size = "${StudioTranslationModel.label} · ${(StudioTranslationModel.file.bytes + 500000) / 1000000} MB."
+                    Text(if (replacing) "$size The installed file could not be verified. Studio will check its replacement before installing it. Your subtitles stay on your phone. You can restore a verified model backup instead."
+                        else "$size After this one-time download, translation runs on your phone without uploading subtitles.")
+                },
+                confirmButton = { TextButton(onClick = {
+                    confirmTranslatorDownload = false
+                    vm.downloadTranslationModel(reviewed)
+                    maybeAskForJobNotifications()
+                }, enabled = available) { Text(if (replacing) "Replace model" else "Download model") } },
+                dismissButton = { TextButton(onClick = { confirmTranslatorDownload = false }) { Text("Not now") } },
+            )
+        }
         if (translationOptions) ModalBottomSheet(onDismissRequest = { translationOptions = false }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {

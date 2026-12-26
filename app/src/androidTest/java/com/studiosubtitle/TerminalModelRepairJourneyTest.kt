@@ -73,7 +73,11 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
             SystemClock.sleep(35)
         }
     }
-    private fun click(label:String) { ui.onNodeWithText(label).assertIsEnabled().performClick() }
+    private fun click(label:String) {
+        val enabled = hasText(label) and isEnabled()
+        ui.waitUntil(12_000) { ui.onAllNodes(enabled).fetchSemanticsNodes().size == 1 }
+        ui.onNode(enabled).performClick()
+    }
     private fun tools() { ui.onNodeWithContentDescription("Project tools").performClick() }
     private fun action(t:Boolean) {
         tools()
