@@ -247,7 +247,7 @@ class PairedTrackIdentityTest {
         val ja = StudioSrtImport.parseProject(raw)
         val p = StudioProject("qa-paused-translation", "", "two-lines.srt", -1, StudioMode.SUBTITLE_ONLY, "qa-two", 1L)
         disk.storeSubtitleImport(p, ja, raw)
-        val previous = StudioEnglishTrack("different saved revision", "previous local run", 2,
+        val previous = StudioEnglishTrack(studioCueFingerprint(ja.map { it.copy(text = "Previous Japanese wording.") }), "previous local run", 2,
             ja.mapIndexed { i,c -> c.copy(text = if(i == 0) "Earlier morning." else "Earlier sky.") })
         disk.saveEnglish(p.id, previous)
         val release = List(2) { java.util.concurrent.CountDownLatch(1) }

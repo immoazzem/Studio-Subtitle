@@ -188,14 +188,15 @@ class TerminalModelRepairJourneyTest : ArchiveQaFixture() {
                     assertEquals(if(swapped) replacedInode else origInode,Os.lstat(file.path).st_ino)
                     assertTrue("Retained wrong bytes must immediately offer repair without another Transcribe/Translate; local="+local(),damage())
                     prompt(t); click("Not now"); assertFalse(vm.state.value.downloading);assertEquals(listOf(path),server.paths.toList())
-                    if(end==End.HTTP && !t) {
+                    if(end==End.HTTP) {
                         // Retry is explicit; only this one damaged file may be fetched.
-                        prompt(false);confirm()
+                        prompt(t);confirm()
                         waitFor("one fresh GET"){server.paths.toList()==listOf(path,path)}
                         server.reply(200,good)
                         waitFor("explicit retry completed"){!vm.state.value.downloading}
                         assertNull(vm.state.value.error,vm.state.value.error);assertArrayEquals(good,file.readBytes());kept()
-                        assertTrue(vm.state.value.modelsReady);assertEquals(listOf(path,path),server.paths.toList())
+                        assertTrue(if(t) vm.state.value.translationModelCanCheck else vm.state.value.modelsReady)
+                        assertEquals(listOf(path,path),server.paths.toList())
                     }
                 }
             }

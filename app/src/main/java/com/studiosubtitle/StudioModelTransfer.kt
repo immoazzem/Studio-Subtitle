@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.StatFs
 import java.io.File
+import java.io.IOException
+import android.system.ErrnoException
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -68,8 +70,9 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         val id = preferences.getLong(model.name, -1)
         if (id < 0) return
         if (installed(model, checkStop)) {
-            forget(model, id)
-            return
+            // A restored local copy (including a publish immediately before process death) wins.
+            if (finishUnpublished(model, id, checkStop)) return
+            error("The installed model changed while downloading. Its current file was kept. " + retryHint(model))
         }
         val label = label(model)
         val staged = stagedFile(model)
@@ -77,40 +80,31 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         while (true) {
             currentCoroutineContext().ensureActive()
             checkStop()
-            val row = lookup(id) ?: run {
-                clearRecord(model)
-                error("Android removed the " + label + " transfer. Tap Download models to retry.")
-            }
+            val row = lookup(id) ?: terminalFailure(model, id, checkStop, "Android removed the " + label + " transfer")
             when (row.status) {
                 DownloadManager.STATUS_SUCCESSFUL -> {
                     report("Verifying " + label, null)
-                    val publish = StudioSpeechFiles.stagedPublisher(staged,model)
-                    val ok = publish != null && verify(staged, model, checkStop)
-                    checkStop()
-                    if (!ok) {
-                        val wasRepair = model != StudioTranslationModel.file && preferences.contains(repairKey(model))
-                        forget(model, id)
-                        // DownloadProvider may have changed the old file's mode/ctime while
-                        // transferring its sibling. Classify its present bytes; never blindly
-                        // carry forward a stale rejection or advertise the invalid copy as ready.
-                        if (wasRepair) installed(model,checkStop)
-                        error(label + " did not pass verification. Tap Download models to retry.")
-                    }
-                    if (model != StudioTranslationModel.file) {
-                        val now = StudioSpeechFiles.replacementToken(destination,model,checkStop)
-                        if (now != null && now != preferences.getString(repairKey(model),null)) {
-                            // The selected file changed after authorization, possibly during an OS download.
-                            // An already-good new copy wins. A different bad one needs fresh consent.
-                            val valid = installed(model, checkStop)
-                            forget(model,id)
-                            if (valid) return
-                            error("The installed speech model changed while downloading. It was kept. Review the models before retrying.")
+                    val installedNow = try {
+                        val publish = StudioSpeechFiles.stagedPublisher(staged, model)
+                        if (publish == null || !verify(staged, model, checkStop))
+                            throw IOException(label + " did not pass verification")
+                        checkStop()
+                        val now = StudioSpeechFiles.replacementToken(destination, model, checkStop)
+                        if (now != null && now != preferences.getString(repairKey(model), null)) false
+                        else {
+                            checkStop()
+                            if (!publish(destination)) throw IOException(label + " staging changed after verification. The installed file was kept")
+                            true
                         }
+                    } catch (c: CancellationException) { throw c } // an observer cancellation must not cancel Android's row
+                    catch (e: Exception) {
+                        terminalFailure(model, id, checkStop, e.message ?: "The downloaded model could not be installed")
                     }
-                    checkStop()
-                    if (publish?.invoke(destination) != true) {
-                        forget(model,id)
-                        error(label + " staging changed after verification. The installed file was kept.")
+                    if (!installedNow) {
+                        // Covers both model families and old rows without a replacement token.
+                        // A verified new local copy wins. Never overwrite a different bad one.
+                        if (finishUnpublished(model, id, checkStop)) return
+                        error("The installed model changed while downloading. Its current file was kept. " + retryHint(model))
                     }
                     if (model == StudioTranslationModel.file) StudioInstalledTranslation.published(destination)
                     else StudioSpeechFiles.published(destination)
@@ -119,7 +113,6 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                     break
                 }
                 DownloadManager.STATUS_FAILED -> {
-                    forget(model, id)
                     val reason = when (row.reason) {
                         DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough storage"
                         DownloadManager.ERROR_CANNOT_RESUME -> "The server could not resume the interrupted transfer"
@@ -127,7 +120,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                         in 400..599 -> "Server returned HTTP " + row.reason
                         else -> "Android download error " + row.reason
                     }
-                    error(reason + " for " + label + ". Tap Download models to retry.")
+                    terminalFailure(model, id, checkStop, reason + " for " + label)
                 }
                 DownloadManager.STATUS_PAUSED -> {
                     val why = when (row.reason) {
@@ -163,12 +156,11 @@ internal class StudioModelTransfer(private val context: Context, private val dir
             else {
                 val old = lookup(prior)
                 if (old == null || old.status == DownloadManager.STATUS_FAILED) {
-                    forget(model, prior)
-                    true
+                    !finishUnpublished(model, prior, checkStop)
                 } else {
                     // A fresh explicit choice can authorize an already-running Android row,
                     // including one started by an older app. A restored observer cannot do this.
-                    if (model.name in replace && model != StudioTranslationModel.file) {
+                    if (model.name in replace) {
                         val approved = StudioSpeechFiles.replacementToken(File(directory,model.name),model,checkStop)
                         check(preferences.edit().putString(repairKey(model),approved).commit()) { "Could not record the repair choice." }
                     }
@@ -183,8 +175,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         }
         pending.forEach { model ->
             checkStop()
-            val before = if (model == StudioTranslationModel.file) null
-                else StudioSpeechFiles.replacementToken(File(directory,model.name),model,checkStop)
+            val before = StudioSpeechFiles.replacementToken(File(directory,model.name),model,checkStop)
             if (before != null && model.name !in replace) error("This installed model needs explicit repair. Review the damaged models before replacing them.")
             // Android can finish unlinking a removed destination after remove() returns. A new
             // attempt never reuses the old row's path, even when the user immediately retries.
@@ -228,27 +219,74 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         clearRecord(model)
     }
 
-    /** Only called by the single transfer worker after an explicit stop. Never cancel on Activity lifecycle. */
-    fun discardUnfinished(models: List<StudioModels.Model>): Int {
-        var discarded = 0
+    // Discard only this row's staging path. A .part from an earlier attempt can never be the
+    // final filename. Confirm removal before forgetting the ID, even if Android removed it first.
+    private fun removeUnpublished(model: StudioModels.Model, id: Long) {
+        val staged = stagedFile(model)
+        downloads.remove(id)
+        check(lookup(id) == null) { "Android still lists the selected transfer." }
+        check(!staged.exists() || staged.delete() || !staged.exists()) { "The temporary file still exists." }
+    }
+
+    // Terminal cleanup can change the old file's metadata all by itself. Inspect its current
+    // receipt after removing the row. Only reread an unclassified candidate, on this worker.
+    // Inconclusive reads leave a local check available; they cannot authorize replacement.
+    private fun classifyRetained(model: StudioModels.Model, checkStop: () -> Unit): Boolean = try {
+        if (model == StudioTranslationModel.file) StudioInstalledTranslation.installedForTransfer(directory, checkStop)
+        else when (StudioSpeechFiles.state(directory, model)) {
+            StudioSpeechFiles.State.VERIFIED -> true
+            StudioSpeechFiles.State.CANDIDATE -> installed(model, checkStop)
+            else -> false
+        }
+    } catch (_: IOException) { false } catch (_: ErrnoException) { false }
+
+    private fun finishUnpublished(model: StudioModels.Model, id: Long, checkStop: () -> Unit): Boolean {
+        removeUnpublished(model, id)
+        val ready = classifyRetained(model, checkStop)
+        // If the observer is cancelled mid-check, a later observer/explicit Stop can finish it.
+        clearRecord(model)
+        return ready
+    }
+
+    private fun retryHint(model: StudioModels.Model): String =
+        if (model == StudioTranslationModel.file) when (StudioInstalledTranslation.stateIn(directory)) {
+            StudioInstalledTranslation.State.DAMAGED -> "Tap Translate to review the replacement."
+            StudioInstalledTranslation.State.MISSING -> "Tap Translate to download it again."
+            StudioInstalledTranslation.State.VERIFIED -> "The verified local translator was kept."
+            StudioInstalledTranslation.State.UNCHECKED -> "Tap Translate to check the current local file."
+        } else when (StudioSpeechFiles.state(directory, model)) {
+            StudioSpeechFiles.State.DAMAGED -> "Tap Repair selected models to review the replacement."
+            StudioSpeechFiles.State.MISSING -> "Tap Download selected models to try again."
+            StudioSpeechFiles.State.VERIFIED -> "The verified local model was kept."
+            else -> "Check local storage and try transcription again."
+        }
+
+    private fun terminalFailure(model: StudioModels.Model, id: Long, checkStop: () -> Unit, reason: String): Nothing {
+        finishUnpublished(model, id, checkStop)
+        error(reason.trimEnd('.') + ". " + retryHint(model))
+    }
+
+    /** An explicit Stop removes every selected OS job before doing any potentially long local
+     * reads. Ordinary lifecycle cancellation neither calls this nor grants replacement consent. */
+    fun discardUnfinished(models: List<StudioModels.Model>, checkActive: () -> Unit): Int {
+        val removed = mutableListOf<StudioModels.Model>()
         var unconfirmed = 0
         for (model in models.distinctBy { it.name }) {
             val id = preferences.getLong(model.name, -1)
             if (id < 0) continue
             try {
-                val staged = stagedFile(model)
-                downloads.remove(id)
-                check(lookup(id) == null) { "Android still lists the selected transfer." }
-                // The verified filename is never passed to remove/delete.
-                check(!staged.exists() || staged.delete() || !staged.exists()) { "The temporary file still exists." }
-                clearRecord(model)
-                discarded++
-            } catch (_: Exception) { unconfirmed++ } // try all other selected rows; retain failed records for retry
+                removeUnpublished(model, id)
+                removed += model
+            } catch (_: Exception) { unconfirmed++ } // keep failed records for retry; try every other row
+        }
+        for (model in removed) {
+            classifyRetained(model, checkActive)
+            clearRecord(model)
         }
         check(unconfirmed == 0) {
             "Could not confirm that all selected downloads stopped. Open Pipeline and check the downloads again."
         }
-        return discarded
+        return removed.size
     }
 
     private suspend fun verify(path: File, model: StudioModels.Model, checkStop: () -> Unit): Boolean {

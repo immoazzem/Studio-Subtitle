@@ -770,14 +770,15 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
 
     private fun downloadCatalog() = studioBackupCatalog()
     private fun translationModelDir() = store.modelLocations(listOf(StudioTranslationModel.file))
-    fun downloadTranslationModel() {
+    fun downloadTranslationModel(replaceDamaged: Boolean) {
         val dir = translationModelDir()
         if (savedTranslator.canCheckLocal(dir)) {
             _state.update { it.copy(translationModelReady = savedTranslator.isReady(dir), translationModelCanCheck = true,
                 translationModelDamaged = false, info = "A local translator is available. Tap Translate to check it and translate.") }
             return
         }
-        watchModels(restore = false, translationOnly = true)
+        watchModels(restore = false, translationOnly = true,
+            replace = if (replaceDamaged) setOf(StudioTranslationModel.file.name) else emptySet())
         if (_state.value.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
     }
 
@@ -917,9 +918,10 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 val requested = synchronized(downloadRequestLock) { activeDownloadStop = null; stop.get() }
                 if (requested) {
                     try {
-                        val discarded = transfers.discardUnfinished(selected)
+                        val observer = coroutineContext
+                        val discarded = transfers.discardUnfinished(selected) { observer.ensureActive() }
                         outcome = if (discarded == 0) "No unfinished model transfers remained" else "Model downloads stopped"
-                        _state.update { it.copy(info = outcome + ". Verified models were kept.", error = null) }
+                        _state.update { it.copy(info = outcome + ". Installed model files and subtitles were kept.", error = null) }
                     } catch (e: Exception) {
                         outcome = "Model download stop not confirmed"
                         _state.update { it.copy(info = null, error = e.message ?: "Could not confirm that downloads stopped.") }

@@ -599,7 +599,7 @@ fun StudioApp(vm: StudioViewModel) {
             },
             confirmButton = { TextButton(onClick = {
                 confirmTranslatorDownload = false
-                vm.downloadTranslationModel()
+                vm.downloadTranslationModel(replaceDamaged = s.translationModelDamaged)
                 maybeAskForJobNotifications()
             }, enabled = available) { Text(if (s.translationModelDamaged) "Replace model" else "Download model") } },
             dismissButton = { TextButton(onClick = { confirmTranslatorDownload = false }) { Text("Not now") } },
