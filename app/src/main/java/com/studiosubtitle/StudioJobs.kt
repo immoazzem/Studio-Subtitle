@@ -72,10 +72,14 @@ internal fun studioEmptyMediaProblem(hasRaw: Boolean, hasSavedResult: Boolean): 
     return reason + kept + " Check the audio track or try a different sensitivity."
 }
 
+enum class StudioMediaEditPhase { WRITING, DURABLE_RETRY, MEMORY_RETRY, CONFLICT, DAMAGED }
+data class StudioMediaEdit(val id: String, val proposed: List<Cue>, val phase: StudioMediaEditPhase,
+    val couldNotDiscard: Boolean = false)
+
 data class StudioState(
     val projects: List<StudioProject> = emptyList(), val pick: StudioPick? = null,
     val active: StudioProject? = null, val cues: List<Cue> = emptyList(), val savedCues: Boolean = false,
-    val savingSubtitleCue: Boolean = false,
+    val savingSubtitleCue: Boolean = false, val mediaEdit: StudioMediaEdit? = null,
     val preset: StudioPreset = StudioPreset.TurboQ8, val sensitivity: NativeSensitivity = NativeSensitivity.Balanced,
     val secondPreset: StudioPreset? = null, val secondSensitivity: NativeSensitivity = NativeSensitivity.Aggressive,
     val mergeStrategy: EnsembleMerge.Strategy = EnsembleMerge.Strategy.PASS1_PRIMARY,
@@ -170,6 +174,43 @@ class StudioStore(private val ctx: Context) {
     private fun cueJson(cues: List<Cue>) = JSONArray().apply { cues.forEach { put(cueRow(it)) } }.toString()
     fun saveCues(id: String, cues: List<Cue>, verify: Boolean = false) =
         atomicWrite(cueFile(id), cueJson(cues), verify)
+
+    // Separate, app-private write-ahead record. It is never a published Japanese/English track.
+    private fun draftFile(id: String) = File(projects, id + ".media-edit")
+    internal fun recordMediaDraft(id: String, previous: List<Cue>, proposed: List<Cue>) {
+        // The translation fingerprint filters empty lines; an editor revision must cover every row.
+        val source = sha256(cueJson(previous))
+        val rows = cueJson(proposed)
+        val json = JSONObject().put("version", 1).put("base", source).put("rows", JSONArray(rows))
+            .put("check", sha256(source + ":" + rows))
+        atomicWrite(draftFile(id), json.toString(), verify = true)
+    }
+    internal fun readMediaDraft(id: String, committed: List<Cue>): StudioMediaEdit? {
+        val file = draftFile(id)
+        // Android may have left an uncommitted .new file. It is not a verified draft.
+        if (!file.exists() && !File(file.path + ".bak").exists()) return null
+        val json = JSONObject(AtomicFile(file).readFully().toString(Charsets.UTF_8))
+        check(json.getInt("version") == 1)
+        val source = json.getString("base")
+        val a = json.getJSONArray("rows")
+        val next = List(a.length()) { storedCue(a.getJSONObject(it)) }
+        check(source.matches(Regex("[0-9a-f]{64}")) && json.getString("check") == sha256(source + ":" + cueJson(next)))
+        if (next == committed) {
+            // Death after the verified edit and before journal removal: never replay a committed edit.
+            runCatching { clearMediaDraft(id) }
+            return null
+        }
+        val phase = if (source == sha256(cueJson(committed))) StudioMediaEditPhase.DURABLE_RETRY
+            else StudioMediaEditPhase.CONFLICT
+        return StudioMediaEdit(id, next, phase)
+    }
+    internal fun clearMediaDraft(id: String) {
+        val file = draftFile(id)
+        // A surviving backup could resurrect a discarded draft. Delete it before the base.
+        for (part in listOf(File(file.path + ".bak"), file))
+            if (part.exists() && !part.delete()) throw java.io.IOException("Could not discard the private edit draft.")
+        File(file.path + ".new").delete() // never authoritative
+    }
 
     fun loadEnglish(id: String): StudioEnglishTrack? = try {
         val data = JSONObject(AtomicFile(englishFile(id)).readFully().toString(Charsets.UTF_8))
@@ -512,6 +553,13 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         val cues = store.loadCues(p.id)
         val english = runCatching { store.loadEnglish(p.id) }
         val track = english.getOrNull()
+        val edit = if (p.mode == StudioMode.AUDIO || p.mode == StudioMode.VIDEO) {
+            val started = SystemClock.elapsedRealtime()
+            try { store.readMediaDraft(p.id, cues) } catch (e: Exception) {
+                diagnostics.localFailure(StudioLocalOperation.READ_MEDIA_EDIT, SystemClock.elapsedRealtime() - started, e)
+                StudioMediaEdit(p.id, emptyList(), StudioMediaEditPhase.DAMAGED)
+            }
+        } else null
         val qa: Result<StudioFasterQaHistory.Report?> = if (!p.mode.subtitleOnly &&
             (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
             runCatching { store.loadFasterQa(p.id) } else Result.success(null)
@@ -520,7 +568,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             runCatching { store.loadFastQa(p.id) } else Result.success(null)
         val fidelity = if (!p.mode.subtitleOnly && (ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
             runCatching { StudioFidelityProjectHistory.read(store.fidelityQaRoot(), p.id) }.getOrNull() else null
-        _state.update { it.copy(active = p, pick = null, cues = cues,
+        _state.update { it.copy(active = p, pick = null, cues = cues, savingSubtitleCue = edit != null, mediaEdit = edit,
             savedCues = if (p.mode.subtitleOnly) store.hasCues(p.id) else store.hasMediaResult(p.id, cues), fidelityTinyQa = fidelity,
             fastQaStatus = fastQa.getOrNull()?.let(StudioClassicFastProjectQa::statusText)
                 ?: if (fastQa.isFailure) "Saved Fast QA diagnostic could not be opened." else null,
@@ -1688,20 +1736,78 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             complete(failure)
         }
     }
-    fun updateCues(cues: List<Cue>) {
+    /** Only verified disk state is published as cues/English freshness. The pending draft is separate. */
+    fun updateCues(cues: List<Cue>): Boolean {
         val state = _state.value
-        if (state.running) return
-        val id = state.active?.id ?: return
-        val rev = (revisions[id] ?: 0L) + 1L
-        revisions[id] = rev
-        _state.update { it.copy(cues = cues, englishStale = it.englishTrack?.matches(cues) == false) }
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+        val p = state.active ?: return false
+        if (p.mode !in setOf(StudioMode.VIDEO, StudioMode.AUDIO) || !state.savedCues ||
+            state.running || state.savingSubtitleCue) return false
+        if (state.cues == cues) return true
+        revisions[p.id] = (revisions[p.id] ?: 0L) + 1L
+        writeMediaEdit(StudioMediaEdit(p.id, cues.toList(), StudioMediaEditPhase.WRITING), state.cues)
+        return true
+    }
+    fun retryMediaEdit() {
+        val state = _state.value
+        val edit = state.mediaEdit ?: return
+        if (state.active?.id != edit.id || edit.phase != StudioMediaEditPhase.MEMORY_RETRY &&
+            edit.phase != StudioMediaEditPhase.DURABLE_RETRY) return
+        writeMediaEdit(edit, state.cues)
+    }
+    private fun writeMediaEdit(edit: StudioMediaEdit, previous: List<Cue>) {
+        val started = SystemClock.elapsedRealtime()
+        _state.update { it.copy(savingSubtitleCue = true, mediaEdit = edit.copy(phase = StudioMediaEditPhase.WRITING,
+            couldNotDiscard = false)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            var durable = edit.phase == StudioMediaEditPhase.DURABLE_RETRY
+            val failure = try {
                 synchronized(store) {
-                    if (revisions[id] == rev) runCatching { store.saveCues(id, cues, verify = true) }.onFailure {
-                        _state.update { s -> s.copy(error = "Could not autosave edits.") }
+                    if (!durable) {
+                        store.recordMediaDraft(edit.id, previous, edit.proposed)
+                        durable = true
                     }
+                    val onDisk = store.loadCues(edit.id)
+                    when (onDisk) {
+                        edit.proposed -> Unit // The write may have committed before its readback failed.
+                        previous -> store.saveCues(edit.id, edit.proposed, verify = true)
+                        else -> return@synchronized StudioMediaEditPhase.CONFLICT
+                    }
+                    // If cleanup fails, readMediaDraft recognizes the already-committed exact target.
+                    runCatching { store.clearMediaDraft(edit.id) }
+                    null
                 }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                diagnostics.localFailure(StudioLocalOperation.SAVE_MEDIA_EDITS, SystemClock.elapsedRealtime() - started, e)
+                if (durable) StudioMediaEditPhase.DURABLE_RETRY else StudioMediaEditPhase.MEMORY_RETRY
+            }
+            _state.update { state ->
+                if (state.active?.id != edit.id) state
+                else if (failure != null) state.copy(mediaEdit = edit.copy(phase = failure, couldNotDiscard = false))
+                else state.copy(cues = edit.proposed, englishStale = state.englishTrack?.matches(edit.proposed) == false,
+                    savingSubtitleCue = false, mediaEdit = null)
+            }
+        }
+    }
+    fun discardMediaEdit() {
+        val state = _state.value
+        val edit = state.mediaEdit ?: return
+        if (state.active?.id != edit.id || edit.phase == StudioMediaEditPhase.WRITING) return
+        val started = SystemClock.elapsedRealtime()
+        _state.update { it.copy(mediaEdit = edit.copy(phase = StudioMediaEditPhase.WRITING, couldNotDiscard = false)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val confirmed = synchronized(store) {
+                    val rows = store.loadCues(edit.id)
+                    store.clearMediaDraft(edit.id)
+                    rows
+                }
+                _state.update { if (it.active?.id != edit.id) it else it.copy(mediaEdit = null, savingSubtitleCue = false,
+                    cues = confirmed, englishStale = it.englishTrack?.matches(confirmed) == false) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                diagnostics.localFailure(StudioLocalOperation.DISCARD_MEDIA_EDIT, SystemClock.elapsedRealtime() - started, e)
+                _state.update { if (it.active?.id != edit.id) it else it.copy(mediaEdit = edit.copy(couldNotDiscard = true)) }
             }
         }
     }

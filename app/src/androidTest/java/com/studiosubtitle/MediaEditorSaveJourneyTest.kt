@@ -49,6 +49,11 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
         ui.waitUntil(15_000) { vm.state.value.active?.id == id && !vm.state.value.running }
     }
 
+    private fun shown(label: String, partial: Boolean = false) {
+        ui.waitUntil(15_000) { ui.onAllNodesWithText(label, substring = partial).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(label, substring = partial).assertIsDisplayed()
+    }
+
     private fun startFailure() {
         // AtomicFile's normal output path is not writable as a file. Make it NONEMPTY:
         // AtomicFile.openRead's best-effort cleanup must not accidentally remove this fault.
@@ -107,9 +112,10 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
             openLatest(); startFailure()
             assertTrue("Unconfirmed Japanese or stale English was displayed as committed",
                 vm.state.value.cues == prior && !vm.state.value.englishStale)
-            ui.onNodeWithText("Retry save").assertIsDisplayed()
+            shown("Retry save")
             scenario.recreate()
-            ui.onNodeWithText("Retry save").assertIsDisplayed()
+            shown("Retry save")
+            val receipt = File(projects, "$id.media-edit").readBytes()
             removeFailure()
             ui.onNodeWithText("Retry save").performClick()
             ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue && store.loadCues(id) == revised }
@@ -123,6 +129,9 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
             ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue && vm.state.value.cues == revised }
             assertNew()
             privateCopy(scenario)
+            // Re-create the private bytes that would remain if death occurred after commit but
+            // before journal cleanup. CI force-stops before the next case opens this same project.
+            File(projects, "$id.media-edit").writeBytes(receipt)
         }
     }
 
@@ -130,6 +139,8 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
         ActivityScenario.launch(MainActivity::class.java).use {
             openLatest()
             assertNew()
+            ui.onNodeWithText("Retry save").assertDoesNotExist()
+            assertFalse("An acknowledged draft was not consumed", File(projects, "$id.media-edit").exists())
             ui.onNodeWithContentDescription("Project tools").assertExists()
         }
     }
@@ -138,7 +149,7 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
         seed()
         ActivityScenario.launch(MainActivity::class.java).use {
             openLatest(); startFailure()
-            ui.onNodeWithText("Retry save").assertIsDisplayed()
+            shown("Retry save")
             ui.onNodeWithText("Discard draft").assertIsDisplayed()
             assertTrue("Failed write was presented as saved", vm.state.value.cues == prior && !vm.state.value.englishStale)
         }
@@ -150,7 +161,7 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
             assertOldBytes()
             assertTrue("Cold reopen reported an uncommitted caption or stale translation",
                 vm.state.value.cues == prior && vm.state.value.englishTrack == track && !vm.state.value.englishStale)
-            ui.onNodeWithText("Retry save").assertIsDisplayed()
+            shown("Retry save")
             removeFailure()
             ui.onNodeWithText("Retry save").performClick()
             ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue && vm.state.value.cues == revised }
@@ -163,18 +174,35 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
         seed()
         ActivityScenario.launch(MainActivity::class.java).use {
             openLatest(); startFailure()
-            ui.onNodeWithText("Retry save").assertIsDisplayed()
+            shown("Retry save")
             removeFailure()
             val newer = listOf(prior[0], prior[1].copy(text = "Another edit."))
             store.saveCues(id, newer, verify = true)
             ui.onNodeWithText("Retry save").performClick()
-            ui.onNodeWithText("Saved subtitles changed").assertIsDisplayed()
+            shown("Saved subtitles changed")
             ui.onNodeWithText("Retry save").assertDoesNotExist()
             assertTrue("Retry replaced a newer committed revision", store.loadCues(id) == newer)
             ui.onNodeWithText("Discard draft").performClick()
             ui.waitUntil(15_000) { !vm.state.value.running && !vm.state.value.savingSubtitleCue && vm.state.value.cues == newer }
             assertOthers()
             assertTrue("English did not follow the version really on disk", vm.state.value.englishStale)
+        }
+    }
+
+    @Test fun damagedPrivateDraftDoesNotReplaceAnyTrack() {
+        seed()
+        val journal = File(projects, "$id.media-edit")
+        journal.writeText("{")
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openLatest()
+            shown("Edit draft could not be read")
+            ui.onNodeWithText("Retry save").assertDoesNotExist()
+            assertOldBytes()
+            ui.onNodeWithText("Discard draft").performClick()
+            ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue }
+            assertFalse("Unrecoverable draft survived explicit discard", journal.exists())
+            assertOldBytes()
+            assertTrue("Discard changed the displayed saved pair", vm.state.value.cues == prior && !vm.state.value.englishStale)
         }
     }
 
@@ -189,9 +217,9 @@ class MediaEditorSaveJourneyTest : ArchiveQaFixture() {
             ui.onNodeWithContentDescription("Edit cue 1").performScrollTo().performClick()
             ui.onNode(hasSetTextAction()).performTextReplacement(revised[0].text)
             ui.onNodeWithText("Save").performScrollTo().performClick()
-            ui.waitUntil(15_000) { vm.debugLogToCopy().contains("Saving media cue edits") || store.loadCues(id) != prior }
+            ui.waitUntil(15_000) { vm.debugLogToCopy().contains("Saving media cue edits") || vm.state.value.cues != prior }
             assertOldBytes()
-            ui.onNodeWithText("only in memory", substring = true).assertIsDisplayed()
+            shown("only in memory", partial = true)
             assertTrue(sentinel.delete() && blocked.delete())
             ui.onNodeWithText("Retry save").performClick()
             ui.waitUntil(15_000) { !vm.state.value.savingSubtitleCue && vm.state.value.cues == revised }

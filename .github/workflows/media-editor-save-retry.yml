@@ -52,8 +52,8 @@ jobs:
           result=0
           target=com.studiosubtitle
           runner=com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner
-          for case in draftCanRetryAfterFailureAndActivityRecreation reopenedRetryIsDurableAndEnglishIsPrevious failedDraftWarnsBeforeForceStop coldReopenAfterFailedWriteKeepsLastConfirmedPair changedSavedTrackIsNotOverwrittenByAnOldRetry failedRecoveryWriteWarnsThatDraftIsOnlyInMemory; do
-            case "$case" in draftCan*|failedDraft*|changedSaved*|failedRecovery*) adb shell pm clear "$target";; esac
+          for case in draftCanRetryAfterFailureAndActivityRecreation reopenedRetryIsDurableAndEnglishIsPrevious failedDraftWarnsBeforeForceStop coldReopenAfterFailedWriteKeepsLastConfirmedPair changedSavedTrackIsNotOverwrittenByAnOldRetry failedRecoveryWriteWarnsThatDraftIsOnlyInMemory damagedPrivateDraftDoesNotReplaceAnyTrack; do
+            case "$case" in draftCan*|failedDraft*|changedSaved*|failedRecovery*|damagedPrivate*) adb shell pm clear "$target";; esac
             adb shell am force-stop "$target"
             if adb shell pidof "$target" | grep -q '[0-9]'; then echo 'Target still alive'; exit 1; fi
             adb shell am instrument -w -e class "com.studiosubtitle.MediaEditorSaveJourneyTest#$case" "$runner" | tee "$RUNNER_TEMP/$case.log"

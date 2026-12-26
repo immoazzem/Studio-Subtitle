@@ -449,6 +449,27 @@ fun StudioApp(vm: StudioViewModel) {
                 }
             }
         }
+        s.mediaEdit?.let { edit ->
+            val retry = edit.phase == StudioMediaEditPhase.DURABLE_RETRY || edit.phase == StudioMediaEditPhase.MEMORY_RETRY
+            val writing = edit.phase == StudioMediaEditPhase.WRITING
+            AlertDialog(onDismissRequest = {}, title = { Text(when (edit.phase) {
+                StudioMediaEditPhase.WRITING -> "Checking edits…"
+                StudioMediaEditPhase.CONFLICT -> "Saved subtitles changed"
+                StudioMediaEditPhase.DAMAGED -> "Edit draft could not be read"
+                else -> "Subtitle save not confirmed"
+            }) }, text = { Text(if (edit.couldNotDiscard) "Could not discard the draft. Check available storage and try again."
+                else when (edit.phase) {
+                    StudioMediaEditPhase.WRITING -> "Checking the saved Japanese track."
+                    StudioMediaEditPhase.DURABLE_RETRY -> "Your draft is kept in this project. Retry to save it as the Japanese track."
+                    StudioMediaEditPhase.MEMORY_RETRY -> "Your draft is only in memory. Keep Studio Subtitle open, check available storage, and retry."
+                    StudioMediaEditPhase.CONFLICT -> "The Japanese track changed since this draft was made. The newer saved track will not be overwritten."
+                    StudioMediaEditPhase.DAMAGED -> "The recovery draft cannot be verified. Discard it to use the saved subtitles."
+                }) }, confirmButton = {
+                if (retry) TextButton(onClick = vm::retryMediaEdit) { Text("Retry save") }
+            }, dismissButton = {
+                if (!writing) TextButton(onClick = vm::discardMediaEdit) { Text("Discard draft") }
+            })
+        }
         if (deleteWav && project != null && s.savedExtractedWav != null) AlertDialog(
             onDismissRequest = { deleteWav = false },
             title = { Text("Delete saved WAV?") },

@@ -92,7 +92,7 @@ fun StudioEditor(
     isVideo: Boolean,
     wav: File?,
     cues: List<Cue>,
-    onCuesChanged: (List<Cue>) -> Unit,
+    onCuesChanged: (List<Cue>) -> Boolean,
     onExportFormat: ((StudioEditorExport) -> Unit)? = null,
     projectKey: String? = null,
     onExport: () -> Unit,
@@ -124,6 +124,27 @@ fun StudioEditor(
     val playback = remember(source) { StudioPlayback() }
     val undo = remember(source) { mutableStateListOf<List<Cue>>() }
     val redo = remember(source) { mutableStateListOf<List<Cue>>() }
+    var lastConfirmed by remember(source) { mutableStateOf(cues) }
+    // An Undo/Redo tap moves history only when its requested list actually commits.
+    var historyDirection by remember(source) { mutableStateOf(0) }
+    LaunchedEffect(cues) {
+        if (lastConfirmed != cues) {
+            when {
+                historyDirection == -1 && undo.lastOrNull() == cues -> {
+                    undo.removeAt(undo.lastIndex); redo.add(lastConfirmed)
+                }
+                historyDirection == 1 && redo.lastOrNull() == cues -> {
+                    redo.removeAt(redo.lastIndex); undo.add(lastConfirmed)
+                }
+                else -> {
+                    if (undo.size >= 30) undo.removeAt(0)
+                    undo.add(lastConfirmed); redo.clear()
+                }
+            }
+            lastConfirmed = cues
+            historyDirection = 0
+        }
+    }
     var editing by remember(source) { mutableStateOf<Int?>(null) }
     var draft by remember(source) { mutableStateOf<Cue?>(null) }
     var selected by remember(source) { mutableStateOf<Int?>(null) }
@@ -175,12 +196,11 @@ fun StudioEditor(
         } else null
     }
 
-    fun update(next: List<Cue>) {
-        if (next == cues) return
-        if (undo.size >= 30) undo.removeAt(0)
-        undo.add(cues.toList())
-        redo.clear()
-        onCuesChanged(next)
+    fun update(next: List<Cue>): Boolean {
+        if (next == cues) return true
+        if (!onCuesChanged(next)) return false
+        historyDirection = 0
+        return true
     }
 
     val scriptScroll = rememberLazyListState()
@@ -224,10 +244,10 @@ fun StudioEditor(
             StudioEditorHeader(projectTitle, onBack, onProjectTools, undo.isNotEmpty(), redo.isNotEmpty(),
                 cues.any { it.text.isNotBlank() } || onSaveRawJapanese != null,
                 onUndo = {
-                    redo.add(cues.toList()); onCuesChanged(undo.removeAt(undo.lastIndex)); selected = null
+                    undo.lastOrNull()?.let { if (onCuesChanged(it)) { historyDirection = -1; selected = null } }
                 },
                 onRedo = {
-                    undo.add(cues.toList()); onCuesChanged(redo.removeAt(redo.lastIndex)); selected = null
+                    redo.lastOrNull()?.let { if (onCuesChanged(it)) { historyDirection = 1; selected = null } }
                 },
                 onExport = { exporting = true },
             )
@@ -323,10 +343,10 @@ fun StudioEditor(
                                             editing = null
                                         },
                                         onApply = { changed ->
-                                            val next = cues.mapIndexed { i, old -> if (i == index) changed else old }.sortedBy { it.startMs }
-                                            selected = next.indexOf(changed)
-                                            update(next)
-                                            editing = null
+                                            val rows = cues.mapIndexed { i, old -> if (i == index) changed else old }
+                                            // A text-only edit must not reorder overlapping or nonchronological source rows.
+                                            val next = if (changed.startMs == cue.startMs) rows else rows.sortedBy { it.startMs }
+                                            if (update(next)) { selected = next.indexOf(changed); editing = null }
                                         },
                                     )
                                 } else Text(cue.text.ifBlank { "(Empty cue)" }, Modifier.padding(end = 5.dp),
@@ -678,7 +698,7 @@ private fun StudioCueInlineEditor(cue: Cue, onDismiss: () -> Unit, onDelete: () 
             EditorButton("Save", modifier = Modifier.height(38.dp), primary = true,
                 enabled = startMs != null && endMs != null && endMs > startMs && text.isNotBlank(),
                 onClick = {
-                    if (startMs != null && endMs != null) onApply(Cue(startMs, endMs, text.trim()))
+                    if (startMs != null && endMs != null) onApply(cue.copy(startMs = startMs, endMs = endMs, text = text.trim()))
                 })
         }
     }
