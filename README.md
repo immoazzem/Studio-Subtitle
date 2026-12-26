@@ -9,7 +9,7 @@ Studio Subtitle is a native Android port in progress of [WhisperJAV v1.10.4](htt
 ## Quick start
 
 1. In **Studio**, choose **Video → Subtitles** or **Audio → Subtitles** and open a file. For video, select the audio track you want.
-2. In **Pipeline**, start with **Whisper Turbo Q8** and **Balanced** sensitivity. Tap **Download selected models**. Turbo Q8 plus FireRedVAD is about **877 MB**. The app checks each model's size and SHA-256 before use.
+2. In **Pipeline**, start with **Whisper Turbo Q8** and **Balanced** sensitivity. Tap **Download selected models**. Turbo Q8 plus FireRedVAD is about **877 MB**. The app checks each model's size and SHA-256 before use. If an installed file is damaged, open **Project tools** or **Pipeline → Repair selected models**. [What Studio checks and keeps](docs/QA-SPEECH-MODEL-INTEGRITY.md).
 3. Tap **Transcribe**. Studio extracts or reuses a 16 kHz mono WAV, detects speech, and then creates Japanese cues. The progress screen distinguishes these stages; some stages have no meaningful percentage.
 4. Review the cues in **Studio → Script** and save from **Export**. Choose **Japanese SRT** for the current edited track, or **Raw Japanese SRT** for pass 1 before cleanup, merge, or edits. Re-transcribe older projects if they lack a raw track.
 5. For English, use **Translate to English** in Script or Export. Download the optional **Hy-MT2 1.8B Q4_K_M** model (about **1.13 GB**) first. Translation reads the completed Japanese cues, not the original audio. It preserves cue times and saves English alongside Japanese. Review the translation before sharing it. [How the local translator is checked and repaired](docs/QA-TRANSLATION-MODEL-READINESS.md).
