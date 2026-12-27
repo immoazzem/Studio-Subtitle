@@ -14,6 +14,8 @@ These three upstream rows resolve to FireRedVAD Balanced by default. They use 3-
 
 The Android code accepts compatible model filenames; the downloadable variants are the ones in the app's pinned model catalog. It does not use the filename as proof of integrity. The model downloader verifies the expected byte count and SHA-256.
 
+On the isolated [ordinary Whisper cue-timing checkpoint](qa/crispasr-spoken-cue-timing.md), all three rows use the shared corrected display-cue rule: closing marks remain text, opening marks travel with the next sentence, and timestamps come from spoken tokens rather than punctuation. The weight-free differential tests the line assembler, not full transcription parity or a released build.
+
 ## Other upstream recognizer rows
 
 | Upstream row | Actual desktop implementation / default | Required before claiming native parity |
