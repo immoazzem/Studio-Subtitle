@@ -150,6 +150,28 @@ class PipelineLiveCueJourneyTest {
         assertNull(reopened.loadEnglish(project.id))
     }
 
+    @Test fun ordinaryTranscriptCleansWithinCueLoopsAfterCrossGroupMerge() = journey(false, stagedStops = false) {
+        await("saved ordinary transcript", 25_000) { !vm.state.value.running &&
+            (disk.rawJapaneseSrt(project.id) != null || vm.state.value.error != null) }
+        assertNull(vm.state.value.error)
+        val repeated = "港、港、港、駅"
+        val short = "港、駅"
+        val dialogue = "すみません、佐藤さん"
+        val inputs = listOf(repeated,repeated,repeated,short,short,dialogue)
+        val starts = listOf(900L,2000L,3100L,4200L,5300L,6400L)
+        val raw = starts.mapIndexed { i, a -> Cue(a,a + 680,inputs[i]) }
+        val reopened = StudioStore(app)
+        assertArrayEquals("Raw contains all six model segments without text cleaning",
+            Subtitle.srt(raw, preserveRecognizerSpacing = true).toByteArray(),
+            requireNotNull(reopened.rawJapaneseSrt(project.id)).readBytes())
+        val expected = listOf(Cue(950,3700,short),Cue(4250,4800,short),Cue(5350,5900,short),Cue(6450,7000,dialogue))
+        val actual = reopened.loadCues(project.id)
+        Log.i("StudioSpokenQA","Six original records verified; saved display: $actual")
+        assertEquals("Within-line repetitions are cleaned after (not before) grouping; dialogue stays",expected,actual)
+        assertEquals(expected,vm.state.value.cues)
+        assertNull(reopened.loadEnglish(project.id))
+    }
+
     @Test fun ordinaryPipelineStreamsBeforeFinishAndCatchesUpAfterHome() = journey(false) {
         release(1); stage(2,1)
         Log.i("StudioLiveQA","Production first-pass callback has one cue; group 2 is gated, ordinary Pipeline selected.")
