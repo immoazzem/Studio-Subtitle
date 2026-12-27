@@ -1,0 +1,85 @@
+name: Cold process recovery of the selected Android model transfers
+on:
+  push:
+    branches: ['qa/model-download-cold-selection']
+    paths-ignore: ['**/*.md']
+permissions:
+  contents: read
+jobs:
+  android:
+    name: API 35 x86_64 · selected OS rows after actual app process death
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+      - name: Check unchanged production catalog, all host tests and lint
+        run: |
+          if [ "$(git rev-parse HEAD:app/src/main/java/com/studiosubtitle/StudioJobs.kt)" = "60856672fae92d76def79dcdd2276d53bfc2cc3c" ]; then echo 'Cold reproduction on unchanged baseline. Host and warm controls already green at 52164828667; run the new cold cases.'; exit 0; fi
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          docs=[E.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert docs
+          print('Unmodified-catalog host suite:', {k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')})
+          PY
+      - name: Build instrumentation with two tiny localhost-only substitute model descriptors
+        run: |
+          python3 scripts/qa-model-download-fixture.py
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Exercise the normal app and inspect Android's real transfer rows
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n fidelity -k "$image" --path "$ANDROID_AVD_HOME/fidelity.avd" --force
+          printf '\nhw.ramSize=3072\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/fidelity.avd/config.ini"
+          test -c /dev/kvm
+          launcher=("$ANDROID_HOME/emulator/emulator" -avd fidelity -no-window -no-audio -no-snapshot -no-boot-anim -partition-size 8192 -gpu swiftshader_indirect)
+          # Use existing KVM access on the disposable runner. Never change host or device permissions.
+          if test -w /dev/kvm; then "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          else sudo --preserve-env=ANDROID_HOME,ANDROID_AVD_HOME,ANDROID_SDK_ROOT,HOME "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 & fi
+          trap 'tail -25 "$RUNNER_TEMP/emulator.log" || true' ERR
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
+          adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          # sys.boot_completed is not DownloadProvider readiness. On two cold AVDs the
+          # default network changed during the first loopback fixture. Read readiness only:
+          # never toggle connectivity, lower a device timeout or retry a product case.
+          previous=''; stable=$SECONDS; deadline=$((SECONDS+150))
+          while (( SECONDS < deadline )); do
+            active="$(adb shell dumpsys connectivity | tr -d '\r' | awk '$1=="Active" && $2=="default" && $3=="network:" { n=$4 } END { if (n ~ /^[0-9]+$/) print n }')"
+            if [[ -z "$active" || "$active" != "$previous" ]]; then previous="$active"; stable=$SECONDS
+            elif (( SECONDS-stable >= 30 )); then break; fi
+            sleep 2
+          done
+          [[ "$previous" =~ ^[0-9]+$ ]] && (( SECONDS-stable >= 30 )) || { echo 'No stable emulator default network; product cases not run.'; exit 1; }
+          echo "Default network $previous stable for $((SECONDS-stable)) seconds."
+          adb shell pm clear com.studiosubtitle
+          adb shell am instrument -w -e modelFixture loopback -e class "com.studiosubtitle.ModelDownloadControlJourneyTest#neutralAndroidProviderReadyBeforeProductJourneys" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/provider-ready.log"
+          grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/provider-ready.log"
+          set +e
+          python3 scripts/qa-cold-model-runner.py
+          result=$?
+          set -e
+          adb logcat -d -s StudioTransferQA:I
+          if [ "$(git rev-parse HEAD:app/src/main/java/com/studiosubtitle/StudioJobs.kt)" = "60856672fae92d76def79dcdd2276d53bfc2cc3c" ]; then exit "$result"; fi
+          cases=(confirmedStopAtTrackerTimeoutStillSettlesTheCompletedSibling foregroundReturnKeepsAnEarlierHttpFailure foregroundReturnRestoresActiveTrackingAndStop foregroundReturnVerifiesCompletedRowsAfterTimeout foregroundReturnCannotOverwriteNewLocalFileAfterTimeout stopKeepsVerifiedCompletedLaterSiblingWithoutAnotherGet stopRejectsSameLengthBadCompletedLaterSibling stopCannotOverwriteNewDestinationWithCompletedSibling backgroundProgressDeclineThenStop actualVerifiedModelSurvivesStopAndRetry existingFixedPathTransferReattachesAndStops failedFileDoesNotHideItsStillTransferringSibling goodSiblingPublishesWithoutClearingTheFirstHttpFailure queuedConfirmedStopWinsAsTimeoutTrackerRetires)
+          for case in "${cases[@]}"; do
+            adb shell pm clear com.studiosubtitle
+            adb shell am instrument -w -e modelFixture loopback -e class "com.studiosubtitle.ModelDownloadControlJourneyTest#$case" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/$case.log"
+            grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$case.log" || result=1
+          done
+          adb logcat -d -s StudioTransferQA:I
+          exit "$result"

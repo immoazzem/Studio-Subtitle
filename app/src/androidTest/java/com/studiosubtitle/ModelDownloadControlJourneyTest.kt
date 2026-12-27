@@ -681,6 +681,148 @@ class ModelDownloadControlJourneyTest {
         }
     }
 
+
+    private val coldCase get() = requireNotNull(InstrumentationRegistry.getArguments().getString("coldCase")).also {
+        check(it in setOf("stop","complete","conflict","error"))
+    }
+    private val coldEvidence get() = ctx.getSharedPreferences("qa_cold_download_evidence", 0)
+    private val coldConflict get() = "independent-local-speech-after-selection".toByteArray(Charsets.US_ASCII)
+    private fun coldRow(id: Long): Pair<Int,Long>? = dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+        if (!c.moveToFirst()) null else c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) to
+            c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+    }
+
+    /** Independently hosted fixture/data and two real processes. The host kills the exact target
+     * PID only after this checkpoint. Normal test completion here is an infrastructure failure. */
+    @Test fun coldPrepareForHostDeath() {
+        val mode = coldCase
+        launch().use {
+            tap("Pipeline"); tap("Download selected models")
+            val vm = (ctx.applicationContext as StudioApplication).studio
+            idle("Android tracker active with real rows before cold case " + mode,40_000) {
+                vm.state.value.downloading && StudioBackgroundService.tracking.value && id(1) > 0 &&
+                    (row(id(1)) ?: 0L) > 0 && (if (mode == "error")
+                       !prefs.contains(models[0].name) && vm.state.value.jobTrace.any { it.label.startsWith("Download incomplete") }
+                    else id(0) > 0 && (row(id(0)) ?: 0L) > 0)
+            }
+            val speech = id(0); val vad = id(1); val start = vm.state.value.jobStartedMs
+            sendHome()
+            // Exercise the normal timeout handler, not Android's actual six-hour policy.
+            ins.runOnMainSync { vm.backgroundTimeLimit(download = true) }
+            idle("parked behind Home with system rows, no Studio tracker",20_000) {
+                !vm.state.value.downloading && !StudioBackgroundService.tracking.value &&
+                    coldRow(vad)?.first == DownloadManager.STATUS_RUNNING &&
+                    (mode == "error" || coldRow(speech)?.first == DownloadManager.STATUS_RUNNING) &&
+                    ins.uiAutomation.rootInActiveWindow?.packageName?.toString() != ctx.packageName
+            }
+            val other = if (mode == "stop") {
+                val m = StudioTranslationModel.file
+                val otherId = dm.enqueue(DownloadManager.Request(Uri.parse("http://127.0.0.1:37371/other"))
+                    .setDestinationUri(Uri.fromFile(File(dir,m.name + ".part"))))
+                check(prefs.edit().putLong(m.name,otherId).commit())
+                idle("separate legacy translator row really transferring") { (row(otherId) ?: 0L) > 0 }
+                otherId
+            } else -1L
+            if (mode == "conflict") File(dir, models[0].name).writeBytes(coldConflict)
+            val pid = android.os.Process.myPid()
+            val bytes = if (speech > 0) requireNotNull(row(speech)) else 0L
+            val speechId = if (speech > 0) prefs.getString("stage:" + models[0].name,null) else null
+            val vadId = requireNotNull(prefs.getString("stage:" + models[1].name,null))
+            check(coldEvidence.edit().putString("case",mode).putInt("pid",pid).putLong("speech",speech)
+                .putLong("vad",vad).putLong("other",other).putLong("bytes",bytes).putLong("started",start)
+                .putString("speechStage",speechId).putString("vadStage",vadId).commit())
+            log("COLD prepared " + mode + " parked PID=" + pid + ", selected rows " + speech + "/" + vad +
+                ", speech bytes=" + bytes + ", separate=" + other + ", job start=" + start)
+            File(ctx.filesDir,"qa-cold-ready").outputStream().use { s ->
+                s.write(pid.toString().toByteArray(Charsets.US_ASCII)); s.fd.sync()
+            }
+            SystemClock.sleep(120_000)
+            fail("Host did not actually kill the parked process")
+        }
+    }
+
+    @Test fun coldVerifyAfterHostDeath() {
+        requireFixture()
+        val mode = coldCase
+        assertEquals(mode,coldEvidence.getString("case",null))
+        val oldPid = coldEvidence.getInt("pid",-1); val pid = android.os.Process.myPid()
+        assertTrue("A fresh process, not Activity recreation",oldPid > 0 && oldPid != pid)
+        val speech = coldEvidence.getLong("speech",-1L); val vad = coldEvidence.getLong("vad",-1L)
+        val other = coldEvidence.getLong("other",-1L); val bytes = coldEvidence.getLong("bytes",-1L)
+        val start = coldEvidence.getLong("started",-1L)
+        val statusFull = DownloadManager.STATUS_SUCCESSFUL to 4_194_304L
+        // No ViewModel yet. Check original OS row IDs and attempt UUIDs before the launcher;
+        // ensure it was Android (not UI reconstruction) that transferred bytes while Studio was dead.
+        assertEquals(vad,id(1)); assertEquals(coldEvidence.getString("vadStage",null),prefs.getString("stage:" + models[1].name,null))
+        if (mode != "error") {
+            assertEquals(speech,id(0))
+            assertEquals(coldEvidence.getString("speechStage",null),prefs.getString("stage:" + models[0].name,null))
+        }
+        idle("original OS rows reached post-death checkpoint before fresh app controller",40_000) {
+            coldRow(vad) == statusFull && when(mode) {
+                "stop" -> coldRow(speech)?.let { it.first == DownloadManager.STATUS_RUNNING && it.second > bytes + 131_072L } == true
+                "error" -> speech == -1L && !prefs.contains(models[0].name)
+                else -> coldRow(speech) == statusFull
+            }
+        }
+        val beforeReturn = if (mode != "error") coldRow(speech) else null
+        assertFalse(File(dir,models[1].name).exists())
+        if (mode == "conflict") assertArrayEquals(coldConflict, File(dir,models[0].name).readBytes())
+        else assertFalse(File(dir,models[0].name).exists())
+        if (mode == "stop") assertNotNull(coldRow(other))
+        log("COLD before launcher " + mode + " old PID=" + oldPid + ", new=" + pid + ", unchanged rows=" + speech + "/" + vad +
+            ", speech=" + beforeReturn + ", VAD=" + coldRow(vad) + ", old speech bytes=" + bytes + ", other=" + other)
+        // Do not create the application controller from the test. MainActivity creates it in
+        // exactly the same way it does for the launcher on the user's phone.
+        ctx.startActivity(requireNotNull(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        idle("fresh MainActivity RESUMED from ordinary launcher intent") {
+            var ready = false
+            ins.runOnMainSync { ready = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).any { it is MainActivity } }
+            ready && ins.uiAutomation.rootInActiveWindow?.packageName?.toString() == ctx.packageName
+        }
+        lateinit var vm: StudioViewModel
+        ins.runOnMainSync { vm = (ctx.applicationContext as StudioApplication).studio }
+        if (mode == "stop") {
+            live(); text("Stop downloads"); stop()
+            idle("confirmed Stop completed for original selection",32_000) {
+                !vm.state.value.downloading && !vm.state.value.downloadStopping && row(speech) == null && row(vad) == null
+            }
+            assertFalse(File(dir,models[0].name).exists())
+            assertArrayEquals(payload(1), File(dir,models[1].name).readBytes())
+            assertTrue(models.none { prefs.contains(it.name) })
+            assertTrue(dir.listFiles().orEmpty().none { p -> models.any { p.name.startsWith(it.name + ".") } && p.name.endsWith(".part") })
+            assertNotNull("Cold Stop discarded a different, separately journaled translator transfer",coldRow(other))
+            assertEquals(other,prefs.getLong(StudioTranslationModel.file.name,-1L))
+            assertTrue(File(dir, StudioTranslationModel.file.name + ".part").isFile)
+            assertNull(vm.state.value.error)
+        } else {
+            idle("original selected rows settled on fresh main from launcher",40_000) {
+                !vm.state.value.downloading && noUnfinished() && File(dir,models[1].name).isFile && coldRow(vad) == null
+            }
+            if (speech > 0) assertNull(coldRow(speech))
+            assertArrayEquals(payload(1), File(dir,models[1].name).readBytes())
+            when(mode) {
+                "complete" -> {
+                    assertArrayEquals(payload(0),File(dir,models[0].name).readBytes()); assertNull(vm.state.value.error)
+                }
+                "conflict" -> {
+                    assertArrayEquals(coldConflict,File(dir,models[0].name).readBytes())
+                    assertTrue("Cold return hid the unapproved file conflict: " + vm.state.value.error,
+                        vm.state.value.error.orEmpty().contains("changed while downloading"))
+                }
+                "error" -> {
+                    assertFalse(File(dir,models[0].name).exists())
+                    assertTrue("Cold return forgot the already-cleared HTTP 404: " + vm.state.value.error,
+                        vm.state.value.error.orEmpty().contains("HTTP 404"))
+                }
+            }
+        }
+        assertFalse("cold observation must not start foreground service",StudioBackgroundService.tracking.value)
+        log("COLD settled " + mode + " in new PID, selected outputs/cleanup checked; original start=" + start +
+            ", returned start=" + vm.state.value.jobStartedMs + ", info=" + vm.state.value.info + ", issue=" + vm.state.value.error)
+        assertEquals("same selected operation on this boot", start, vm.state.value.jobStartedMs)
+    }
+
     /** Bound to emulator loopback. A bounded sender gate makes the background and stop observations deterministic. */
     private class Fixture(private val failSpeech: Boolean = false, private val corruptVad: Boolean = false) : Closeable {
         private val running = AtomicBoolean(true)
