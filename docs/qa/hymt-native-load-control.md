@@ -1,6 +1,6 @@
 # Pause and Stop while opening Studio’s offline English translator
 
-**Result:** On the isolated `qa/hymt-native-load-control` branch, the ordinary saved-project **Update English** action now honors Pause and Stop while llama.cpp processes the model’s tensors. Native inference already honored controls at prompt-batch and generated-token boundaries; it was not the source of this defect. No model download, signing, artifact publication, merge, or release was performed in this change.
+**Result:** On the isolated `qa/hymt-native-load-control` branch, the ordinary saved-project **Update English** action now honors Pause and Stop while llama.cpp processes the model’s tensors. Native inference already honored controls at prompt-batch and generated-token boundaries; it was not the source of this defect. No trained weights were downloaded. Only disposable debug/instrumentation builds were used. There was no release signing, artifact publication, merge, or release.
 
 ## Reproduction
 
@@ -19,10 +19,10 @@ The test opens a saved subtitle-only project from Home, taps **Update English**,
 | Device journey | Observed outcome |
 | --- | --- |
 | Uninterrupted | Real neutral graph emitted A then EOS. `Platform 4`, cue order, original labels, milliseconds and both Japanese representations were unchanged. |
-| Stop during model open → retry | After 66,816 logical tensor bytes, Stop returned a null native model before the second boundary. No context or decoder was created. Reopening the same project’s translator produced the original control output. |
+| Stop during model open → retry | After 66,816 logical tensor bytes, Stop returned a null native model before the second boundary. No context or decoder was created. Tapping Update English again in the same project produced the original control output. |
 | Pause → Home → return → Resume | The next tensor did not advance while paused. Background process used **298 ms CPU / 2,001 ms wall**. The same native call continued from 66,816 to 67,072 logical tensor bytes and completed normal inference. |
 | Stop while already paused | Unwound the model open without Resume, another tensor, a context, or a partial English result. |
-| Pause during prompt decoding → Resume → Stop after a generated token → retry | The already-existing controls worked inside an actual decoder call at its batch/token boundaries. The next run generated the same result. |
+| Pause during prompt decoding → Resume → Stop after a generated token → retry | The already-existing controls worked between actual native prompt-batch and generated-token steps, not inside a running kernel. The next run generated the same result. |
 
 All stopped runs preserved raw Japanese, editable Japanese and prior English **byte-for-byte**, left the fixture verified, and closed its file descriptors. [ARM64 job 161108600535](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52103158452/job/161108600535) independently cross-compiled the production translator without any QA probes and checked the verified-open, translate and close JNI exports. That binary was not executed on an ARM64 device.
 
