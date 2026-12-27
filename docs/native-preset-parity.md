@@ -20,6 +20,8 @@ The cumulative [cross-group duplicate checkpoint](qa/crispasr-cross-group-duplic
 
 The [within-cue checkpoint](qa/crispasr-within-cue-repetition.md) now applies the ordinary rows' repetition cleaner after that merge, without Classic’s 200-character cutoff. Model segments and early previews stay original; unrelated or merely similar dialogue is not removed by a new name or apology filter. See the checkpoint for the exact scope and the remaining desktop stages.
 
+The [exact lone-cue checkpoint](qa/crispasr-exact-lone-cues.md) applies the strict whole-cue nonverbal rule after repetition on these three rows. It removes only empty/curated-punctuation cues or the exact ten-token list at that stage. A standalone `はい` or `うん` can be genuine speech and still be omitted from the display; use raw Japanese to retain the original. An acknowledgement inside a longer sentence is not a match. This is not the broader non-linguistic or mutable hallucination filter.
+
 ## Other upstream recognizer rows
 
 | Upstream row | Actual desktop implementation / default | Required before claiming native parity |
