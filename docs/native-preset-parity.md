@@ -22,6 +22,8 @@ The [within-cue checkpoint](qa/crispasr-within-cue-repetition.md) now applies th
 
 The [exact lone-cue checkpoint](qa/crispasr-exact-lone-cues.md) applies the strict whole-cue nonverbal rule after repetition on these three rows. It removes only empty/curated-punctuation cues or the exact ten-token list at that stage. A standalone `はい` or `うん` can be genuine speech and still be omitted from the display; use raw Japanese to retain the original. An acknowledgement inside a longer sentence is not a match. This is not the broader non-linguistic or mutable hallucination filter.
 
+The [strict-list decision probe](qa/crispasr-strict-dialogue-decision.md) found that v1.10.4's ordinary hallucination stage removes both previously saved quoted cues and can change a word meaning “smiling face” into “face.” It is **not** enabled on the ordinary Android editable track. A separate strict export with a change report is a recommendation, not a shipped feature.
+
 ## Other upstream recognizer rows
 
 | Upstream row | Actual desktop implementation / default | Required before claiming native parity |
