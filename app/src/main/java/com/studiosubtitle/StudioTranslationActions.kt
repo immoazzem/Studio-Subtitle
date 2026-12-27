@@ -1,10 +1,14 @@
 package com.studiosubtitle
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 /** Both export tracks always belong to the same local project. */
@@ -19,8 +23,19 @@ internal fun StudioTranslationActions(
         Text("SUBTITLE TRACKS", color = StudioBlue, fontFamily = FontFamily.Monospace,
             style = MaterialTheme.typography.labelSmall)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            EditorButton("Save Japanese SRT", modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                enabled = enabled && hasJapanese, onClick = onSaveJapanese)
+            // This label identifies which of the project's tracks is being saved. Keep the
+            // whole label readable in its available column, including at larger font scales.
+            OutlinedButton(
+                onClick = onSaveJapanese, enabled = enabled && hasJapanese,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(9.dp), border = BorderStroke(1.dp, StudioStroke),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = StudioRaised,
+                    contentColor = StudioInk, disabledContainerColor = StudioRaised, disabledContentColor = StudioDim),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text("Save Japanese SRT", style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+            }
             EditorButton(if (english != null && stale) "Update English" else "Translate to English",
                 modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                 enabled = enabled && hasJapanese && issue == null, primary = hasJapanese && issue == null && (english == null || stale),
