@@ -374,7 +374,7 @@ object NativeAsr {
         progress(1f)
         // Keep ChronosJAV groups with regrouping off. Default timing stays VAD-only.
         return if (whisperSegRanges != null) StudioSemanticCueOverlap.resolve(cues).cues
-            else if (recipe.isChronos) cues else cleanupCues(cues)
+            else if (recipe.isChronos) cues else cleanupCues(crispSequentialDuplicates(recipe, cues))
     }
 
     private external fun nativeAlignJapanese(path: String, pcm: FloatArray, transcriptUtf8: ByteArray, threads: Int): ByteArray?
@@ -509,6 +509,15 @@ internal fun nativeCues(blob: ByteArray, groupStartMs: Long, groupEndMs: Long, r
     }
     require(!b.hasRemaining()) { "Trailing bytes in transcription payload." }
     return assembler.cues()
+}
+
+/** Post-stitch duplicate stage only; never rewrite the early raw segment or live-preview records. */
+internal fun crispSequentialDuplicates(recipe: NativeRecipe, input: List<Cue>): List<Cue> = when (recipe) {
+    NativeRecipe.WhisperTurbo, NativeRecipe.WhisperLarge, NativeRecipe.Kotoba ->
+        ClassicCleanupStages.mergeSequentialDuplicates(input, Cue::startMs, Cue::endMs, Cue::text) { first, last ->
+            first.copy(endMs = last.endMs)
+        }
+    NativeRecipe.AnimeWhisper, NativeRecipe.ChronosAnime, NativeRecipe.ChronosQwen -> input
 }
 
 /** Conservative cleanup: don't remove Japanese interjections that may be dialogue. */

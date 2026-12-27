@@ -17,7 +17,11 @@ class CrispDuplicateRunsOracleTest {
             if (name.isEmpty()) return
             val classic = input.mapIndexed { i,c -> ClassicTimingStage.Row(i+1,c.startMs,c.endMs,c.text,"") }
             val result = ClassicCleanupStages.dedup(classic).map { Cue(it.start,it.end,it.text) }
-            assertEquals("pinned duplicate stage: $name",expected,result)
+            assertEquals("Classic regression: $name",expected,result)
+            for (recipe in listOf(NativeRecipe.WhisperTurbo,NativeRecipe.WhisperLarge,NativeRecipe.Kotoba))
+                assertEquals("pinned ordinary duplicate stage: $recipe / $name",expected,crispSequentialDuplicates(recipe,input))
+            for (recipe in listOf(NativeRecipe.AnimeWhisper,NativeRecipe.ChronosAnime,NativeRecipe.ChronosQwen))
+                assertEquals("excluded row: $recipe / $name",input,crispSequentialDuplicates(recipe,input))
             cases++
             originalLines += input.size
             keptLines += expected.size
