@@ -458,21 +458,39 @@ class ModelDownloadControlJourneyTest {
             }
             delayedClickUi.onNode(hasText("Stop downloads") and hasClickAction()).performClick()
             // Resolve the actual positive button, not the view-model Stop method. Delay dispatch
-            // only until the old tracker reports detached, before Main can draw a new frame.
+            // across the old tracker’s retirement and the real Activity pre-resume boundary.
             val click = requireNotNull(delayedClickUi.onNode(hasText("Discard unfinished") and hasClickAction())
                 .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
             val vm = (ctx.applicationContext as StudioApplication).studio
             val before = f.served("speech") to f.served("vad")
-            var dispatched = false
-            ins.runOnMainSync {
-                vm.backgroundTimeLimit(download = true)
-                val until = SystemClock.elapsedRealtime() + 3_000
-                while (vm.state.value.downloading && SystemClock.elapsedRealtime() < until) SystemClock.sleep(10)
-                assertFalse("retired tracker must detach before the queued positive action",vm.state.value.downloading)
-                dispatched = click()
+            // Let the real worker, Main looper and service finish detaching behind Home. At
+            // actual Activity pre-resume dispatch the queued positive action, before Studio's
+            // RESUMED collector can reattach. Do not block the UI thread to manufacture a gap.
+            sendHome()
+            ins.runOnMainSync { vm.backgroundTimeLimit(download = true) }
+            idle("old tracker and notification detached behind Home, both original OS rows intact") {
+                !vm.state.value.downloading && !StudioBackgroundService.tracking.value &&
+                    row(first) != null && row(later) != null
             }
-            assertTrue("the positive Compose button action was dispatched",dispatched)
-            log("Positive Discard unfinished action dispatched from still-visible dialog after tracker retirement, before next Main frame.")
+            val app = ctx.applicationContext as android.app.Application
+            val delivered = AtomicBoolean(false)
+            val accepted = AtomicBoolean(false)
+            val callback = object : android.app.Application.ActivityLifecycleCallbacks {
+                override fun onActivityPreResumed(a: android.app.Activity) {
+                    if (a is MainActivity && delivered.compareAndSet(false,true)) accepted.set(click())
+                }
+                override fun onActivityCreated(a:android.app.Activity, state:android.os.Bundle?) {}
+                override fun onActivityStarted(a:android.app.Activity) {}
+                override fun onActivityResumed(a:android.app.Activity) {}
+                override fun onActivityPaused(a:android.app.Activity) {}
+                override fun onActivityStopped(a:android.app.Activity) {}
+                override fun onActivitySaveInstanceState(a:android.app.Activity, state:android.os.Bundle) {}
+                override fun onActivityDestroyed(a:android.app.Activity) {}
+            }
+            app.registerActivityLifecycleCallbacks(callback)
+            try { returnToApp() } finally { app.unregisterActivityLifecycleCallbacks(callback) }
+            assertTrue("positive Compose action actually dispatched at Activity pre-resume",delivered.get() && accepted.get())
+            log("Resolved positive Discard unfinished button ran at actual pre-resume, after confirmed detachment but before Studio RESUMED recovery.")
             awaitStopped(first,later)
             assertArrayEquals(payload(1),File(dir,models[1].name).readBytes())
             assertFalse(File(dir,models[0].name).exists()); assertNull(vm.state.value.error)
