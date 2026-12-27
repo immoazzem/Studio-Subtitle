@@ -923,12 +923,27 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             } finally {
                 // Seal admission before checking the flag; don't accept a late tap after finalization.
                 val requested = synchronized(downloadRequestLock) { activeDownloadStop = null; stop.get() }
+                var interruptedStop: CancellationException? = null
                 if (requested) {
                     try {
                         val observer = coroutineContext
-                        val discarded = transfers.discardUnfinished(selected) { observer.ensureActive() }
-                        outcome = if (discarded == 0) "No unfinished model transfers remained" else "Model downloads stopped"
-                        _state.update { it.copy(info = outcome + ". Installed model files and subtitles were kept.", error = null) }
+                        val stopped = transfers.discardUnfinished(selected, checking = { label ->
+                            _state.update { it.copy(stage = label, progress = null,
+                                jobTrace = it.recordJob(SystemClock.elapsedRealtime(), label)) }
+                        }) { observer.ensureActive() }
+                        outcome = if (stopped.discarded == 0 && stopped.kept == 0 && stopped.issue == null)
+                            "No unfinished model transfers remained" else "Model downloads stopped"
+                        val checked = when (stopped.kept) {
+                            0 -> ""
+                            1 -> " One model file was checked and kept."
+                            else -> " " + stopped.kept + " model files were checked and kept."
+                        }
+                        _state.update { it.copy(info = outcome + "." + checked + " Installed model files and subtitles were kept.",
+                            error = stopped.issue?.let { issue -> "Model downloads stopped. " + issue }) }
+                    } catch (c: CancellationException) {
+                        outcome = "Model download stop interrupted"
+                        interruptedStop = c
+                        _state.update { it.copy(info = null, error = "The stop was interrupted. Reopen Studio to check the downloads.") }
                     } catch (e: Exception) {
                         outcome = "Model download stop not confirmed"
                         _state.update { it.copy(info = null, error = e.message ?: "Could not confirm that downloads stopped.") }
@@ -941,6 +956,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                             jobTrace = current.recordJob(SystemClock.elapsedRealtime(), end))
                     }
                 }
+                interruptedStop?.let { throw it }
             }
         }
     }

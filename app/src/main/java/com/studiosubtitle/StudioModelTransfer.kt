@@ -25,6 +25,9 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     private val downloads = context.getSystemService(DownloadManager::class.java)
     private val preferences = context.getSharedPreferences("studio_model_downloads_v1", Context.MODE_PRIVATE)
     private data class Row(val status: Int, val reason: Int, val bytes: Long)
+    // Raised only after confirmed row/stage cleanup and journal commit, not on an unknown I/O error.
+    private class ClearedTransferIssue(message: String) : IllegalStateException(message)
+    data class StopOutcome(val discarded: Int, val kept: Int, val issue: String?)
 
     fun hasPending(models: List<StudioModels.Model>): Boolean = models.any { preferences.contains(it.name) }
 
@@ -66,11 +69,15 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         firstFailure?.let { throw it }
     }
 
-    private suspend fun observe(model: StudioModels.Model, checkStop: () -> Unit, report: (String, Float?) -> Unit) {
+    private suspend fun observe(model: StudioModels.Model, checkStop: () -> Unit, report: (String, Float?) -> Unit,
+                                completedAtStopId: Long? = null) {
         currentCoroutineContext().ensureActive()
         checkStop()
         val destination = File(directory, model.name)
         val id = trackedId(model)
+        check(completedAtStopId == null || (id >= 0 && id == completedAtStopId)) {
+            "The completed model transfer changed before it could be checked. Its current file was kept."
+        }
         if (id == AWAITING_ANDROID_ID)
             return finishFailure(model, id, checkStop, "Android does not list the " + label(model) + " transfer")
         if (id < 0) return
@@ -82,14 +89,16 @@ internal class StudioModelTransfer(private val context: Context, private val dir
             currentCoroutineContext().ensureActive()
             checkStop()
             val row = lookup(id) ?: return finishFailure(model, id, checkStop, "Android removed the " + label + " transfer")
+            // A Stop settlement is not a normal observer. Never wait for a transfer or follow a
+            // different attempt; only the exact row that Android already marked successful qualifies.
+            if (completedAtStopId != null && row.status != DownloadManager.STATUS_SUCCESSFUL)
+                return finishFailure(model, id, checkStop, "Android no longer reports a completed " + label + " transfer")
             // Inspect an already failed/removed row first: a storage read error must not strand
             // that terminal record. Recovery of an already-published valid install still wins.
             if (checkLocal && row.status != DownloadManager.STATUS_FAILED) {
                 checkLocal = false
-                if (installed(model, checkStop)) {
-                    if (finishUnpublished(model, id, checkStop)) return
-                    error("The installed model changed while downloading. Its current file was kept. " + retryHint(model))
-                }
+                if (installed(model, checkStop)) return finishFailure(model, id, checkStop,
+                    "The installed model changed while downloading. Its current file was kept")
             }
             when (row.status) {
                 DownloadManager.STATUS_SUCCESSFUL -> {
@@ -114,12 +123,12 @@ internal class StudioModelTransfer(private val context: Context, private val dir
                     if (!installedNow) {
                         // Covers both model families and old rows without a replacement token.
                         // A verified new local copy wins. Never overwrite a different bad one.
-                        if (finishUnpublished(model, id, checkStop)) return
-                        error("The installed model changed while downloading. Its current file was kept. " + retryHint(model))
+                        return finishFailure(model, id, checkStop,
+                            "The installed model changed while downloading. Its current file was kept")
                     }
                     if (model == StudioTranslationModel.file) StudioInstalledTranslation.published(destination)
                     else StudioSpeechFiles.published(destination)
-                    forget(model, id)
+                    forget(model, id, confirmRemoved = completedAtStopId != null)
                     report(label + " is ready", 1f)
                     break
                 }
@@ -279,8 +288,9 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         }
     }
 
-    private fun forget(model: StudioModels.Model, id: Long) {
+    private fun forget(model: StudioModels.Model, id: Long, confirmRemoved: Boolean) {
         downloads.remove(id)
+        if (confirmRemoved) check(lookup(id) == null) { "Android still lists the completed model transfer." }
         clearRecord(model)
     }
 
@@ -329,30 +339,54 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         }
 
     private fun finishFailure(model: StudioModels.Model, id: Long, checkStop: () -> Unit, reason: String) {
-        if (!finishUnpublished(model, id, checkStop)) error(reason.trimEnd('.') + ". " + retryHint(model))
+        if (!finishUnpublished(model, id, checkStop))
+            throw ClearedTransferIssue(reason.trimEnd('.') + ". " + retryHint(model))
     }
 
-    /** An explicit Stop removes every selected OS job before doing any potentially long local
-     * reads. Ordinary lifecycle cancellation neither calls this nor grants replacement consent. */
-    fun discardUnfinished(models: List<StudioModels.Model>, checkActive: () -> Unit): Int {
+    /** Stop unfinished rows before hashing anything. A later sibling can already be complete
+     * while the normal observer is waiting on the first file. Keep it only if the existing
+     * verification and destination-consent path accepts it. This worker never starts a GET. */
+    suspend fun discardUnfinished(models: List<StudioModels.Model>, checking: (String) -> Unit,
+                                  checkActive: () -> Unit): StopOutcome {
         val removed = mutableListOf<StudioModels.Model>()
+        val completed = mutableListOf<Pair<StudioModels.Model, Long>>()
         var unconfirmed = 0
         for (model in models.distinctBy { it.name }) {
             try {
                 val id = trackedId(model)
                 if (id == -1L) continue
-                removeUnpublished(model, id)
-                removed += model
-            } catch (_: Exception) { unconfirmed++ } // keep failed records for retry; try every other row
+                if (id >= 0 && lookup(id)?.status == DownloadManager.STATUS_SUCCESSFUL) {
+                    completed += model to id
+                } else {
+                    removeUnpublished(model, id)
+                    removed += model
+                }
+            } catch (c: CancellationException) { throw c }
+            catch (_: Exception) { unconfirmed++ } // preserve unresolved records; try every other row
         }
         for (model in removed) {
-            classifyRetained(model, checkActive)
-            clearRecord(model)
+            try {
+                classifyRetained(model, checkActive)
+                clearRecord(model)
+            } catch (c: CancellationException) { throw c }
+            catch (_: Exception) { unconfirmed++ }
+        }
+        var kept = 0
+        var issue: String? = null
+        for ((model, id) in completed) {
+            try {
+                checkActive()
+                checking("Checking completed download · " + label(model))
+                observe(model, checkActive, { _, _ -> }, completedAtStopId = id)
+                kept++ // the staged pin passed, or an independently verified local copy won
+            } catch (c: CancellationException) { throw c }
+            catch (e: ClearedTransferIssue) { if (issue == null) issue = e.message }
+            catch (_: Exception) { unconfirmed++ }
         }
         check(unconfirmed == 0) {
             "Could not confirm that all selected downloads stopped. Open Pipeline and check the downloads again."
         }
-        return removed.size
+        return StopOutcome(removed.size, kept, issue)
     }
 
     private suspend fun verify(path: File, model: StudioModels.Model, checkStop: () -> Unit): Boolean {
