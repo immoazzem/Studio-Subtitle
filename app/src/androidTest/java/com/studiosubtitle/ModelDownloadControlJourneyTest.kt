@@ -200,20 +200,34 @@ class ModelDownloadControlJourneyTest {
     /** Leave the first real OS row live while the later sibling reaches Android's terminal-success
      * state. The ordinary worker is still observing speech, not verifying VAD. */
     private fun completedBehindHeldSpeech(f: Fixture): Pair<Long, Long> {
-        start()
-        idle("two journaled rows; speech genuinely transferring") {
-            id(0) >= 0 && id(1) >= 0 && (row(id(0)) ?: 0L) in 1L until models[0].bytes
-        }
-        val first = id(0); val later = id(1)
+        // Permit steady foreground traffic on the held row without ever letting it finish. A
+        // single query must observe both actual conditions; do not assume that a byte counter
+        // from before the second row finished is still current during Android's startup.
+        f.limit("speech", 48)
         f.limit("vad", 64)
-        idle("second row SUCCESSFUL while the earlier speech transfer is held", 32_000) {
-            dm.query(DownloadManager.Query().setFilterById(later))?.use {
-                it.moveToFirst() &&
-                    it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL &&
-                    it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)) == models[1].bytes
-            } == true
+        start()
+        var first = -1L; var later = -1L
+        var last = ""
+        idle("one snapshot: speech RUNNING/partial and VAD SUCCESSFUL/full", 32_000) {
+            if (first < 0) first = id(0)
+            if (later < 0) later = id(1)
+            if (first < 0 || later < 0) return@idle false
+            val rows = mutableMapOf<Long, Triple<Int, Int, Long>>()
+            dm.query(DownloadManager.Query().setFilterById(first, later))?.use { c ->
+                while (c.moveToNext()) {
+                    rows[c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID))] = Triple(
+                        c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
+                        c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)),
+                        c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)))
+                }
+            }
+            val speech = rows[first]; val vad = rows[later]
+            val evidence = "speech=" + speech + "; VAD=" + vad
+            if (evidence != last) { log("OS precondition (status, reason, bytes): " + evidence); last = evidence }
+            speech != null && speech.first == DownloadManager.STATUS_RUNNING && speech.third in 1L until models[0].bytes &&
+                vad != null && vad.first == DownloadManager.STATUS_SUCCESSFUL && vad.third == models[1].bytes
         }
-        assertTrue((row(first) ?: 0L) in 1L until models[0].bytes)
+        assertEquals("held speech still belongs to this attempt", first, id(0))
         assertFalse("candidate is not already an installed file", File(dir, models[1].name).exists())
         assertEquals(later, id(1))
         log("Before Stop: speech row partial; later VAD row SUCCESSFUL with " + models[1].bytes + " bytes, not installed.")
