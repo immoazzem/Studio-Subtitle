@@ -23,7 +23,7 @@ jobs:
           base=https://raw.githubusercontent.com/meizhong986/WhisperJAV/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c/whisperjav/crispasr
           mkdir "$RUNNER_TEMP/oracle"
           for src in lines engine; do curl -fsSL --retry 2 "$base/$src.py" -o "$RUNNER_TEMP/oracle/$src.py"; done
-          python3 tools/crisp-lines-qa/oracle.py "$RUNNER_TEMP/oracle" "$RUNNER_TEMP/crisp_packets.h"
+          python3 tools/crisp-lines-qa/oracle.py "$RUNNER_TEMP/oracle" "$RUNNER_TEMP/crisp_packets.h" --append-heldout
       - name: Run complete host suite and debug lint against the unmodified model catalog
         run: |
           bash gradlew --continue -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug
@@ -38,6 +38,10 @@ jobs:
           print("Unmodified host:",{k:sum(int(d.get(k,0)) for d in ds) for k in ("tests","failures","errors","skipped")})
           for d in ds:
               for t in d.iter("failure"): print((t.get("message") or "")[:1000])
+          if not any(int(d.get("errors",0))+int(d.get("failures",0)) for d in ds):
+              actual=[s.text or "" for d in ds for s in d.iter("system-out") if "Compared native JNI packet" in (s.text or "")]
+              assert len(actual)==1 and "141 groups / 238 cues" in actual[0],actual
+              print(actual[0].strip())
           PY
   android:
     name: Actual project · three staged native token packets / API 35

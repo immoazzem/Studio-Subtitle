@@ -36,5 +36,6 @@ class CrispSpokenLineOracleTest {
             }
             assertEquals(c.name, c.expected, nativeCues(buf.array().copyOf(buf.position()),c.a,c.b))
         }
+        println("Compared native JNI packet outputs against pinned reference: ${cases.size} groups / ${cases.sumOf { it.expected.size }} cues")
     }
 }

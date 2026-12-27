@@ -455,8 +455,6 @@ internal fun makeSpeechGroups(
 }
 
 private data class Record(val start: Long, val end: Long, val text: ByteArray)
-private data class TimedText(val start: Long, val end: Long, val text: String)
-private const val SENTENCE_END = "。？！…?!"
 
 private fun ByteBuffer.record(): Record {
     val start = long
@@ -467,10 +465,10 @@ private fun ByteBuffer.record(): Record {
 }
 
 /** JNI transports bytes, not strings. Native BPE can split one Japanese glyph across tokens. */
-private fun unpackTokens(records: List<Record>): List<TimedText> {
+private fun unpackTokens(records: List<Record>): List<CrispTimedText> {
     val decoder = Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPLACE).onUnmappableCharacter(CodingErrorAction.REPLACE)
-    val result = mutableListOf<TimedText>()
+    val result = mutableListOf<CrispTimedText>()
     var carry = byteArrayOf()
     var holdFrom = 0L
     for (r in records) {
@@ -478,12 +476,12 @@ private fun unpackTokens(records: List<Record>): List<TimedText> {
         val chars = CharBuffer.allocate(input.remaining() + 1)
         decoder.decode(input, chars, false)
         chars.flip()
-        if (chars.hasRemaining()) result += TimedText(if (carry.isEmpty()) r.start else holdFrom, r.end, chars.toString())
+        if (chars.hasRemaining()) result += CrispTimedText(if (carry.isEmpty()) r.start else holdFrom, r.end, chars.toString())
         val priorCarry = carry.isNotEmpty()
         carry = ByteArray(input.remaining()).also { input.get(it) }
         if (carry.isNotEmpty() && (!priorCarry || chars.hasRemaining())) holdFrom = r.end
     }
-    if (carry.isNotEmpty()) result += TimedText(holdFrom, holdFrom, carry.toString(Charsets.UTF_8))
+    if (carry.isNotEmpty()) result += CrispTimedText(holdFrom, holdFrom, carry.toString(Charsets.UTF_8))
     return result
 }
 
@@ -491,8 +489,7 @@ internal fun nativeCues(blob: ByteArray, groupStartMs: Long, groupEndMs: Long, r
     val b = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
     val duration = groupEndMs - groupStartMs
     if (duration <= 0) return emptyList()
-    val result = mutableListOf<Cue>()
-    val units = mutableListOf<TimedText>()
+    val assembler = StudioCrispSpokenLines(groupStartMs, groupEndMs)
     val n = b.int
     require(n in 0..(b.remaining() / 24)) { "Invalid segment count." }
     repeat(n) {
@@ -508,55 +505,10 @@ internal fun nativeCues(blob: ByteArray, groupStartMs: Long, groupEndMs: Long, r
             } else duration
             rawCues += Cue(groupStartMs + start, groupStartMs + end, original)
         }
-        val segmentText = original.trim()
-        if (segmentText.isBlank()) return@repeat
-        if (tokens.isNotEmpty() && tokens.all { it.start >= 0 && it.end >= 0 }) {
-            // Token-leading ASCII spaces in Japanese are markers, not text. Use
-            // the segment string to decide if a particular boundary has a space.
-            var cursor = 0
-            val parsed = unpackTokens(tokens)
-            val mapped = mutableListOf<TimedText>()
-            for (unit in parsed) {
-                val core = unit.text.trim()
-                if (core.isEmpty()) continue
-                val at = segmentText.indexOf(core, cursor)
-                if (at < 0) { mapped.clear(); break }
-                val prefix = segmentText.substring(cursor, at)
-                if (prefix.any { !it.isWhitespace() }) { mapped.clear(); break }
-                mapped += unit.copy(text = prefix + core)
-                cursor = at + core.length
-            }
-            if (mapped.isNotEmpty() && segmentText.substring(cursor).isBlank()) units.addAll(mapped)
-            else units += TimedText(segment.start, segment.end, segmentText)
-        } else {
-            units += TimedText(segment.start, segment.end, segmentText)
-        }
+        assembler.addSegment(CrispTimedText(segment.start, segment.end, original), unpackTokens(tokens))
     }
     require(!b.hasRemaining()) { "Trailing bytes in transcription payload." }
-    val line = StringBuilder()
-    var first = 0L
-    var last = 0L
-    var hasEnd = false
-    fun flush() {
-        val text = line.toString().trim()
-        if (text.isNotEmpty()) {
-            val start = first.coerceIn(0L, duration - 1)
-            val end = last.coerceIn(start + 1, duration)
-            result += Cue(groupStartMs + start, groupStartMs + end, text)
-        }
-        line.clear()
-        hasEnd = false
-    }
-    for (unit in units) {
-        val spoken = unit.text.any { it.isLetterOrDigit() }
-        if (hasEnd && spoken) flush()
-        if (line.isEmpty()) first = (unit.start.coerceIn(0L, duration / 10) * 10)
-        last = maxOf(if (line.isEmpty()) first else last, unit.end.coerceIn(0L, duration / 10) * 10)
-        line.append(unit.text)
-        if (unit.text.any { it in SENTENCE_END }) hasEnd = true
-    }
-    flush()
-    return result
+    return assembler.cues()
 }
 
 /** Conservative cleanup: don't remove Japanese interjections that may be dialogue. */

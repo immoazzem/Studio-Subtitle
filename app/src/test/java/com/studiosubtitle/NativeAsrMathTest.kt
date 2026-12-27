@@ -68,7 +68,8 @@ class NativeAsrMathTest {
         record(35, 36, "。".toByteArray())
         record(50, 80, "犬".toByteArray())
         assertEquals(
-            listOf(Cue(12200, 12360, "猫。"), Cue(12500, 12800, "犬")),
+            // The punctuation remains text, but its 360 ms end is not the end of speech.
+            listOf(Cue(12200, 12350, "猫。"), Cue(12500, 12800, "犬")),
             nativeCues(b.array().copyOf(b.position()), 12000, 13000),
         )
     }

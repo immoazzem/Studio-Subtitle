@@ -1,6 +1,7 @@
 """Check neutral public test vectors with the two exact WhisperJAV v1.10.4 sources, not a rewritten oracle.
 Also produce an input-only JNI byte table for the first three Android speech groups.
-Usage: python3 .../oracle.py DIRECTORY_WITH_lines.py_AND_engine.py [OUTPUT_HEADER]
+Usage: python3 .../oracle.py DIRECTORY_WITH_lines.py_AND_engine.py [OUTPUT_HEADER] [--append-heldout]
+The optional last argument appends deterministic reference outputs only to the disposable host test resource.
 """
 import ast
 import codecs
@@ -73,5 +74,55 @@ for i, (name, start, end, segments, expected) in enumerate(cases):
     if i < 3:
         headers.append(f"static const unsigned char packet{i+1}[]={{" + ",".join(map(str, packet)) + "};")
 print(f"Independent pinned Python oracle: {len(cases)} groups; {total} expected cues; first three JNI input packets contain no expected output.")
-if len(sys.argv) == 3:
+if len(sys.argv) >= 3:
     Path(sys.argv[2]).write_text("\n".join(headers)+"\n")
+
+if len(sys.argv) == 4:
+    assert sys.argv[3] == "--append-heldout"
+    import random
+    r = random.Random(1840317)
+    # Held out of the production code and the Android JNI table; build packet inputs from text,
+    # not from the Android output. Exercise all-collapsed, backtracking, missing, or long token times;
+    # multiple segments, split UTF-8, internal marks, emoji, decimal points, orphan marks and quotes.
+    rows = ["# Disposable deterministic held-out differential"]
+    ncues = 0
+    for case_id in range(128):
+        start = r.randrange(300000)
+        duration = r.randrange(500, 2800)
+        end = start + duration
+        top = duration // 10
+        rows.append(f"C\theld-{case_id}\t{start}\t{end}")
+        binding = []
+        for _ in range(r.randint(1, 3)):
+            fragments = [r.choice(("青", "空", "駅", "A", "🌱", "音。色", "3.5", "．", ".", "、", "！", "…", "。", "『", "』", "（", "）", "・", "'"))
+                         for _ in range(r.randint(2, 11))]
+            labels = [r.choice(("", "", "", " ", "　")) + word for word in fragments]
+            label = "".join(labels)
+            rows.append(f"S\t0\t{top}\t{label}")
+            mapped = []
+            t = r.randrange(max(1,top//2))
+            for token in labels:
+                t = min(top + 30, max(0, t + r.randrange(-11, 25)))
+                e = max(0,t + r.randrange(-4,20))
+                raw = token.encode()
+                if len(raw) > 1 and r.randrange(4) == 0:
+                    cut = r.randrange(1,len(raw))
+                    units = [(t,t,raw[:cut]),(t,e,raw[cut:])]
+                else:
+                    units = [(t,e,raw)]
+                for s,b,body in units:
+                    if case_id % 17 == 0 and r.randrange(4) == 0:
+                        s = -1
+                    rows.append(f"B\t{s}\t{b}\t{body.hex()}")
+                    mapped.append(SimpleNamespace(start=None if s<0 else s/100, end=b/100,
+                        confidence=-1.0,text=body.decode(errors="replace"),raw_text=body))
+            binding.append(SimpleNamespace(start=0.0,end=top/100,text=label,tokens=mapped,words=()))
+        result = rules.tokens_rule(start/1000,end/1000,m.segments_from_binding(binding),cut_at_pauses=False)
+        for label,s,t in result:
+            label = label.replace("\n","\\n")
+            rows.append(f"E\t{round(s*1000)}\t{round(t*1000)}\t{label}")
+        ncues += len(result)
+    test_resource = Path("app/src/test/resources/crisp-spoken-lines.tsv")
+    with test_resource.open("a") as fp:
+        fp.write("\n".join(rows)+"\n")
+    print(f"Held-out Python differential: 128 groups, {ncues} expected display cues, seed 1840317.")
