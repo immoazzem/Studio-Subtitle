@@ -62,7 +62,7 @@ class PipelineLiveCueJourneyTest {
     private fun data(): Map<String,List<Byte>> = File(app.filesDir,"studio/projects").listFiles().orEmpty()
         .filter { it.name.startsWith(project.id + ".") && !it.name.endsWith(".json") }
         .associate { it.name to it.readBytes().toList() }
-    private fun journey(saved: Boolean, body: () -> Unit) {
+    private fun journey(saved: Boolean, stagedStops: Boolean = true, body: () -> Unit) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("pipelineFixture") == "staged-jni")
         assertEquals("x86_64", Build.SUPPORTED_ABIS.first())
         assertTrue(disk.projects().isEmpty())
@@ -98,20 +98,22 @@ class PipelineLiveCueJourneyTest {
                     ui.onNodeWithContentDescription("Project tools").performClick()
                     tap("Transcribe again"); tap("Run again")
                 } else ui.onNodeWithText("Transcribe saved audio").performScrollTo().performClick()
-                stage(1, 0)
-                tap("Pipeline"); visible("STUDIO SUBTITLE / SETTINGS")
+                if (stagedStops) {
+                    stage(1, 0)
+                    tap("Pipeline"); visible("STUDIO SUBTITLE / SETTINGS")
+                }
                 body()
             } finally {
                 // Never leave a held test response running on assertion failure.
-                (1..3).forEach(::release)
+                if (stagedStops) (1..3).forEach(::release)
             }
         }
     }
 
-    @Test fun ordinaryTranscriptionPreservesRawAndTimesOnlySpokenTokens() = journey(false) {
+    @Test fun ordinaryTranscriptionPreservesRawAndTimesOnlySpokenTokens() = journey(false, stagedStops = false) {
         // Real project worker. Only the three native VAD/ASR responses and model data are staged.
-        release(1); release(2); release(3)
-        await("saved result after all three real parser calls", 25_000) { !vm.state.value.running }
+        await("durably published project result", 25_000) { !vm.state.value.running &&
+            (disk.rawJapaneseSrt(project.id) != null || vm.state.value.error != null) }
         assertNull(vm.state.value.error)
         val raw = requireNotNull(disk.rawJapaneseSrt(project.id)).readBytes()
         val expectedRaw = listOf(Cue(900,1560,"「風。」『雨？』"), Cue(2900,3550,"朝。昼！夕"), Cue(4900,5580,"値3.5．次"))

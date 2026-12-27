@@ -47,6 +47,7 @@ JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, 
     Fixture *f = (Fixture *)(intptr_t)handle;
     int i = ++f->group;
     if (i > 3 || (*env)->GetArrayLength(env, audio) != 11200) { fail(env, "Unexpected QA group"); return NULL; }
+#ifndef STUDIO_QA_SPOKEN_PACKETS
     char gate[PATH_MAX + 16];
     snprintf(gate, sizeof gate, "%s.allow%d", f->path, i);
     // Release files are local to this synthetic model directory, created only by the test.
@@ -55,6 +56,7 @@ JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, 
         if (errno != ENOENT || retry >= 3000) { fail(env, "Timed out waiting for staged decoder release"); return NULL; }
         usleep(20000);
     }
+#endif
 #ifdef STUDIO_QA_SPOKEN_PACKETS
     // Generated from authentic-format neutral input records only. No expected subtitle data here.
     #include "crisp_packets.h"
