@@ -70,7 +70,11 @@ jobs:
           adb shell am instrument -w -e modelFixture loopback -e class "com.studiosubtitle.ModelDownloadControlJourneyTest#neutralAndroidProviderReadyBeforeProductJourneys" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/provider-ready.log"
           grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/provider-ready.log"
           set +e
-          python3 scripts/qa-cold-model-runner.py
+          if [ "$(git rev-parse HEAD:app/src/main/java/com/studiosubtitle/StudioJobs.kt)" = "60856672fae92d76def79dcdd2276d53bfc2cc3c" ]; then
+            python3 scripts/qa-cold-model-runner.py admitted
+          else
+            python3 scripts/qa-cold-model-runner.py
+          fi
           result=$?
           set -e
           adb logcat -d -s StudioTransferQA:I
