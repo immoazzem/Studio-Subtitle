@@ -197,6 +197,95 @@ class ModelDownloadControlJourneyTest {
         } }
     }
 
+    /** Leave the first real OS row live while the later sibling reaches Android's terminal-success
+     * state. The ordinary worker is still observing speech, not verifying VAD. */
+    private fun completedBehindHeldSpeech(f: Fixture): Pair<Long, Long> {
+        start()
+        idle("two journaled rows; speech genuinely transferring") {
+            id(0) >= 0 && id(1) >= 0 && (row(id(0)) ?: 0L) in 1L until models[0].bytes
+        }
+        val first = id(0); val later = id(1)
+        f.limit("vad", 64)
+        idle("second row SUCCESSFUL while the earlier speech transfer is held", 32_000) {
+            dm.query(DownloadManager.Query().setFilterById(later))?.use {
+                it.moveToFirst() &&
+                    it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL &&
+                    it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)) == models[1].bytes
+            } == true
+        }
+        assertTrue((row(first) ?: 0L) in 1L until models[0].bytes)
+        assertFalse("candidate is not already an installed file", File(dir, models[1].name).exists())
+        assertEquals(later, id(1))
+        log("Before Stop: speech row partial; later VAD row SUCCESSFUL with " + models[1].bytes + " bytes, not installed.")
+        return first to later
+    }
+
+    private fun awaitStopped(first: Long, later: Long) {
+        val vm = (ctx.applicationContext as StudioApplication).studio
+        idle("Stop released both rows, staging, journal and active UI", 32_000) {
+            !vm.state.value.downloading && !vm.state.value.downloadStopping &&
+                row(first) == null && row(later) == null && noUnfinished()
+        }
+    }
+
+    @Test fun stopKeepsVerifiedCompletedLaterSiblingWithoutAnotherGet() {
+        launch().use { Fixture().use { f ->
+            val (first, later) = completedBehindHeldSpeech(f)
+            val vadGets = f.served("vad")
+            assertTrue(vadGets > 0)
+            stop(); awaitStopped(first, later)
+            val vad = File(dir, models[1].name)
+            assertTrue("Stop deleted the completed, pin-matching later sibling", vad.isFile)
+            assertArrayEquals(payload(1), vad.readBytes())
+            assertFalse(File(dir, models[0].name).exists())
+            val vm = (ctx.applicationContext as StudioApplication).studio
+            assertNull(vm.state.value.error)
+            tap("Download selected models")
+            idle("fresh transfer for unfinished speech only") {
+                id(0) >= 0 && id(0) != first && !prefs.contains(models[1].name)
+            }
+            f.limit("speech", 64)
+            idle("retry completed the pair", 32_000) {
+                !vm.state.value.downloading && File(dir, models[0].name).isFile && noUnfinished()
+            }
+            assertArrayEquals(payload(0), File(dir, models[0].name).readBytes())
+            assertArrayEquals(payload(1), vad.readBytes())
+            assertEquals("VAD must not be fetched a second time", vadGets, f.served("vad"))
+            log("Confirmed Stop saved the completed later sibling after pin check; explicit retry fetched speech only. VAD HTTP GET count=" + vadGets)
+        } }
+    }
+
+    @Test fun stopRejectsSameLengthBadCompletedLaterSibling() {
+        launch().use { Fixture(corruptVad = true).use { f ->
+            val (first, later) = completedBehindHeldSpeech(f)
+            stop(); awaitStopped(first, later)
+            assertFalse(models.any { File(dir, it.name).exists() })
+            val result = (ctx.applicationContext as StudioApplication).studio.state.value
+            assertTrue("Stop did not explain the bad completed payload: " + result.error, result.error.orEmpty().contains("did not pass verification"))
+            assertTrue(result.info.orEmpty().contains("stopped", ignoreCase = true))
+            text(requireNotNull(result.error))
+            log("Same-length wrong VAD reached real OS SUCCESSFUL; Stop verified/rejected it, neither model installed, failure visible.")
+        } }
+    }
+
+    @Test fun stopCannotOverwriteNewDestinationWithCompletedSibling() {
+        launch().use { Fixture().use { f ->
+            val (first, later) = completedBehindHeldSpeech(f)
+            val vad = File(dir, models[1].name)
+            val replacement = "newer-unapproved-local-file".toByteArray(Charsets.UTF_8)
+            vad.writeBytes(replacement)
+            stop(); awaitStopped(first, later)
+            assertFalse(File(dir, models[0].name).exists())
+            assertArrayEquals(replacement, vad.readBytes())
+            val result = (ctx.applicationContext as StudioApplication).studio.state.value
+            assertTrue("Stop silently accepted a conflicting destination: " + result.error,
+                result.error.orEmpty().contains("changed while downloading"))
+            assertTrue(result.info.orEmpty().contains("stopped", ignoreCase = true))
+            text(requireNotNull(result.error))
+            log("Pin-valid completed VAD was not allowed to replace a newer unreviewed local file. Stop kept its exact bytes.")
+        } }
+    }
+
     @Test fun failedFileDoesNotHideItsStillTransferringSibling() {
         launch().use { _ -> Fixture(failSpeech = true).use {
             tap("Pipeline"); tap("Download selected models")
@@ -260,7 +349,7 @@ class ModelDownloadControlJourneyTest {
     }
 
     /** Bound to emulator loopback. A bounded sender gate makes the background and stop observations deterministic. */
-    private class Fixture(private val failSpeech: Boolean = false) : Closeable {
+    private class Fixture(private val failSpeech: Boolean = false, private val corruptVad: Boolean = false) : Closeable {
         private val running = AtomicBoolean(true)
         private val levels = ConcurrentHashMap<String, AtomicInteger>()
         private val counts = ConcurrentHashMap<String, AtomicInteger>()
@@ -298,7 +387,7 @@ class ModelDownloadControlJourneyTest {
                 out.flush(); return
             }
             out.write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: 4194304\r\n\r\n".toByteArray(Charsets.US_ASCII))
-            val data = ByteArray(65_536) { if (key == "speech") 83.toByte() else 86.toByte() }
+            val data = ByteArray(65_536) { if (key == "speech") 83.toByte() else if (key == "vad" && corruptVad) 88.toByte() else 86.toByte() }
             for (i in 0 until 64) {
                 while (running.get() && i >= n.get()) SystemClock.sleep(20)
                 if (!running.get()) return
