@@ -77,8 +77,19 @@ JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, 
     const unsigned char *data[] = {packet1, packet2, packet3};
     const jsize sizes[] = {sizeof packet1, sizeof packet2, sizeof packet3};
 #endif
-    jbyteArray out = (*env)->NewByteArray(env, sizes[i-1]);
-    if (out) (*env)->SetByteArrayRegion(env, out, 0, sizes[i-1], (const jbyte *)data[i-1]);
+    const unsigned char *reply = data[i-1];
+    jsize size = sizes[i-1];
+#ifdef STUDIO_QA_NONVERBAL_PACKETS
+    char flag[PATH_MAX + 32];
+    snprintf(flag, sizeof flag, "%s.nonverbal-only", f->path);
+    if (access(flag, F_OK) == 0) {
+        const unsigned char *alternate[] = {only1,only2,only3,only4,only5,only6};
+        const jsize lengths[] = {sizeof only1,sizeof only2,sizeof only3,sizeof only4,sizeof only5,sizeof only6};
+        reply = alternate[i-1]; size = lengths[i-1];
+    }
+#endif
+    jbyteArray out = (*env)->NewByteArray(env, size);
+    if (out) (*env)->SetByteArrayRegion(env, out, 0, size, (const jbyte *)reply);
     return out;
 #else
     static const char *lines[] = {"朝の光。", "窓が開いた。", "風が入る。"};

@@ -1,7 +1,7 @@
 name: Ordinary Whisper subtitle geometry and cross-group cleanup
 on:
   push:
-    branches: [qa/crispasr-spoken-cue-timing, qa/crispasr-cross-group-duplicates, qa/crispasr-within-cue-repetition]
+    branches: [qa/crispasr-spoken-cue-timing, qa/crispasr-cross-group-duplicates, qa/crispasr-within-cue-repetition, qa/crispasr-exact-lone-cues]
     paths-ignore: ['docs/**']
 permissions: {contents: read}
 jobs:
@@ -25,14 +25,14 @@ jobs:
           for src in lines engine; do curl -fsSL --retry 2 "$base/$src.py" -o "$RUNNER_TEMP/oracle/$src.py"; done
           python3 tools/crisp-lines-qa/oracle.py "$RUNNER_TEMP/oracle" "$RUNNER_TEMP/crisp_packets.h" --append-heldout
       - name: Compare the pinned post-stitch duplicate stage, including held-out sequences
-        if: github.ref_name == 'qa/crispasr-cross-group-duplicates' || github.ref_name == 'qa/crispasr-within-cue-repetition'
+        if: github.ref_name == 'qa/crispasr-cross-group-duplicates' || (github.ref_name == 'qa/crispasr-within-cue-repetition' || github.ref_name == 'qa/crispasr-exact-lone-cues')
         run: bash tools/crisp-lines-qa/prepare-cross-group.sh "$RUNNER_TEMP/oracle" host
       - name: Select Python for the upstream lockfile's reference wheel
-        if: github.ref_name == 'qa/crispasr-within-cue-repetition'
+        if: (github.ref_name == 'qa/crispasr-within-cue-repetition' || github.ref_name == 'qa/crispasr-exact-lone-cues')
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with: {python-version: '3.13'}
       - name: Exercise native binding transport and the pinned within-cue stage
-        if: github.ref_name == 'qa/crispasr-within-cue-repetition'
+        if: (github.ref_name == 'qa/crispasr-within-cue-repetition' || github.ref_name == 'qa/crispasr-exact-lone-cues')
         run: bash tools/crisp-lines-qa/prepare-repetition.sh "$RUNNER_TEMP/oracle"
       - name: Run complete host suite and debug lint against the unmodified model catalog
         run: |
@@ -52,12 +52,12 @@ jobs:
               actual=[s.text or "" for d in ds for s in d.iter("system-out") if "Compared native JNI packet" in (s.text or "")]
               assert len(actual)==1 and "141 groups / 238 cues" in actual[0],actual
               print(actual[0].strip())
-              if os.environ.get("GITHUB_REF_NAME") in ("qa/crispasr-cross-group-duplicates","qa/crispasr-within-cue-repetition"):
+              if os.environ.get("GITHUB_REF_NAME") in ("qa/crispasr-cross-group-duplicates","qa/crispasr-within-cue-repetition","qa/crispasr-exact-lone-cues"):
                   expected=(Path(os.environ["RUNNER_TEMP"])/"oracle/duplicate-count.txt").read_text().strip()
                   lines=[s.text or "" for d in ds for s in d.iter("system-out") if expected in (s.text or "")]
                   assert len(lines)==1 and expected.startswith("Compared pinned duplicate runs: 106 sequences"),(expected,lines)
                   print(expected)
-              if os.environ.get('GITHUB_REF_NAME')=='qa/crispasr-within-cue-repetition':
+              if os.environ.get('GITHUB_REF_NAME') in ('qa/crispasr-within-cue-repetition','qa/crispasr-exact-lone-cues'):
                   expected=(Path(os.environ['RUNNER_TEMP'])/'oracle/repetition-count.txt').read_text().strip()
                   assert sum(expected in (s.text or '') for d in ds for s in d.iter('system-out'))==1,expected
                   print(expected)
@@ -82,11 +82,14 @@ jobs:
           for src in lines engine; do curl -fsSL --retry 2 "$base/$src.py" -o "$RUNNER_TEMP/oracle/$src.py"; done
           python3 tools/crisp-lines-qa/oracle.py "$RUNNER_TEMP/oracle" "$RUNNER_TEMP/crisp_packets.h"
       - name: Generate the six input-only cross-group packets using the pinned Python oracle
-        if: github.ref_name == 'qa/crispasr-cross-group-duplicates' || github.ref_name == 'qa/crispasr-within-cue-repetition'
+        if: github.ref_name == 'qa/crispasr-cross-group-duplicates' || (github.ref_name == 'qa/crispasr-within-cue-repetition' || github.ref_name == 'qa/crispasr-exact-lone-cues')
         run: bash tools/crisp-lines-qa/prepare-cross-group.sh "$RUNNER_TEMP/oracle" android
       - name: Prepare six neutral byte-token responses for within-line repeats
-        if: github.ref_name == 'qa/crispasr-within-cue-repetition'
+        if: (github.ref_name == 'qa/crispasr-within-cue-repetition' || github.ref_name == 'qa/crispasr-exact-lone-cues')
         run: python3 tools/crisp-lines-qa/repetition_fixture.py "$RUNNER_TEMP/crisp_packets.h"
+      - name: Stage neutral mixed and all-lone byte-token replies
+        if: github.ref_name == 'qa/crispasr-exact-lone-cues'
+        run: python3 tools/crisp-lines-qa/nonverbal_fixture.py "$RUNNER_TEMP/crisp_packets.h"
       - name: Isolated debug model descriptors and neutral native-response packets only
         run: |
           set -euo pipefail
@@ -95,6 +98,7 @@ jobs:
           out=app/build/generated/fidelity-emulator-jni/x86_64; mkdir -p "$out"
           extra=()
           if [[ "$GITHUB_REF_NAME" == qa/crispasr-cross-group-duplicates || "$GITHUB_REF_NAME" == qa/crispasr-within-cue-repetition ]]; then extra=(-DSTUDIO_QA_CROSS_GROUP_PACKETS); fi
+          if test "$GITHUB_REF_NAME" = qa/crispasr-exact-lone-cues; then extra=(-DSTUDIO_QA_CROSS_GROUP_PACKETS -DSTUDIO_QA_NONVERBAL_PACKETS); fi
           "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" -I"$RUNNER_TEMP" -DSTUDIO_QA_SPOKEN_PACKETS "${extra[@]}" -Wall -Werror -fPIC -shared tools/pipeline-live-qa/staged_recognizer.c -o "$out/libstudiosubtitle_jni.so"
           bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
           bash gradlew --stop
@@ -123,6 +127,13 @@ jobs:
           method=ordinaryTranscriptionPreservesRawAndTimesOnlySpokenTokens
           if test "$GITHUB_REF_NAME" = qa/crispasr-cross-group-duplicates; then method=ordinaryTranscriptionMergesCloseRepeatsButKeepsTheRawSixSegments; fi
           if test "$GITHUB_REF_NAME" = qa/crispasr-within-cue-repetition; then method=ordinaryTranscriptCleansWithinCueLoopsAfterCrossGroupMerge; fi
-          adb shell am instrument -w -e pipelineFixture staged-jni -e class "com.studiosubtitle.PipelineLiveCueJourneyTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/project.log"
-          adb logcat -d -s StudioSpokenQA:I AndroidRuntime:E '*:S'
-          grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/project.log"
+          methods=("$method")
+          if test "$GITHUB_REF_NAME" = qa/crispasr-exact-lone-cues; then
+            methods=(ordinaryLoneCuesPreserveNearbyDialogueAndRaw ordinaryLoneOnlyFirstResultKeepsRaw ordinaryLoneOnlyRerunKeepsEarlierProject)
+          fi
+          for method in "${methods[@]}"; do
+            if test "$GITHUB_REF_NAME" = qa/crispasr-exact-lone-cues; then adb shell pm clear com.studiosubtitle | tr -d '\r' | grep -qx 'Success'; fi
+            adb shell am instrument -w -e pipelineFixture staged-jni -e class "com.studiosubtitle.PipelineLiveCueJourneyTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/project.log"
+            adb logcat -d -s StudioSpokenQA:I AndroidRuntime:E '*:S'
+            grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/project.log"
+          done

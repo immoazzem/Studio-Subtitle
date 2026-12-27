@@ -62,7 +62,7 @@ class PipelineLiveCueJourneyTest {
     private fun data(): Map<String,List<Byte>> = File(app.filesDir,"studio/projects").listFiles().orEmpty()
         .filter { it.name.startsWith(project.id + ".") && !it.name.endsWith(".json") }
         .associate { it.name to it.readBytes().toList() }
-    private fun journey(saved: Boolean, stagedStops: Boolean = true, body: () -> Unit) {
+    private fun journey(saved: Boolean, stagedStops: Boolean = true, onlyNonverbal: Boolean = false, body: () -> Unit) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("pipelineFixture") == "staged-jni")
         assertEquals("x86_64", Build.SUPPORTED_ABIS.first())
         assertTrue(disk.projects().isEmpty())
@@ -73,6 +73,7 @@ class PipelineLiveCueJourneyTest {
             assertFalse(target.exists())
             target.writeText(m.name)
         }
+        if (onlyNonverbal) File(disk.models, StudioModels.speech.name + ".nonverbal-only").writeText("fixture")
         // Valid eight-second local 16 kHz mono PCM checkpoint; nobody's recording.
         val n = 8 * 16000
         val wav = ByteBuffer.allocate(44 + 2*n).order(ByteOrder.LITTLE_ENDIAN)
@@ -170,6 +171,54 @@ class PipelineLiveCueJourneyTest {
         assertEquals("Within-line repetitions are cleaned after (not before) grouping; dialogue stays",expected,actual)
         assertEquals(expected,vm.state.value.cues)
         assertNull(reopened.loadEnglish(project.id))
+    }
+
+    private val mixedLoneInput = listOf("切。", "切、切、切、", "切符。", "はいはい。", "はい、佐藤さん", "すみません、佐藤さん")
+    private val onlyLoneInput = listOf("切。", "切、切、切、", "ふっ。", "切。", "切、切、切、", "ふっ。")
+    private fun originalPackets(labels: List<String>) = Subtitle.srt(labels.mapIndexed { index, text ->
+        val start = 900L + index * 1100L
+        Cue(start, start + 680, text)
+    }, preserveRecognizerSpacing = true).toByteArray()
+
+    @Test fun ordinaryLoneCuesPreserveNearbyDialogueAndRaw() = journey(false, stagedStops = false) {
+        await("saved ordinary result from mixed lone-token packets", 25_000) {
+            !vm.state.value.running && (disk.rawJapaneseSrt(project.id) != null || vm.state.value.error != null)
+        }
+        assertNull(vm.state.value.error)
+        val reopened = StudioStore(app)
+        assertArrayEquals(originalPackets(mixedLoneInput), requireNotNull(reopened.rawJapaneseSrt(project.id)).readBytes())
+        val expected = listOf(Cue(3150,3510,"切符。"), Cue(4250,4690,"はいはい。"),
+            Cue(5350,5900,"はい、佐藤さん"), Cue(6450,7000,"すみません、佐藤さん"))
+        val actual = reopened.loadCues(project.id)
+        Log.i("StudioSpokenQA","Six mixed raw records verified; saved display: $actual")
+        assertEquals("Remove only whole lone-token cues after repetition; keep nearby dialogue and its times", expected, actual)
+        assertEquals(expected, vm.state.value.cues)
+        assertNull(reopened.loadEnglish(project.id))
+    }
+
+    @Test fun ordinaryLoneOnlyFirstResultKeepsRaw() = journey(false, stagedStops = false, onlyNonverbal = true) {
+        await("first raw-only subtitle result",25_000) {
+            !vm.state.value.running && (disk.rawJapaneseSrt(project.id) != null || vm.state.value.error != null)
+        }
+        assertNull(vm.state.value.error)
+        val reopened = StudioStore(app)
+        assertArrayEquals(originalPackets(onlyLoneInput), requireNotNull(reopened.rawJapaneseSrt(project.id)).readBytes())
+        assertTrue("No editable cues remain", reopened.loadCues(project.id).isEmpty())
+        assertTrue(vm.state.value.hasRawJapanese)
+        assertTrue(vm.state.value.info.orEmpty().contains("Raw Japanese SRT is available"))
+        Log.i("StudioSpokenQA","Filtered first transcription: empty editable track, six exact raw records available.")
+    }
+
+    @Test fun ordinaryLoneOnlyRerunKeepsEarlierProject() = journey(true, stagedStops = false, onlyNonverbal = true) {
+        await("existing result retained",25_000) { !vm.state.value.running && (vm.state.value.error != null || vm.state.value.info != null) }
+        assertTrue("Warn that existing work was preserved: " + vm.state.value.error,
+            vm.state.value.error.orEmpty().contains("Your saved subtitles were kept"))
+        val reopened = StudioStore(app)
+        assertEquals(existingJa, reopened.loadCues(project.id))
+        assertEquals(existingEn, reopened.loadEnglish(project.id))
+        assertArrayEquals(Subtitle.srt(listOf(Cue(80,600,"元の字幕。")), preserveRecognizerSpacing = true).toByteArray(),
+            requireNotNull(reopened.rawJapaneseSrt(project.id)).readBytes())
+        Log.i("StudioSpokenQA","All-filtered rerun retained the earlier raw track, edited cue/ID and English translation.")
     }
 
     @Test fun ordinaryPipelineStreamsBeforeFinishAndCatchesUpAfterHome() = journey(false) {
