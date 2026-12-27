@@ -32,6 +32,7 @@ class PipelineLiveCueJourneyTest {
     private val vm get() = app.studio
     private val disk get() = StudioStore(app)
     private val project = StudioProject("pipeline-neutral", "", "Morning QA.wav", 0, StudioMode.AUDIO, "neutral-eight", 1)
+    private var seededTracks: Map<String,List<Byte>> = emptyMap()
     private val first = "朝の光。"
     private val second = "窓が開いた。"
     private val third = "風が入る。"
@@ -73,19 +74,21 @@ class PipelineLiveCueJourneyTest {
             assertFalse(target.exists())
             target.writeText(m.name)
         }
-        if (onlyNonverbal) File(disk.models, StudioModels.speech.name + ".nonverbal-only").writeText("fixture")
         // Valid eight-second local 16 kHz mono PCM checkpoint; nobody's recording.
         val n = 8 * 16000
         val wav = ByteBuffer.allocate(44 + 2*n).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(36+2*n).put("WAVEfmt ".toByteArray()).putInt(16)
             .putShort(1).putShort(1).putInt(16000).putInt(32000).putShort(2).putShort(16)
             .put("data".toByteArray()).putInt(2*n).array()
+        // Different valid, neutral input selects the all-lone decoder fixture without consulting a model path.
+        if (onlyNonverbal) for (i in 0 until n) wav[44 + 2*i] = 1
         val source = File(app.cacheDir,project.title).apply { writeBytes(wav) }
         val p = project.copy(uri = Uri.fromFile(source).toString())
         disk.save(p); disk.audioFile(p).writeBytes(wav)
         if (saved) {
             disk.saveRawJapanese(p.id, listOf(Cue(80, 600, "元の字幕。")))
             disk.saveCues(p.id, existingJa, true); disk.saveEnglish(p.id, existingEn)
+            seededTracks = data()
         }
         app.getSharedPreferences("studio_notice_choice",0).edit().putBoolean("asked",true).commit()
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -212,10 +215,12 @@ class PipelineLiveCueJourneyTest {
     @Test fun ordinaryLoneOnlyRerunKeepsEarlierProject() = journey(true, stagedStops = false, onlyNonverbal = true) {
         await("existing result retained",25_000) { !vm.state.value.running && (vm.state.value.error != null || vm.state.value.info != null) }
         assertTrue("Warn that existing work was preserved: " + vm.state.value.error,
-            vm.state.value.error.orEmpty().contains("Your saved subtitles were kept"))
+            vm.state.value.error.orEmpty().contains("No Japanese lines remained after cleanup. Your saved subtitles were kept."))
         val reopened = StudioStore(app)
         assertEquals(existingJa, reopened.loadCues(project.id))
         assertEquals(existingEn, reopened.loadEnglish(project.id))
+        assertTrue(seededTracks.size >= 3)
+        assertEquals("Prior raw SRT, cue JSON and English file bytes", seededTracks, data())
         assertArrayEquals(Subtitle.srt(listOf(Cue(80,600,"元の字幕。")), preserveRecognizerSpacing = true).toByteArray(),
             requireNotNull(reopened.rawJapaneseSrt(project.id)).readBytes())
         Log.i("StudioSpokenQA","All-filtered rerun retained the earlier raw track, edited cue/ID and English translation.")

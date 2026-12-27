@@ -80,9 +80,13 @@ JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, 
     const unsigned char *reply = data[i-1];
     jsize size = sizes[i-1];
 #ifdef STUDIO_QA_NONVERBAL_PACKETS
-    char flag[PATH_MAX + 32];
-    snprintf(flag, sizeof flag, "%s.nonverbal-only", f->path);
-    if (access(flag, F_OK) == 0) {
+    // Model access uses a verified fd lease, not the source descriptor directory. Select only
+    // by the test WAV's own first PCM sample (0 or one 16-bit unit); no guessed filesystem path.
+    jfloat marker = 0;
+    (*env)->GetFloatArrayRegion(env, audio, 0, 1, &marker);
+    if ((*env)->ExceptionCheck(env)) return NULL;
+    if (marker != 0.0f && marker != 1.0f/32768.0f) { fail(env, "Unexpected neutral waveform"); return NULL; }
+    if (marker != 0.0f) {
         const unsigned char *alternate[] = {only1,only2,only3,only4,only5,only6};
         const jsize lengths[] = {sizeof only1,sizeof only2,sizeof only3,sizeof only4,sizeof only5,sizeof only6};
         reply = alternate[i-1]; size = lengths[i-1];
