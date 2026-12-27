@@ -7,8 +7,14 @@ permissions:
   contents: read
 jobs:
   android:
-    name: Export-only on API 35 x86_64 · Japanese, English, raw Files grants and bytes
+    name: Export on fresh API 35 x86_64 · ${{ matrix.profile }}
     if: github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [ordinary, default, compact-large]
+    env:
+      EXPORT_QA_PROFILE: ${{ matrix.profile }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -19,6 +25,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
         with: {cache-read-only: true}
       - name: Build and check the unmodified catalog for ordinary exports
+        if: matrix.profile == 'ordinary'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -27,11 +34,11 @@ jobs:
           bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest \
             --tests 'com.studiosubtitle.StudioSrtImportTest' --tests 'com.studiosubtitle.RawJapaneseTest' \
             --tests 'com.studiosubtitle.PairedTrackOrderTest' --tests 'com.studiosubtitle.StudioEnglishTrackTest'
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/ordinary.apk"
-          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$RUNNER_TEMP/ordinary-test.apk"
       - name: Stage two tiny catalog fixtures for the genuine integrity-refusal boundary (no weights or native control tests)
+        if: matrix.profile != 'ordinary'
         run: python3 tools/export-picker-qa/stage.py
       - name: Build the fixture-pin post-refusal variant, without changing the UI or tests
+        if: matrix.profile != 'ordinary'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -58,10 +65,13 @@ jobs:
           timeout 300 adb wait-for-device
           timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
           adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
-          adb install "$RUNNER_TEMP/ordinary.apk"
-          adb install "$RUNNER_TEMP/ordinary-test.apk"
-          adb shell mkdir -p /sdcard/Download/StudioExportPickerQa /sdcard/Download/StudioCumulativeQa
+          # Every matrix entry has a new OS instance and a first app install. In particular,
+          # Android never processes asynchronous MediaStore ownership cleanup from a data clear.
           target=com.studiosubtitle
+          test -z "$(adb shell pm path "$target" | tr -d '\r')"
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell mkdir -p /sdcard/Download/StudioExportPickerQa /sdcard/Download/StudioCumulativeQa
           runner=com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner
           cold=coldVideoExportsImmediatelyAfterDetectorRefusalAndDeclinedRepair
           run_case() {
@@ -80,20 +90,18 @@ jobs:
             awk -v begin="$prefix $label " -v flags="$flags" -v stamp="testedSha=$GITHUB_SHA profile=$profile" \
               'index($0, begin)==1 && index($0,"bytes=") && index($0,"sha256=") && index($0,flags) && index($0,stamp) {n++} END {exit n!=1}' "$logfile"
           }
-          for item in 'japanese:Save Japanese SRT' 'english:Save English SRT' 'raw:Save Raw Japanese SRT'; do
-            name="${item%%:*}"
-            label="${item#*:}"
-            run_case default "$name"
-            logfile="$RUNNER_TEMP/default-$name.log"
-            test "$(grep -c '^READBACK ' "$logfile")" -eq 1
-            require_record "$logfile" READBACK "$label" 'exactExpected=true savedTracksUnchanged=true' default
-          done
-          # Real catalog for ordinary cases above; tiny local fixtures below. Only reset the
-          # disposable app when changing independent projects, NEVER between seed and cold open.
-          adb install -r app/build/outputs/apk/debug/app-debug.apk
-          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          for profile in default compact-large; do
-            adb shell pm clear "$target" | tr -d '\r' | grep -Fxq Success
+          if [[ "$EXPORT_QA_PROFILE" == ordinary ]]; then
+            for item in 'japanese:Save Japanese SRT' 'english:Save English SRT' 'raw:Save Raw Japanese SRT'; do
+              name="${item%%:*}"
+              label="${item#*:}"
+              run_case default "$name"
+              logfile="$RUNNER_TEMP/default-$name.log"
+              test "$(grep -c '^READBACK ' "$logfile")" -eq 1
+              require_record "$logfile" READBACK "$label" 'exactExpected=true savedTracksUnchanged=true' default
+            done
+          else
+            profile="$EXPORT_QA_PROFILE"
+            # Installed once; only the application's process is stopped between seed and reopen.
             run_case "$profile" seedSavedVideoBeforeColdReopen
             run_case "$profile" "$cold"
             logfile="$RUNNER_TEMP/$profile-$cold.log"
@@ -102,4 +110,4 @@ jobs:
             for label in 'Save Japanese SRT' 'Save English SRT' 'Save Raw Japanese SRT'; do
               require_record "$logfile" 'AFTER-DAMAGE READBACK' "$label" 'exact=true protected=true' "$profile"
             done
-          done
+          fi
