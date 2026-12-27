@@ -8,6 +8,12 @@ import android.net.Uri
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.semantics.SemanticsActions
+import org.junit.Rule
+import org.junit.rules.TestRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
@@ -33,6 +39,11 @@ import kotlin.concurrent.thread
 /** Real launcher activity, system Downloads rows and HTTP; only the two model payloads are synthetic. */
 @RunWith(AndroidJUnit4::class)
 class ModelDownloadControlJourneyTest {
+    // Only the queued-click race needs the real Compose button's already-resolved action.
+    private val delayedClickUi by lazy { createEmptyComposeRule() }
+    @get:Rule val queuedClickRule = TestRule { base, test ->
+        if (test.methodName == "queuedConfirmedStopWinsAsTimeoutTrackerRetires") delayedClickUi.apply(base,test) else base
+    }
     private val ins get() = InstrumentationRegistry.getInstrumentation()
     private val ctx get() = ins.targetContext
     private val dm get() = ctx.getSystemService(DownloadManager::class.java)
@@ -433,6 +444,36 @@ class ModelDownloadControlJourneyTest {
             assertFalse(StudioBackgroundService.tracking.value)
             assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
             log("Both Android rows finished while detached; warm return verified and published both 4 MiB pins without a tap, extra GET or FGS.")
+        } }
+    }
+
+    @Test fun queuedConfirmedStopWinsAsTimeoutTrackerRetires() {
+        launch().use { Fixture().use { f ->
+            val (first, later) = completedBehindHeldSpeech(f)
+            tap("Stop downloads"); text("Stop model downloads?")
+            // Resolve the actual positive button, not the view-model Stop method. Delay dispatch
+            // only until the old tracker reports detached, before Main can draw a new frame.
+            val click = requireNotNull(delayedClickUi.onNode(hasText("Discard unfinished") and hasClickAction())
+                .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            val vm = (ctx.applicationContext as StudioApplication).studio
+            val before = f.served("speech") to f.served("vad")
+            var dispatched = false
+            ins.runOnMainSync {
+                vm.backgroundTimeLimit(download = true)
+                val until = SystemClock.elapsedRealtime() + 3_000
+                while (vm.state.value.downloading && SystemClock.elapsedRealtime() < until) SystemClock.sleep(10)
+                assertFalse("retired tracker must detach before the queued positive action",vm.state.value.downloading)
+                dispatched = click()
+            }
+            assertTrue("the positive Compose button action was dispatched",dispatched)
+            log("Positive Discard unfinished action dispatched from still-visible dialog after tracker retirement, before next Main frame.")
+            awaitStopped(first,later)
+            assertArrayEquals(payload(1),File(dir,models[1].name).readBytes())
+            assertFalse(File(dir,models[0].name).exists()); assertNull(vm.state.value.error)
+            sendHome(); returnToApp(); SystemClock.sleep(1_300)
+            assertFalse(vm.state.value.downloading); assertTrue(noUnfinished())
+            assertEquals(before, f.served("speech") to f.served("vad"))
+            log("Queued positive Stop won handoff, kept pin-verified VAD, discarded speech, neither originally selected file refetched.")
         } }
     }
 
