@@ -55,9 +55,9 @@ jobs:
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           result=0
-          cases=(foregroundReturnRestoresActiveTrackingAndStop foregroundReturnVerifiesCompletedRowsAfterTimeout foregroundReturnCannotOverwriteNewLocalFileAfterTimeout)
+          cases=(confirmedStopAtTrackerTimeoutStillSettlesTheCompletedSibling foregroundReturnKeepsAnEarlierHttpFailure)
           if [ "$(git hash-object app/src/main/java/com/studiosubtitle/MainActivity.kt)" != "b04babe0c8ffaa532901ae28ac237521c2616275" ]; then
-            cases+=(stopKeepsVerifiedCompletedLaterSiblingWithoutAnotherGet stopRejectsSameLengthBadCompletedLaterSibling stopCannotOverwriteNewDestinationWithCompletedSibling backgroundProgressDeclineThenStop actualVerifiedModelSurvivesStopAndRetry existingFixedPathTransferReattachesAndStops failedFileDoesNotHideItsStillTransferringSibling goodSiblingPublishesWithoutClearingTheFirstHttpFailure)
+            cases+=(foregroundReturnRestoresActiveTrackingAndStop foregroundReturnVerifiesCompletedRowsAfterTimeout foregroundReturnCannotOverwriteNewLocalFileAfterTimeout stopKeepsVerifiedCompletedLaterSiblingWithoutAnotherGet stopRejectsSameLengthBadCompletedLaterSibling stopCannotOverwriteNewDestinationWithCompletedSibling backgroundProgressDeclineThenStop actualVerifiedModelSurvivesStopAndRetry existingFixedPathTransferReattachesAndStops failedFileDoesNotHideItsStillTransferringSibling goodSiblingPublishesWithoutClearingTheFirstHttpFailure)
           fi
           for case in "${cases[@]}"; do
             adb shell pm clear com.studiosubtitle

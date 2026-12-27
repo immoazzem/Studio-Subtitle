@@ -10,6 +10,12 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -309,10 +315,16 @@ class ModelDownloadControlJourneyTest {
     }
 
     private fun returnToApp() {
+        val vm = (ctx.applicationContext as StudioApplication).studio
         ctx.startActivity(requireNotNull(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        idle("ordinary launcher return to Studio") {
-            ins.uiAutomation.rootInActiveWindow?.packageName?.toString() == ctx.packageName
+        idle("ordinary launcher return to RESUMED Studio with the original process controller") {
+            var resumed = false
+            ins.runOnMainSync {
+                resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .any { it is MainActivity && (it.application as StudioApplication).studio === vm }
+            }
+            resumed && ins.uiAutomation.rootInActiveWindow?.packageName?.toString() == ctx.packageName
         }
     }
 
@@ -361,25 +373,42 @@ class ModelDownloadControlJourneyTest {
         launch().use { Fixture().use { f ->
             val ids = detachBehindHome(f)
             val vm = (ctx.applicationContext as StudioApplication).studio
-            val before = requireNotNull(row(ids.first))
-            f.limit("speech", 48)
-            idle("real Android byte movement while Studio observer is detached") {
-                !vm.state.value.downloading && (row(ids.first) ?: -1L) > before + 131_072
-            }
-            val after = requireNotNull(row(ids.first))
-            returnToApp()
-            idle("automatic live tracker after foreground return, without another Download tap", 12_000) {
-                vm.state.value.downloading && id(0) == ids.first && id(1) == ids.second
-            }
-            live(); tap("Pipeline"); live()
-            assertFalse("return must not relaunch a foreground service", StudioBackgroundService.tracking.value)
-            assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
-            stop(); awaitStopped(ids.first, ids.second)
-            sendHome(); returnToApp(); ins.waitForIdleSync()
-            assertFalse(vm.state.value.downloading); assertTrue(noUnfinished())
-            assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
-            log("Warm return reattached both original rows after detached bytes " + before + " -> " + after +
-                "; visible Stop removed both. Second return did not retry; one GET each; no FGS relaunch.")
+            // A separate, legacy-journaled catalog row isn't part of the two selected files.
+            val otherModel = StudioTranslationModel.file
+            val otherFile = File(dir,otherModel.name + ".part")
+            val other = dm.enqueue(DownloadManager.Request(Uri.parse("http://127.0.0.1:37371/other"))
+                .setDestinationUri(Uri.fromFile(otherFile)))
+            try {
+                assertTrue(prefs.edit().putLong(otherModel.name,other).commit())
+                val before = requireNotNull(row(ids.first))
+                f.limit("speech", 48)
+                idle("real Android byte movement while Studio observer is detached") {
+                    !vm.state.value.downloading && (row(ids.first) ?: -1L) > before + 131_072
+                }
+                val after = requireNotNull(row(ids.first))
+                returnToApp()
+                idle("automatic live tracker after foreground return, without another Download tap", 12_000) {
+                    vm.state.value.downloading && id(0) == ids.first && id(1) == ids.second
+                }
+                live(); tap("Pipeline"); live()
+                assertFalse("return must not relaunch a foreground service", StudioBackgroundService.tracking.value)
+                assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
+                stop()
+                idle("Stop affects only the retired watcher's original selection", 32_000) {
+                    !vm.state.value.downloading && !vm.state.value.downloadStopping &&
+                        row(ids.first) == null && row(ids.second) == null && models.none { prefs.contains(it.name) } &&
+                        dir.listFiles().orEmpty().none { p -> p.name.endsWith(".part") && models.any { p.name.startsWith(it.name + ".") } }
+                }
+                assertNotNull("Stop touched a separately journaled translator row",row(other))
+                assertEquals(other,prefs.getLong(otherModel.name,-1))
+                sendHome(); returnToApp()
+                SystemClock.sleep(1_300) // exceed the observer's one-second polling interval
+                assertFalse("generic resume restarted a different pending group",vm.state.value.downloading)
+                assertNotNull(row(other)); assertEquals(other,prefs.getLong(otherModel.name,-1))
+                assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
+                log("Warm return reattached both original rows after detached bytes " + before + " -> " + after +
+                    "; Stop removed both but left another journaled translator row. Second return did not retry; one GET each.")
+            } finally { dm.remove(other); prefs.edit().remove(otherModel.name).commit() }
         } }
     }
 
@@ -398,6 +427,67 @@ class ModelDownloadControlJourneyTest {
             assertFalse(StudioBackgroundService.tracking.value)
             assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
             log("Both Android rows finished while detached; warm return verified and published both 4 MiB pins without a tap, extra GET or FGS.")
+        } }
+    }
+
+    @Test fun confirmedStopAtTrackerTimeoutStillSettlesTheCompletedSibling() {
+        launch().use { Fixture().use { f ->
+            val (first, later) = completedBehindHeldSpeech(f)
+            val vm = (ctx.applicationContext as StudioApplication).studio
+            val fired = AtomicBoolean(false)
+            // Deliver the controller's deadline callback exactly when the ordinary positive
+            // Stop button has been admitted; do not shorten the system service budget.
+            val probe = CoroutineScope(Dispatchers.Main.immediate).launch {
+                vm.state.first { it.downloadStopping }
+                vm.backgroundTimeLimit(download = true)
+                fired.set(true)
+            }
+            try {
+                stop()
+                idle("timeout handler received confirmed Stop") { fired.get() }
+                awaitStopped(first,later)
+                assertArrayEquals(payload(1),File(dir,models[1].name).readBytes())
+                assertFalse(File(dir,models[0].name).exists())
+                assertNull(vm.state.value.error)
+                sendHome(); returnToApp(); SystemClock.sleep(1_300)
+                assertFalse(vm.state.value.downloading); assertTrue(noUnfinished())
+                assertEquals(1,f.served("speech")); assertEquals(1,f.served("vad"))
+                log("Deadline overlapped admitted Stop; unfinished speech discarded; completed VAD pin verified and kept; return did not revive the group.")
+            } finally { probe.cancel() }
+        } }
+    }
+
+    @Test fun foregroundReturnKeepsAnEarlierHttpFailure() {
+        launch().use { Fixture(failSpeech = true).use { f ->
+            tap("Pipeline"); tap("Download selected models")
+            val vm = (ctx.applicationContext as StudioApplication).studio
+            idle("first HTTP 404 consumed before detachment; sibling really transferring") {
+                !prefs.contains(models[0].name) && id(1) >= 0 && (row(id(1)) ?: 0) > 0 &&
+                    f.served("speech") == 1 && vm.state.value.downloading && StudioBackgroundService.tracking.value
+            }
+            val remaining = id(1)
+            sendHome()
+            ins.runOnMainSync { vm.backgroundTimeLimit(download = true) }
+            idle("second row still owned by Android while tracker inactive") {
+                !vm.state.value.downloading && !StudioBackgroundService.tracking.value && id(1) == remaining
+            }
+            f.limit("vad",64)
+            idle("remaining detached row genuinely SUCCESSFUL/full") {
+                dm.query(DownloadManager.Query().setFilterById(remaining))?.use { c ->
+                    c.moveToFirst() && c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL &&
+                        c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)) == models[1].bytes
+                } == true
+            }
+            assertFalse(File(dir,models[1].name).exists())
+            returnToApp()
+            idle("foreground return retained the cleared first file's HTTP 404 and published only the healthy sibling",12_000) {
+                !vm.state.value.downloading && noUnfinished() && File(dir,models[1].name).isFile &&
+                    vm.state.value.error.orEmpty().contains("HTTP 404")
+            }
+            assertFalse(vm.state.value.modelsReady); assertFalse(File(dir,models[0].name).exists())
+            assertArrayEquals(payload(1),File(dir,models[1].name).readBytes()); assertNull(row(remaining))
+            assertEquals(1,f.served("speech")); assertEquals(1,f.served("vad"))
+            log("Original HTTP 404 survived tracker timeout and warm return; detached VAD finished and passed its pin; neither file re-requested.")
         } }
     }
 
