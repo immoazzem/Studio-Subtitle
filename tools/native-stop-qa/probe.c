@@ -13,14 +13,21 @@ void ssqa_enter(void) {
     atomic_fetch_add(&call_count,1); atomic_store(&node_count,0); atomic_store(&active,1);
 }
 void ssqa_exit(int status) {
-    atomic_store(&active,0); mark("result",atomic_load(&call_count),status);
+    int call=atomic_load(&call_count);
+    atomic_store(&active,0); mark("nodes",call,atomic_load(&node_count)); mark("result",call,status);
+}
+void ssqa_backend_binding(int setting, int before_clear, int after_clear) {
+    int call=atomic_load(&call_count);
+    if(setting) mark("bound-from-clear",call+1,before_clear);
+    else if(!before_clear && call>0) mark("cleared",call,after_clear);
 }
 void ssqa_closed(void) { mark("closed",atomic_load(&call_count),atomic_load(&node_count)); }
 void ssqa_aborted(void) { if(atomic_load(&active)) mark("aborted",atomic_load(&call_count),atomic_load(&node_count)); }
-void ssqa_node(void) {
-    if(!atomic_load(&active)) return;
+void ssqa_node(int workers) {
+    if(!atomic_load(&active) || workers<2) return;
     int call=atomic_load(&call_count), n=atomic_fetch_add(&node_count,1)+1;
     if(n>2) return;
+    mark(n==1 ? "workers1" : "workers2",call,workers);
     mark(n==1 ? "node1" : "node2",call,n);
     if(call!=1) return;
     char path[220]; snprintf(path,sizeof(path), DIR "release%d-%d",n,call);

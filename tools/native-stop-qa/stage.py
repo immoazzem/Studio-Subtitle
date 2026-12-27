@@ -22,11 +22,18 @@ prepend(api,'extern "C" void ssqa_enter(void); extern "C" void ssqa_exit(int);')
 call='whisper_full(s->whisper_ctx, wparams, pcm, n_samples)'
 change(api,'if ('+call+' != 0) {','ssqa_enter();\n        const int observed_whisper_status = '+call+';\n        ssqa_exit(observed_whisper_status);\n        if (observed_whisper_status != 0) {')
 cpu=dep/'ggml/src/ggml-cpu/ggml-cpu.c'
-prepend(cpu,'void ssqa_node(void); void ssqa_aborted(void);')
+prepend(cpu,'void ssqa_node(int); void ssqa_aborted(void);')
 check='        if (state->ith == 0 && cplan->abort_callback &&'
-change(cpu,check,'        if (state->ith == 0) ssqa_node();\n'+check)
+change(cpu,check,'        if (state->ith == 0) ssqa_node(params.nth);\n'+check)
 flag='            tp->ec    = GGML_STATUS_ABORTED;'
 change(cpu,flag,flag+'\n            ssqa_aborted();')
+# Observe real backend callback/data transitions, not a mock of the callback or its result.
+backend=dep/'ggml/src/ggml-cpu/ggml-cpu.cpp'
+prepend(backend,'extern "C" void ssqa_backend_binding(int,int,int);')
+assignment='    ctx->abort_callback = abort_callback;\n    ctx->abort_callback_data = abort_callback_data;'
+change(backend,assignment,
+    '    const bool before_clear = ctx->abort_callback == nullptr && ctx->abort_callback_data == nullptr;\n'+assignment+
+    '\n    ssqa_backend_binding(abort_callback != nullptr, before_clear, ctx->abort_callback == nullptr && ctx->abort_callback_data == nullptr);')
 native=Path('app/src/main/cpp/native_asr.cpp')
 prepend(native,'extern "C" void ssqa_closed(void);')
 key='Java_com_studiosubtitle_NativeAsr_closeWhisper(JNIEnv*, jobject, jlong handle) {\n    if (handle) crispasr_session_close(from_handle<crispasr_session>(handle));'

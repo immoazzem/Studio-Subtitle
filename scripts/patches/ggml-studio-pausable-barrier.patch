@@ -1,0 +1,134 @@
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -488,7 +488,11 @@
+ 
+ #endif
+ 
+-// Threadpool def
++#if defined(__ANDROID__) && !defined(GGML_USE_OPENMP)
++#define STUDIO_CPU_CONTROL_PARK 1
++#endif
++
++// Threadpool def
+ struct ggml_threadpool {
+     ggml_mutex_t mutex;       // mutex for cond.var
+     ggml_cond_t  cond;        // cond.var for waiting for new work
+@@ -499,7 +503,10 @@
+     // synchronization primitives
+     atomic_int n_graph;       // updated when there is work to be done (i.e each graph) holds graph and active thread counts.
+     atomic_int GGML_CACHE_ALIGN n_barrier;
+-    atomic_int GGML_CACHE_ALIGN n_barrier_passed;
++    atomic_int GGML_CACHE_ALIGN n_barrier_passed;
++#ifdef STUDIO_CPU_CONTROL_PARK
++    atomic_int studio_cpu_poll;
++#endif
+     atomic_int GGML_CACHE_ALIGN current_chunk; // currently processing chunk during Mat_Mul, shared between all the threads.
+ 
+     // these are atomic as an annotation for thread-sanitizer
+@@ -584,7 +591,44 @@
+ 
+ static struct ggml_state g_state = {0};
+ 
+-void ggml_barrier(struct ggml_threadpool * tp) {
++// Only the opt-in synchronous CPU control can call application code that parks.
++// Keep the original busy barrier for math and uncontrolled graphs. If worker 0
++// is held in a control callback, its peers can sleep on the existing pool condvar.
++#ifdef STUDIO_CPU_CONTROL_PARK
++static void studio_wait_cpu_control(struct ggml_threadpool *tp, int generation) {
++    // 0 = not checking, 1 = inside callback, 2 = waiter(s) may be asleep.
++    int expected = 1;
++    if (!atomic_compare_exchange_strong_explicit(&tp->studio_cpu_poll, &expected, 2,
++                                                 memory_order_acq_rel, memory_order_relaxed) && expected != 2)
++        return;
++    ggml_mutex_lock_shared(&tp->mutex);
++    while (atomic_load_explicit(&tp->studio_cpu_poll, memory_order_acquire) == 2 &&
++           atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == generation) {
++        ggml_cond_wait(&tp->cond, &tp->mutex);
++    }
++    ggml_mutex_unlock_shared(&tp->mutex);
++}
++#endif
++
++static bool studio_poll_cpu_control(struct ggml_threadpool *tp, const struct ggml_cplan *plan) {
++#ifdef STUDIO_CPU_CONTROL_PARK
++    atomic_store_explicit(&tp->studio_cpu_poll, 1, memory_order_release);
++    const bool abort = plan->abort_callback(plan->abort_callback_data);
++    // No locks or broadcasts on the ordinary fast-poll path. If a peer enrolled,
++    // taking the same mutex prevents a lost wake between its predicate and wait.
++    if (atomic_exchange_explicit(&tp->studio_cpu_poll, 0, memory_order_acq_rel) == 2) {
++        ggml_mutex_lock(&tp->mutex);
++        ggml_cond_broadcast(&tp->cond);
++        ggml_mutex_unlock(&tp->mutex);
++    }
++    return abort;
++#else
++    (void) tp;
++    return plan->abort_callback(plan->abort_callback_data);
++#endif
++}
++
++void ggml_barrier(struct ggml_threadpool * tp) {
+     int n_threads = atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
+     if (n_threads == 1) {
+         return;
+@@ -593,7 +637,12 @@
+ #ifdef GGML_USE_OPENMP
+     #pragma omp barrier
+ #else
+-    int n_passed = atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed);
++#ifdef STUDIO_CPU_CONTROL_PARK
++    // After arrival the last peer may finish the graph and return its stack cplan.
++    // Capture eligibility now; waiting peers must touch only persistent pool state.
++    const bool studio_controlled = tp->cplan && tp->cplan->abort_callback;
++#endif
++    int n_passed = atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed);
+ 
+     // enter barrier (full seq-cst fence)
+     int n_barrier = atomic_fetch_add_explicit(&tp->n_barrier, 1, memory_order_seq_cst);
+@@ -608,9 +657,21 @@
+     }
+ 
+     // wait for other threads
+-    while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
+-        ggml_thread_cpu_relax();
+-    }
++#ifdef STUDIO_CPU_CONTROL_PARK
++    if (studio_controlled) {
++        unsigned spins = 0;
++        while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
++            ggml_thread_cpu_relax();
++            if ((++spins & 511u) == 0 && atomic_load_explicit(&tp->studio_cpu_poll, memory_order_relaxed))
++                studio_wait_cpu_control(tp, n_passed);
++        }
++    } else
++#endif
++    {
++        while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
++            ggml_thread_cpu_relax();
++        }
++    }
+ 
+     // exit barrier (full seq-cst fence)
+     // TSAN doesn't support standalone fence yet, we use a dummy read-modify-write instead
+@@ -3280,7 +3341,7 @@
+         }
+ 
+         if (state->ith == 0 && cplan->abort_callback &&
+-                cplan->abort_callback(cplan->abort_callback_data)) {
++                studio_poll_cpu_control(tp, cplan)) {
+             atomic_store_explicit(&tp->abort, node_n + 1, memory_order_relaxed);
+             tp->ec    = GGML_STATUS_ABORTED;
+         }
+@@ -3455,7 +3516,10 @@
+         threadpool->cplan            = cplan;
+         threadpool->n_graph          = 0;
+         threadpool->n_barrier        = 0;
+-        threadpool->n_barrier_passed = 0;
++        threadpool->n_barrier_passed = 0;
++#ifdef STUDIO_CPU_CONTROL_PARK
++        threadpool->studio_cpu_poll = 0;
++#endif
+         threadpool->current_chunk    = 0;
+         threadpool->stop             = false;
+         threadpool->pause            = tpp->paused;

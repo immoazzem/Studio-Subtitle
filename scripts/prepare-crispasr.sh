@@ -29,6 +29,13 @@ elif ! git -C "$checkout" apply --reverse --check "$control_patch"; then
     printf '%s\n' "Whisper CPU job-control patch is incompatible with the pinned source." >&2
     exit 1
 fi
+ggml_patch="$repo_root/scripts/patches/ggml-studio-pausable-barrier.patch"
+if git -C "$checkout/ggml" apply --check "$ggml_patch"; then
+    git -C "$checkout/ggml" apply "$ggml_patch"
+elif ! git -C "$checkout/ggml" apply --reverse --check "$ggml_patch"; then
+    printf '%s\n' "CPU pause parking patch is incompatible with the pinned ggml source." >&2
+    exit 1
+fi
 # When embedded via add_subdirectory, CMAKE_SOURCE_DIR refers to our app.
 # Scope the source references in the pinned dependency to its own project.
 python3 - "$checkout/src/CMakeLists.txt" <<'PY'

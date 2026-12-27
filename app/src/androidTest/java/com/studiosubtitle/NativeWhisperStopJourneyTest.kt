@@ -79,6 +79,7 @@ class NativeWhisperStopJourneyTest {
                 await("ordinary project screen"){vm.state.value.active?.id==project.id && !vm.state.value.running}
                 rerun()
                 await("real Whisper CPU node after FireRed, not model load",60_000){value("node1-1")==1}
+                val workers=requireNotNull(value("workers1-1"));assertTrue("Real graph must have at least two active CPU workers",workers>=2)
                 assertTrue(vm.state.value.stage.contains("Chunk")); assertTrue(held()>=2)
                 tap("Pipeline"); ui.onNodeWithText("STUDIO SUBTITLE / SETTINGS").assertIsDisplayed()
                 if(pauseFirst) {
@@ -97,7 +98,7 @@ class NativeWhisperStopJourneyTest {
                     val t=SystemClock.elapsedRealtime();val cpu=android.os.Process.getElapsedCpuTime()
                     SystemClock.sleep(2200)
                     val wall=SystemClock.elapsedRealtime()-t;val spent=android.os.Process.getElapsedCpuTime()-cpu
-                    Log.i("StudioCpuStopQA","Paused app in background: process CPU "+spent+" ms / wall "+wall+" ms")
+                    Log.i("StudioCpuStopQA","Paused "+workers+"-worker graph in background: process CPU "+spent+" ms / wall "+wall+" ms")
                     assertTrue("An acknowledged Pause must not keep even half a CPU core spinning: "+spent+" CPU ms / "+wall+" wall ms",spent*2<wall)
                     app.startActivity(requireNotNull(app.packageManager.getLaunchIntentForPackage(app.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     await("activity returned"){ins.uiAutomation.rootInActiveWindow?.packageName?.toString()==app.packageName}
@@ -122,6 +123,7 @@ class NativeWhisperStopJourneyTest {
                 await("actual native result, session close and worker cleanup"){value("closed-1")!=null && !vm.state.value.running}
                 assertTrue("Whisper must return an interrupted result",requireNotNull(value("result-1"))!=0)
                 assertEquals(value("aborted-1"),value("closed-1"))
+                assertEquals(1,value("bound-from-clear-1"));assertEquals(1,value("cleared-1"))
                 val elapsed=SystemClock.elapsedRealtime()-go
                 assertNull(vm.state.value.error);assertTrue(vm.state.value.info.orEmpty().contains("cancelled",true))
                 assertNull(vm.state.value.liveTranscript);assertEquals(0,held())
@@ -133,12 +135,31 @@ class NativeWhisperStopJourneyTest {
                 if(!pauseFirst){
                     tap("Studio")
                     rerun()
-                    await("fresh real decoder finishes normally",120_000){value("closed-2")!=null && !vm.state.value.running}
-                    assertEquals(0,value("result-2"));assertNull(value("aborted-2"));assertTrue(requireNotNull(value("closed-2"))>2)
-                    assertEquals(previous,saved(project.id));assertEquals(0,held())
-                    Log.i("StudioCpuStopQA","Fresh same-process no-Stop control: "+value("closed-2")+" computed nodes, Whisper status 0; tensor-free output is not recognition evidence.")
+                    // One session decodes every speech group, and closes after its *last* call.
+                    fun closes() = qa.list().orEmpty().mapNotNull {
+                        if(it.startsWith("closed-")) it.removePrefix("closed-").toIntOrNull() else null
+                    }.sorted()
+                    await("second session close and terminal no-lines result",120_000) {
+                        !vm.state.value.running && closes().any { it > 1 } && vm.state.value.error != null
+                    }
+                    val closed=closes();assertEquals(2,closed.size);assertEquals(1,closed.first())
+                    val last=closed.last();assertTrue("The control must reuse a single session for multiple groups",last>=3)
+                    for(call in 2..last) {
+                        assertEquals("Uninterrupted Whisper status, group "+call,0,value("result-"+call))
+                        assertNull(value("aborted-"+call));assertTrue(requireNotNull(value("nodes-"+call))>2)
+                        assertEquals("No stale callback or data before binding",1,value("bound-from-clear-"+call))
+                        assertEquals("Backend callback and data cleared after return",1,value("cleared-"+call))
+                    }
+                    assertTrue(vm.state.value.error.orEmpty().startsWith("No Japanese lines were recognized."))
+                    assertEquals(previous,saved(project.id));assertEquals(wav,hash(disk.audioFile(project).readBytes()))
+                    assertEquals(0,held());assertTrue(File(app.cacheDir,"verified-speech-inputs").listFiles().orEmpty().isEmpty())
+                    Log.i("StudioCpuStopQA","Fresh session completed "+(last-1)+" speech groups (nodes "+
+                        (2..last).map{value("nodes-"+it)}+"), every Whisper status 0 with cleared callback/data; saved tracks unchanged. No recognition claim.")
                 }
-            } finally {release(1);release(2)}
+            } finally {
+                if(vm.state.value.running) ins.runOnMainSync { vm.cancel() }
+                release(1);release(2)
+            }
         }
     }
     @Test fun stopInsideCpuNodeThenReuseWorker() = scenario(false)
