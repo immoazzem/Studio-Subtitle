@@ -18,6 +18,8 @@ On the isolated [ordinary Whisper cue-timing checkpoint](qa/crispasr-spoken-cue-
 
 The cumulative [cross-group duplicate checkpoint](qa/crispasr-cross-group-duplicates.md) also applies WhisperJAV's first post-stitch rule to the final display track: three or more identical consecutive lines with every gap below 600 ms and no overlap merge into one. The raw recognizer segment track stays separate. This is not the full desktop sanitizer or its change log.
 
+The [within-cue checkpoint](qa/crispasr-within-cue-repetition.md) now applies the ordinary rows' repetition cleaner after that merge, without Classic’s 200-character cutoff. Model segments and early previews stay original; unrelated or merely similar dialogue is not removed by a new name or apology filter. See the checkpoint for the exact scope and the remaining desktop stages.
+
 ## Other upstream recognizer rows
 
 | Upstream row | Actual desktop implementation / default | Required before claiming native parity |
