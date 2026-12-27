@@ -1,0 +1,39 @@
+# Cold recovery of a parked model download
+
+Isolated public QA only. No release, artifact upload, signing, real model download, Android setting/permission change or physical-device qualification. This specifically covers a Studio process dying **after** its tracker parked at a controlled deadline. Android, not Studio, owns the HTTP transfers.
+
+## Failures seen before the fix
+
+| Unchanged product / test snapshot | Actual observation |
+|---|---|
+| [`827af726`, run 52167363977 / job 161314134598](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52167363977/job/161314134598) | After PID 3933 was killed, speech row 12 progressed 73,728 → 1,712,128 bytes and VAD row 13 reached 4,194,304 bytes. Fresh launcher PID 4172 received the real positive Stop. It kept verified VAD but wrongly discarded unrelated translator row 14 despite exactly one GET per row. In separate cold cases already valid files published, and a newer unapproved speech file was kept; only the original job start was lost there (88,980 → 91,843 ms; 96,782 → 98,994 ms). A prior consumed speech HTTP 404 was also forgotten when the remaining VAD succeeded. |
+| [`15d38b0d`, run 52167958000 / job 161316037670](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52167958000/job/161316037670) | A previously resolved actual positive Compose dialog action entered Stop on PID 3997 at pre-resume. Before the parked worker woke, the runner proved both original rows and a separate translator were intact and killed that PID. On fresh PID 4351 the same speech was at 1,712,128 bytes with VAD complete; the launcher kept tracking at 46% rather than settling the already-confirmed Stop. One GET each, no second click. |
+
+## How this test differs from a Home/return check
+
+Start from normal Pipeline → Download selected models on an API 35 x86_64 emulator. Two neutral, pin-matching 4 MiB payloads come from a host-owned loopback HTTP server independent of either Android process. Press real Home; inject the controller event used by the data-sync service deadline without shortening the device-wide limit. Wait for Studio's own tracker to park while the original Android rows still transfer. The host compares the synchronized witness PID with `pidof`, kills exactly that QA process, waits until it disappears and observes the expected instrumentation crash. No force-stop, uninstall or data-clear occurs **between death and return**. A second instrumented process checks original system IDs, UUIDs and counts before invoking the ordinary launcher intent. Isolated cases start with clean synthetic data.
+
+For an already-admitted positive action the test deliberately defers dispatch to Activity pre-resume, then briefly holds the emitting call after Stop becomes visible and before it wakes the waiting worker. This produces a reproducible death boundary without changing production code. A separate case deliberately changes one app-journal ID to another live model's ID while retaining the original UUID/source, exercising a stale identity rather than the natural cause of the original defect.
+
+## Product boundary
+
+At an acknowledged park Studio writes a small private receipt with the selected attempt identities, original start and boot, first known issue and Stop decision. Stop is not shown as admitted until its separate atomic file is synced and read back. If a later readback fails, Stop is reported as unconfirmed; a subsequent process could still honor a positive choice that actually reached disk. The restored worker only observes the saved selection, checks its per-model journal and Android source/staging identity, and uses the existing integrity checks and repair-consent publisher. It neither enqueues new downloads nor relaunches a foreground service. Existing legacy unscoped recovery is used only when the new receipt is genuinely absent. A newly competing file is never authorized merely because a receipt exists.
+
+## Accepted result
+
+Product and tested snapshot [`7d43bd66fe9ba182a44d40bfc32ab6456ca79c71`](https://github.com/immoazzem/Studio-Subtitle/commit/7d43bd66fe9ba182a44d40bfc32ab6456ca79c71); [run 52168576228 / job 161318038371](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52168576228/job/161318038371). On one standard public Ubuntu runner: **6/6 cold two-process journeys, 15/15 additional Android journeys, and a separate neutral DownloadProvider readiness check**. Six deliberate old-process terminations were witnessed, not counted as extra passes. The unmodified production catalog's host suite ran 342 cases: 341 passed, one existing skip, zero failures/errors; debug lint and the instrumentation build succeeded. Production model descriptors, permissions and the existing verification/publish code are unchanged in the repository. No product test was retried.
+
+| Case | Observed on API 35 x86_64, 192 MiB application heap |
+|---|---|
+| Stop pressed **after** return | PID 3856 → 4340. Original speech row 14 advanced 401,408 → 1,712,128 bytes while Studio was absent; VAD row 15 completed 4,194,304. Original start remained 92,167 ms. The UI's confirmed Stop discarded only unfinished speech, verified and kept VAD, and left distinct translator row 16, its journal and its staging alive. One GET per row. |
+| Both selected rows complete | PID 4462 → 4679. Both original rows 17/18 were OS-successful, 4 MiB each, before launcher entry. Both outputs matched independent bytes, staging/rows were removed, original start 120,439 ms retained. No extra GET. |
+| New destination after selection | PID 4764 → 4885. Two original 4 MiB successes. The conflicting local speech file was preserved exactly, its conflict reported, and VAD independently verified. Start 134,320 ms retained. |
+| Previously consumed HTTP failure | PID 4975 → 5103. Speech's real HTTP 404 had already cleared its row before parking. VAD row 22 completed 4 MiB and published. The actionable original 404, same 145,736 ms start and one GET per selected file were retained. |
+| Positive Stop admitted **before** death | PID 5180 → 5333. Positive action was admitted before worker wake; old speech row 23 advanced 401,408 → 1,712,128 bytes and VAD row 24 completed. Fresh launcher honored the original Stop **without another tap**, kept checked VAD, discarded partial speech, left unrelated translator 25 alone and retained start 157,061 ms. One GET per row. |
+| Changed ownership evidence | Test changed the app journal's speech ID 26 to the live translator ID 28 while leaving recorded source/stage alone. Fresh PID 5602 reported the mismatch instead of touching either transfer: genuine speech and translator remained at 1,712,128 and 401,408 bytes respectively, with no false ready/success claim. |
+
+All fourteen inherited warm/Stop cases passed. The fifteenth additional Android case made the private atomic receipt's pending path unwritable with a controlled fixture: the first positive action left durable Stop false and both rows intact, and only a **fresh** positive action after the fault was removed settled them. This is not a claim for every possible storage fault. A separate source review accepted the bounded implementation subject to this green gate.
+
+## Limits
+
+The tested OS deadline was injected, not a real six-hour deadline. API 35 x86_64, same boot and synthetic payloads only. No physical S24, production server, full weights, reboot/power-loss, death before a durable park, or guarantee at every intermediate publication/error-cleanup instruction. In particular, a *new* terminal issue after the park still has a narrow per-row cleanup-to-issue-record window; the reproduced earlier 404 was already captured at the durable park. No manual byte-preserving Pause/Resume; user Stop still discards unfinished bytes. The separate translator and stale journal are deliberate fixtures. A fresh explicit choice is required after unusable authority, not permission to operate on a different Android row.
