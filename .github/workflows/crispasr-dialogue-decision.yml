@@ -1,0 +1,18 @@
+name: Ordinary cleanup dialogue decision (reference only)
+on:
+  push:
+    branches: [qa/crispasr-strict-dialogue-decision]
+    paths: ['tools/crisp-lines-qa/dialogue_policy.py', 'tools/crisp-lines-qa/dialogue-policy-sources.txt', 'tools/crisp-lines-qa/prepare-dialogue-policy.sh', '.github/workflows/crispasr-dialogue-decision.yml']
+permissions: {contents: read}
+jobs:
+  offline-reference:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with: {python-version: '3.13'}
+      - name: Compare the actual six-stage bundled output, original copy and change report
+        run: bash tools/crisp-lines-qa/prepare-dialogue-policy.sh "$RUNNER_TEMP/dialogue-reference"
