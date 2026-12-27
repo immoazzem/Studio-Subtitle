@@ -6,6 +6,8 @@ import android.os.Build
 import android.os.SystemClock
 import android.system.Os
 import android.util.Log
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -170,13 +172,47 @@ class HyMtLoadControlJourneyTest {
                 assertEquals(StudioInstalledTranslation.State.VERIFIED,StudioInstalledTranslation.state(installed)); assertEquals(0,held(installed))
                 Log.i("StudioHyLoadQA","PASS $mode; first=$first value="+value(first)+"; native loader-return="+value("loader-return")+
                     "; context="+value("context")+"; prior three subtitle files byte-identical, verified descriptor(s) closed, no model damage or partial English.")
-                if(mode=="stop" || duringDecode) { start(2); success(2) }
+                if(mode=="provider") {
+                    // Same Activity, project, model, and data directory for all four OS results.
+                    // Capture the old English before retry; read it AGAIN after publishing the new track.
+                    val picker=StudioRealFilesQa(ins)
+                    ui.onNode(hasText("Export") and SemanticsMatcher.expectValue(SemanticsProperties.Role,Role.Tab))
+                        .assertIsEnabled().performClick()
+                    fun expected(first: String) = ("0009\n00:00:02,501 --> 00:00:04,007\n"+first+
+                        "\n\n007\n00:00:01,027 --> 00:00:03,113\nPlatform 4\n").toByteArray()
+                    fun save(label:String, suffix:String, done:String, bytes:ByteArray, rows:List<Cue>) =
+                        picker.readback(label,"Neutral"+suffix,bytes,rows,tap={
+                            ui.onNode(hasText(label) and hasClickAction()).performScrollTo().assertIsDisplayed()
+                                .assertIsEnabled().performTouchInput { click(center) }
+                        },awaitAppWrite={
+                            waitFor("provider return for "+label) { !vm.state.value.running &&
+                                (vm.state.value.info==done || vm.state.value.error!=null) }
+                            assertNull(vm.state.value.error,vm.state.value.error)
+                            assertEquals(done,vm.state.value.info);assertEquals(p.id,vm.state.value.active?.id)
+                        })
+                    val previous=expected("Earlier subtitle.");val japanese=expected("駅です。");val current=expected("A")
+                    val prevUri=save("Save previous English SRT",".previous.en.srt","English SRT saved.",previous,old.cues)
+                    val jaUri=save("Save Japanese SRT",".ja.srt","SRT exported.",japanese,edited)
+                    assertEquals(before,files());assertEquals(old,store.loadEnglish(p.id));assertTrue(vm.state.value.englishStale)
+                    start(2);success(2)
+                    val freshRows=edited.mapIndexed { index,c -> if(index==0)c.copy(text="A") else c }
+                    val enUri=save("Save English SRT",".en.srt","English SRT saved.",current,freshRows)
+                    val rawUri=save("Save Raw Japanese SRT",".raw.ja.srt","Raw Japanese SRT saved.",raw,original)
+                    assertEquals(4,setOf(prevUri,jaUri,enUri,rawUri).size)
+                    for ((uri,bytes) in listOf(prevUri to previous,jaUri to japanese,enUri to current,rawUri to raw))
+                        assertArrayEquals("Independent readback after all writes: "+uri,bytes,picker.read(uri))
+                    sources();assertEquals(freshRows,store.loadEnglish(p.id)?.cues);assertFalse(vm.state.value.englishStale)
+                    assertFalse(vm.state.value.downloading)
+                    Log.i("StudioHyLoadQA","CONTROL-EXPORT COMPLETE: same saved project; actual loader Paused then Stopped; "+
+                        "previous English and edited Japanese exported; fresh CPU A/EOS retry; every provider document re-read; four distinct grants; no download.")
+                } else if(mode=="stop" || duringDecode) { start(2); success(2) }
             } finally {
                 if(vm.state.value.running) ins.runOnMainSync { vm.cancel() }
                 listOf("tensor1","tensor2","prompt","generated").forEach(::release)
             }
         }
     }
+    @Test fun stoppedNativeLoadKeepsExportedPreviousAndRetryExportsNewEnglish() = runCase("provider")
     @Test fun uninterruptedNeutralHunyuan() = runCase("control")
     @Test fun stopDuringNativeOpenThenRetry() = runCase("stop")
     @Test fun pauseBackgroundResumeEntireNativeOpen() = runCase("resume")

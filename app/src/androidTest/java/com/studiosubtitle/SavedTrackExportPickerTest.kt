@@ -62,7 +62,6 @@ class SavedTrackExportPickerTest {
     private val stem get() = if (profile == "compact-large") "Quiet.Large.日本語" else "Quiet.Film.日本語"
     private val id = "neutral-export-picker"
     private val authority = "com.android.externalstorage.documents"
-    private val docPackages = setOf("com.android.documentsui","com.google.android.documentsui")
     private val ja = listOf(Cue(2100,3417,"窓を開けます。","007"), Cue(140,750,"静かな朝。","0002"))
     private val en = listOf(Cue(2100,3417,"I open the window.","007"), Cue(140,750,"A quiet morning.","0002"))
     private val firstPass = listOf(Cue(90,610,"朝です。"), Cue(2000,2460,"窓。"))
@@ -88,79 +87,7 @@ class SavedTrackExportPickerTest {
         assertEquals(ja,disk.loadCues(id));assertEquals(en,disk.loadEnglish(id)?.cues)
         assertArrayEquals(rawBytes,requireNotNull(disk.rawJapaneseSrt(id)).readBytes())
     }
-    private fun shell(cmd:String):String =
-        ParcelFileDescriptor.AutoCloseInputStream(ins.uiAutomation.executeShellCommand(cmd)).bufferedReader().use { it.readText() }
-    private fun focus() = shell("dumpsys window").lineSequence().filter { "mCurrentFocus=" in it }.joinToString(";"){it.trim()}
-    private fun resumed() = shell("dumpsys activity activities").lineSequence()
-        .filter { "topResumedActivity=" in it || "mResumedActivity:" in it || "ResumedActivity:" in it }
-        .take(5).joinToString(";"){it.trim()}
-    private fun grants():Set<Uri> {
-        val dump=shell("dumpsys activity -p com.studiosubtitle permissions")
-        // The package filter limits the UID; inspect only individual external-storage documents
-        // actually granted by the OS. Ignore unrelated components and tree grants.
-        return Regex("""content://com\.android\.externalstorage\.documents/document/[^\s}\]]+""")
-            .findAll(dump).map { Uri.parse(it.value) }.toSet()
-    }
-    private fun nodes(root:AccessibilityNodeInfo?):List<AccessibilityNodeInfo> {
-        if(root==null) return emptyList()
-        val seen=ArrayList<AccessibilityNodeInfo>()
-        fun visit(n:AccessibilityNodeInfo) {
-            if(seen.size>=400) return
-            seen.add(n)
-            for(i in 0 until n.childCount) n.getChild(i)?.let { visit(it) }
-        }
-        visit(root)
-        return seen
-    }
-    private fun description(n:AccessibilityNodeInfo):String {
-        val b=Rect();n.getBoundsInScreen(b)
-        return "pkg="+n.packageName+" id="+n.viewIdResourceName+" text="+n.text+" desc="+n.contentDescription+
-            " class="+n.className+" enabled="+n.isEnabled+" visible="+n.isVisibleToUser+" click="+n.isClickable+" bounds="+b.toShortString()
-    }
-    private fun compactWindow():String {
-        val a=ins.uiAutomation
-        return "focus="+focus()+" resumed="+resumed()+" activeRoot="+a.rootInActiveWindow?.packageName+
-            " windows="+a.windows.joinToString(";"){w->"type="+w.type+" active="+w.isActive+" focused="+w.isFocused+" owner="+w.root?.packageName}
-    }
-    private fun labeled(n:AccessibilityNodeInfo) = listOf(n.text,n.contentDescription).any { it?.toString()?.trim().equals("Save",true) }
-    private fun ownerPackage(node:AccessibilityNodeInfo?)=node?.packageName?.toString()
-    private fun clickTarget(label:AccessibilityNodeInfo,pkg:String):AccessibilityNodeInfo? {
-        var n:AccessibilityNodeInfo?=label
-        while(n!=null && ownerPackage(n)==pkg) {
-            if(n.isEnabled && n.isVisibleToUser && n.isClickable) return n
-            n=n.parent
-        }
-        return null
-    }
-    private fun clickRealPickerOnce() {
-        val a=ins.uiAutomation
-        val end=SystemClock.elapsedRealtime()+20_000
-        while(SystemClock.elapsedRealtime()<end) {
-            val active=a.rootInActiveWindow
-            val roots=(listOfNotNull(active)+a.windows.filter { it.type==AccessibilityWindowInfo.TYPE_APPLICATION }.mapNotNull { it.root })
-            for(root in roots) {
-                val pkg=ownerPackage(root) ?: continue
-                if(pkg !in docPackages) continue
-                val tree=nodes(root)
-                val targets=tree.filter { ownerPackage(it)==pkg && it.isEnabled && it.isVisibleToUser && labeled(it) }
-                    .mapNotNull {label->clickTarget(label,pkg)?.let { target->label to target }}
-                    .distinctBy { (_,target)->Rect().also {target.getBoundsInScreen(it)} }
-                if(targets.isEmpty()) continue
-                val focused=focus();val top=resumed()
-                if(!focused.contains(pkg+"/") || !top.contains(pkg+"/")) continue
-                assertEquals("Ambiguous Files Save targets; no input sent",1,targets.size)
-                val (label,target)=targets.single()
-                val legacy=ownerPackage(active) in docPackages && nodes(active).any { n->
-                    n.isVisibleToUser && n.isEnabled && n.text?.toString()?.trim().equals("Save",true) && clickTarget(n,pkg)!=null }
-                Log.i(tag,"Files owner="+focused+" resumed="+top+" activeRoot="+ownerPackage(active)+" legacyTextRootMatch="+legacy)
-                Log.i(tag,"Visible Save label: "+description(label)+"; action target: "+description(target))
-                assertTrue("Files rejected the single labeled Save action",target.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                return
-            }
-            SystemClock.sleep(140)
-        }
-        throw AssertionError("No unique labeled Save on the focused, resumed Android Files window")
-    }
+    private val picker by lazy { StudioRealFilesQa(ins) }
     private fun waitFor(label:String,test:()->Boolean) {
         val end=SystemClock.elapsedRealtime()+20_000
         while(!test()) {
@@ -200,18 +127,18 @@ class SavedTrackExportPickerTest {
                 ui.waitUntil(20_000){vm.state.value.active?.id==id && !vm.state.value.running}
                 assertEquals(ja,vm.state.value.cues);assertFalse(vm.state.value.englishStale)
                 ui.onNode(hasText("Export") and SemanticsMatcher.expectValue(SemanticsProperties.Role,Role.Tab)).performClick()
-                val before=grants()
+                val before=picker.grants()
                 val control=ui.onNodeWithText(button).performScrollTo().assertIsDisplayed().assertIsEnabled()
-                Log.i(tag,"Before "+button+" "+compactWindow()+" grantsBefore="+before.size)
+                Log.i(tag,"Before "+button+" "+picker.compactWindow()+" grantsBefore="+before.size)
                 control.performTouchInput { click(center) }
                 waitFor("actual outgoing CREATE_DOCUMENT after "+button){launches.isNotEmpty()}
                 val intent=launches.single()
                 assertEquals("application/x-subrip",intent.type);assertEquals(name,intent.getStringExtra(Intent.EXTRA_TITLE))
-                clickRealPickerOnce()
+                picker.clickRealPickerOnce()
                 waitFor("completed real provider write"){!vm.state.value.running &&
                     (vm.state.value.info==message || vm.state.value.error!=null)}
                 assertNull(vm.state.value.error,vm.state.value.error);assertEquals(message,vm.state.value.info)
-                val after=grants()-before
+                val after=picker.grants()-before
                 assertEquals("Expected exactly one new Android-returned document grant: "+after,1,after.size)
                 val uri=after.single()
                 val resolver=app.contentResolver
@@ -225,16 +152,16 @@ class SavedTrackExportPickerTest {
                 assertEquals(1,launches.size);unchanged()
                 Log.i(tag,"READBACK "+button+" returnedGrant="+uri+" name="+display+" mime="+resolver.getType(uri)+
                     " bytes="+bytes.size+" sha256="+hash(bytes)+" orderedIdsAndMs="+parsed.map{c->c.sourceId+":"+c.startMs+".."+c.endMs}+
-                    " exactExpected=true savedTracksUnchanged=true AndroidResult="+message+" "+stamp+" "+compactWindow())
+                    " exactExpected=true savedTracksUnchanged=true AndroidResult="+message+" "+stamp+" "+picker.compactWindow())
             } catch(t:Throwable) {
                 // Collect while the picker or unexpected overlay is still present, before
                 // ActivityScenario.close. The only documents or captions here are seeded fixtures.
                 Log.e(tag,"FAIL stage="+button+" launches="+launches.map { v->v.action+":"+v.getStringExtra(Intent.EXTRA_TITLE) }+
-                    " grants="+grants()+" "+compactWindow())
+                    " grants="+picker.grants()+" "+picker.compactWindow())
                 val roots=listOfNotNull(a.rootInActiveWindow)+a.windows.mapNotNull { w->w.root }
                 roots.distinctBy{it.windowId}.forEach {r->
-                    nodes(r).filter {n-> n.text!=null || n.contentDescription!=null || n.isClickable}
-                        .take(50).forEach{n->Log.i(tag,"Failure node: "+description(n))}
+                    picker.nodes(r).filter {n-> n.text!=null || n.contentDescription!=null || n.isClickable}
+                        .take(50).forEach{n->Log.i(tag,"Failure node: "+picker.description(n))}
                 }
                 throw t
             }
@@ -417,7 +344,7 @@ class SavedTrackExportPickerTest {
                 waitFor(step){!vm.state.value.running && vm.state.value.error==error && !vm.state.value.modelsReady}
                 // Read the grant baseline BEFORE the old tap sequence. Do not insert a system
                 // dump or an idle delay between declining repair and tapping the Japanese button.
-                var known=grants()
+                var known=picker.grants()
                 Log.i(tag,"Real selected detector digest refused prior to ASR; name="+repairPreset.detector.name+
                     " sameBytes="+f.length()+" mtimeUnchanged="+(f.lastModified()==mtime)+" state="+vm.state.value.error)
                 ui.onNodeWithContentDescription("Project tools").performClick()
@@ -471,17 +398,17 @@ class SavedTrackExportPickerTest {
                     waitFor(step){launches.size==count+1}
                     val intent=launches.last()
                     assertEquals("application/x-subrip",intent.type);assertEquals(stem+suffix,intent.getStringExtra(Intent.EXTRA_TITLE))
-                    step=label+" Files owner/Save";clickRealPickerOnce()
+                    step=label+" Files owner/Save";picker.clickRealPickerOnce()
                     step=label+" actual result and provider bytes"
                     waitFor(done){!vm.state.value.running && vm.state.value.info==done}
                     assertNull(vm.state.value.error,vm.state.value.error)
-                    val current=grants();val added=current-known;assertEquals("New provider grant "+added,1,added.size)
+                    val current=picker.grants();val added=current-known;assertEquals("New provider grant "+added,1,added.size)
                     val uri=added.single();val bytes=sourceBytes(uri)
                     val name=app.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)!!.use{c->assertTrue(c.moveToFirst());c.getString(0)}
                     assertEquals(stem+suffix,name);assertArrayEquals(want,bytes)
                     assertEquals(rows,StudioSrtImport.parseProject(bytes));assertEquals(prior,filmSnapshot(p));known=current
                     Log.i(tag,"AFTER-DAMAGE READBACK "+label+" uri="+uri+" bytes="+bytes.size+" sha256="+hash(bytes)+
-                        " rows="+rows.map{c->c.sourceId+":"+c.startMs+".."+c.endMs}+" exact=true protected=true "+stamp+" "+compactWindow())
+                        " rows="+rows.map{c->c.sourceId+":"+c.startMs+".."+c.endMs}+" exact=true protected=true "+stamp+" "+picker.compactWindow())
                 }
                 one("Save Japanese SRT",".ja.srt","SRT exported.","007\n00:00:00,140 --> 00:00:00,750\n前の編集。\n".toByteArray(),filmJa)
                 one("Save English SRT",".en.srt","English SRT saved.","007\n00:00:00,140 --> 00:00:00,750\nEarlier edit.\n".toByteArray(),filmEn)
@@ -491,10 +418,10 @@ class SavedTrackExportPickerTest {
                 assertNull("Fully visible 48dp Japanese action and untruncated label after ordinary scrolling",firstTargetProblem)
             } catch(t:Throwable) {
                 Log.e(tag,"AFTER-DAMAGE FAIL at "+step+" observedIntents="+launches.map{v->v.action+":"+v.getStringExtra(Intent.EXTRA_TITLE)}+
-                    " grants="+grants()+" info="+vm.state.value.info+" error="+vm.state.value.error+" "+compactWindow())
+                    " grants="+picker.grants()+" info="+vm.state.value.info+" error="+vm.state.value.error+" "+picker.compactWindow())
                 (listOfNotNull(a.rootInActiveWindow)+a.windows.mapNotNull{w->w.root}).distinctBy{r->r.windowId}.forEach{r->
-                    nodes(r).filter{n->n.text!=null || n.contentDescription!=null || n.isClickable}.take(55)
-                        .forEach{n->Log.i(tag,"After failure node: "+description(n))}
+                    picker.nodes(r).filter{n->n.text!=null || n.contentDescription!=null || n.isClickable}.take(55)
+                        .forEach{n->Log.i(tag,"After failure node: "+picker.description(n))}
                 }
                 throw t
             }

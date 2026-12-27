@@ -4,8 +4,10 @@ import hashlib
 import os
 from pathlib import Path
 
-if os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('GITHUB_REF') != 'refs/heads/qa/hymt-native-load-control':
-    raise SystemExit('This staging helper is confined to its isolated public QA branch.')
+if os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('GITHUB_REF') not in {
+    'refs/heads/qa/hymt-native-load-control', 'refs/heads/qa/cumulative-controlled-export-readiness',
+}:
+    raise SystemExit('This staging helper is confined to the two named isolated public QA branches.')
 def change(text, old, new):
     assert text.count(old)==1,old
     return text.replace(old,new)
