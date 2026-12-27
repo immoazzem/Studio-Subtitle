@@ -688,13 +688,18 @@ class ModelDownloadControlJourneyTest {
 
 
     private val coldCase get() = requireNotNull(InstrumentationRegistry.getArguments().getString("coldCase")).also {
-        check(it in setOf("stop","complete","conflict","error","admitted"))
+        check(it in setOf("stop","complete","conflict","error","admitted","swapped"))
     }
     private val coldEvidence get() = ctx.getSharedPreferences("qa_cold_download_evidence", 0)
     private val coldConflict get() = "independent-local-speech-after-selection".toByteArray(Charsets.US_ASCII)
     private fun coldRow(id: Long): Pair<Int,Long>? = dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
         if (!c.moveToFirst()) null else c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) to
             c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+    }
+
+    private fun coldUriPair(id: Long): Pair<String?,String?>? = dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+        if (!c.moveToFirst()) null else c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI)) to
+            c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
     }
 
     /** Independently hosted fixture/data and two real processes. The host kills the exact target
@@ -732,7 +737,7 @@ class ModelDownloadControlJourneyTest {
                     (mode == "error" || coldRow(speech)?.first == DownloadManager.STATUS_RUNNING) &&
                     ins.uiAutomation.rootInActiveWindow?.packageName?.toString() != ctx.packageName
             }
-            val other = if (mode == "stop" || mode == "admitted") {
+            val other = if (mode in setOf("stop","admitted","swapped")) {
                 val m = StudioTranslationModel.file
                 val otherId = dm.enqueue(DownloadManager.Request(Uri.parse("http://127.0.0.1:37371/other"))
                     .setDestinationUri(Uri.fromFile(File(dir,m.name + ".part"))))
@@ -843,7 +848,7 @@ class ModelDownloadControlJourneyTest {
         val speech = coldEvidence.getLong("speech",-1L); val vad = coldEvidence.getLong("vad",-1L)
         val other = coldEvidence.getLong("other",-1L); val bytes = coldEvidence.getLong("bytes",-1L)
         val start = coldEvidence.getLong("started",-1L)
-        val keepsOther = mode == "stop" || mode == "admitted"
+        val keepsOther = mode in setOf("stop","admitted","swapped")
         if (mode == "admitted") assertTrue("Actual positive action was admitted before process death",
             coldEvidence.getBoolean("positiveAdmitted",false))
         try {
@@ -857,7 +862,7 @@ class ModelDownloadControlJourneyTest {
             }
             idle("original OS rows reached post-death checkpoint before fresh app controller",40_000) {
                 coldRow(vad) == statusFull && when(mode) {
-                    "stop", "admitted" -> coldRow(speech)?.let { it.first == DownloadManager.STATUS_RUNNING && it.second > bytes + 131_072L } == true
+                    "stop", "admitted", "swapped" -> coldRow(speech)?.let { it.first == DownloadManager.STATUS_RUNNING && it.second > bytes + 131_072L } == true
                     "error" -> speech == -1L && !prefs.contains(models[0].name)
                     else -> coldRow(speech) == statusFull
                 }
@@ -867,6 +872,30 @@ class ModelDownloadControlJourneyTest {
             if (mode == "conflict") assertArrayEquals(coldConflict, File(dir,models[0].name).readBytes())
             else assertFalse(File(dir,models[0].name).exists())
             if (keepsOther) assertNotNull(coldRow(other))
+            // The negative control alters only the app's persisted speech ID,
+            // never Android's real transfer rows or the other row's ownership.
+            val originalSpeechUri = if (mode == "swapped") requireNotNull(coldUriPair(speech)) else null
+            val originalOtherUri = if (mode == "swapped") requireNotNull(coldUriPair(other)) else null
+            val originalOtherRow = if (mode == "swapped") requireNotNull(coldRow(other)) else null
+            if (mode == "swapped") {
+                assertEquals(3,setOf(speech,vad,other).size)
+                assertEquals(models[0].url,originalSpeechUri?.first)
+                assertEquals("http://127.0.0.1:37371/other",originalOtherUri?.first)
+                assertNotNull(originalSpeechUri?.second)
+                assertNotNull(originalOtherUri?.second)
+                assertNotEquals(originalSpeechUri?.second,originalOtherUri?.second)
+                assertEquals(other,prefs.getLong(StudioTranslationModel.file.name,-1L))
+                assertEquals(DownloadManager.STATUS_RUNNING,originalOtherRow?.first)
+                assertTrue(requireNotNull(originalOtherRow).second in 1L until 4_194_304L)
+                val unchanged = prefs.all.toMap() - models[0].name
+                check(prefs.edit().putLong(models[0].name,other).commit())
+                assertEquals(other,id(0))
+                assertEquals("Only the speech's OS ID may change; UUID, stage/source and all other prefs unchanged",
+                    unchanged,prefs.all.toMap() - models[0].name)
+                assertEquals(coldEvidence.getString("speechStage",null),prefs.getString("stage:" + models[0].name,null))
+                log("COLD swapped stale speech journal ID " + speech + " -> " + other +
+                    " without updating the original source/stage or changing the Android rows")
+            }
             log("COLD before launcher " + mode + " old PID=" + oldPid + ", new=" + pid + ", unchanged rows=" + speech + "/" + vad +
                 ", speech=" + beforeReturn + ", VAD=" + coldRow(vad) + ", old speech bytes=" + bytes + ", other=" + other)
             // Do not create the application controller from the test. MainActivity creates it in
@@ -879,6 +908,42 @@ class ModelDownloadControlJourneyTest {
             }
             lateinit var vm: StudioViewModel
             ins.runOnMainSync { vm = (ctx.applicationContext as StudioApplication).studio }
+            if (mode == "swapped") {
+                idle("fresh launcher rejects mismatched selection without a recovery click",32_000) {
+                    !vm.state.value.downloading && !vm.state.value.downloadStopping &&
+                        !vm.state.value.error.isNullOrBlank()
+                }
+                // A mismatch is not a success. Require a meaningful model-transfer
+                // scope/identity issue, not any specific wording of the message.
+                val issue = vm.state.value.error.orEmpty()
+                assertTrue("No actionable model-transfer mismatch: " + issue,
+                    Regex("transfer|download|model|selection|journal|receipt",RegexOption.IGNORE_CASE).containsMatchIn(issue) &&
+                    Regex("mismatch|match|scope|identity|invalid|changed|different|conflict|review|recover|inconsistent|verify",
+                        RegexOption.IGNORE_CASE).containsMatchIn(issue))
+                assertFalse("Scope mismatch falsely reported models ready",vm.state.value.modelsReady)
+                assertFalse("Scope mismatch falsely reported model-download success",
+                    vm.state.value.info.orEmpty().contains("Model downloads finished",ignoreCase = true))
+                assertFalse("Wrong partial or unrelated bytes published as speech",File(dir,models[0].name).exists())
+                assertFalse(File(dir,StudioTranslationModel.file.name).exists())
+                val installedVad = File(dir,models[1].name)
+                if (installedVad.exists()) assertArrayEquals(payload(1),installedVad.readBytes())
+                val remainingSpeech = requireNotNull(coldRow(speech))
+                val remainingOther = requireNotNull(coldRow(other))
+                assertEquals(DownloadManager.STATUS_RUNNING,remainingSpeech.first)
+                assertEquals(DownloadManager.STATUS_RUNNING,remainingOther.first)
+                assertTrue(remainingSpeech.second in requireNotNull(beforeReturn).second until 4_194_304L)
+                assertTrue(remainingOther.second in requireNotNull(originalOtherRow).second until 4_194_304L)
+                assertEquals(originalSpeechUri,coldUriPair(speech))
+                assertEquals(originalOtherUri,coldUriPair(other))
+                assertEquals(other,prefs.getLong(StudioTranslationModel.file.name,-1L))
+                assertTrue(File(dir,StudioTranslationModel.file.name + ".part").isFile)
+                assertFalse("Rejected scope must not start foreground service",StudioBackgroundService.tracking.value)
+                log("COLD swapped scope rejected in fresh PID; genuine speech/translator still intact: " +
+                    remainingSpeech + "/" + remainingOther + "; issue=" + issue)
+                // A rejected scope need not reconstruct the old job start or
+                // publish the healthy sibling; those are valid-scope guarantees.
+                return
+            }
             if (keepsOther) {
                 if (mode == "stop") { live(); text("Stop downloads"); stop() }
                 // For the already-admitted case: no post-death click, the launcher
@@ -924,6 +989,11 @@ class ModelDownloadControlJourneyTest {
             // This is the separate QA-only fixture row, not a product action.
             // Remove it after survival has been asserted, even if the test failed,
             // so it cannot leak HTTP traffic into later independent cases.
+            if (mode == "swapped") {
+                // Remove only the known original selected fixture rows after
+                // the rejection/survival assertions; never scan all downloads.
+                for (fixtureId in listOf(speech,vad).filter { it > 0 }) dm.remove(fixtureId)
+            }
             if (keepsOther && other > 0) {
                 dm.remove(other)
                 val translator = StudioTranslationModel.file.name
