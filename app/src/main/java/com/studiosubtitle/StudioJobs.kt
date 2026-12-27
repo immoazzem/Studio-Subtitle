@@ -436,12 +436,13 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     private class TrackerDeadline : CancellationException("Android ended background model tracking") {
         val wake = CompletableDeferred<Unit>()
     }
-    private class DownloadControl(explicitlyStarted: Boolean) {
-        val stop = AtomicBoolean(false)
+    private class DownloadControl(explicitlyStarted: Boolean, @Volatile var ticket: StudioParkedDownload? = null) {
+        val stop = AtomicBoolean(ticket?.stop == true)
         val automaticNotice = AtomicBoolean(explicitlyStarted)
         val deadline = AtomicReference<TrackerDeadline?>(null)
     }
     private var activeDownloadControl: DownloadControl? = null
+    @Volatile private var unusablePark = false
     private val parkedTracker = MutableStateFlow<TrackerDeadline?>(null)
     private var pendingEditorExport: StudioEditorExport? = null
     private val engineSettings = ctx.getSharedPreferences("studio_engine", Context.MODE_PRIVATE)
@@ -484,7 +485,15 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
 
     init {
         viewModelScope.launch(Dispatchers.IO) { backups.cleanInterruptedRestore(); refresh() }
-        if (transfers.hasPending(downloadCatalog())) watchModels(restore = true)
+        val catalog = downloadCatalog()
+        try {
+            val saved = transfers.readParked(catalog)
+            if (saved != null || transfers.hasPending(catalog)) watchModels(restore = true, parked = saved)
+        } catch (e: Exception) {
+            // A corrupt/newer scoped receipt is NOT evidence of consent to stop the whole catalog.
+            unusablePark = true
+            _state.update { it.copy(error=e.message ?: "The previous model selection could not be read. Existing downloads were left alone.") }
+        }
     }
 
     private fun refresh() {
@@ -800,10 +809,13 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         parkedTracker.collect { epoch -> epoch?.wake?.complete(Unit) }
     }
 
-    private suspend fun awaitVisibleTracker(control: DownloadControl, epoch: TrackerDeadline) {
+    private suspend fun awaitVisibleTracker(control: DownloadControl, epoch: TrackerDeadline, models: List<StudioModels.Model>,
+                                            translation: Boolean, issues: StudioModelTransfer.Issues) {
         val notice = "Android stopped background tracking. Model transfers remain with Downloads."
         synchronized(downloadRequestLock) {
             if (control.stop.get()) throw CancellationException("Explicit stop of selected model transfers")
+            // Publish the exact durable selection before the UI/foreground service can observe a park.
+            control.ticket = transfers.park(models,_state.value.jobStartedMs,translation,issues.first?.message,control.ticket)
             _state.update { it.copy(downloading = false, stage = "", progress = null, info = notice,
                 jobTrace = it.recordJob(SystemClock.elapsedRealtime(), notice)) }
             parkedTracker.value = epoch
@@ -924,7 +936,13 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     fun stopModelDownloads() {
         synchronized(downloadRequestLock) {
             val control = activeDownloadControl ?: return
-            if (!control.stop.compareAndSet(false, true)) return
+            if (control.stop.get()) return
+            try { control.ticket?.let(transfers::admitParkedStop) }
+            catch (e: Exception) {
+                _state.update { it.copy(error="Stop could not be confirmed. Existing transfers are still being checked. Try Stop again or reopen Studio.") }
+                return
+            }
+            control.stop.set(true) // admission only AFTER a parked operation's choice is durable
             _state.update { it.copy(downloading = true, downloadStopping = true, stage = "Stopping model downloads", progress = null,
                 jobTrace = it.recordJob(SystemClock.elapsedRealtime(), "Stopping model downloads")) }
             control.deadline.get()?.wake?.complete(Unit)
@@ -932,7 +950,8 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun watchModels(restore: Boolean, translationOnly: Boolean = false, replace: Map<String,String> = emptyMap()): Boolean {
+    private fun watchModels(restore: Boolean, translationOnly: Boolean = false, replace: Map<String,String> = emptyMap(),
+                            parked: StudioParkedDownload? = null): Boolean {
         if (_state.value.running || work?.isCompleted == false || watcher?.isCompleted == false || _state.value.downloading) return false
         // An explicitly reviewed file may have become a fresh same-length candidate while the
         // dialog was visible. Check it once on the worker rather than silently dropping the tap.
@@ -945,25 +964,48 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
             viewModelScope.launch(Dispatchers.IO) { refresh() }
             return false
         }
-        val selected = if (restore) downloadCatalog() else files
-        val issues = StudioModelTransfer.Issues()
-        val control = DownloadControl(explicitlyStarted = !restore)
+        val now = SystemClock.elapsedRealtime()
+        val sameBoot = parked != null && transfers.sameBoot(parked, now)
+        if (parked?.stop == true && !sameBoot) {
+            unusablePark = true
+            _state.update { it.copy(error="Studio could not confirm the same Android boot for the previous Stop. No transfer was discarded. Review the models before choosing a new download.") }
+            return false
+        }
+        if (!restore && transfers.hasParked() && !unusablePark) {
+            _state.update { it.copy(error="An earlier model selection still needs to be checked. Reopen Studio before starting another download.") }
+            return false
+        }
+        // Only a new explicit choice may retire an unusable receipt. No system row is removed.
+        val recheckExplicitChoice = !restore && unusablePark
+        val selected = if (parked != null) {
+            val catalog=downloadCatalog().associateBy { it.name }
+            parked.members.map { catalog.getValue(it.name) }
+        } else if (restore) downloadCatalog() else files
+        val wantsTranslation = parked?.translation ?: translationOnly
+        val control = DownloadControl(explicitlyStarted = !restore, ticket = parked)
+        val issues = StudioModelTransfer.Issues(parked?.issue?.let { IllegalStateException(it) }) { e ->
+            control.ticket?.let { transfers.rememberParkedIssue(it,e.message ?: "Model download failed.") }
+        }
         val stop = control.stop
         synchronized(downloadRequestLock) { activeDownloadControl = control }
-        val initial = "Checking model downloads"
-        _state.update { it.copy(downloading = true, downloadStopping = false, jobStartedMs = SystemClock.elapsedRealtime(),
+        val initial = when { control.stop.get() -> "Finishing your previous Stop"
+            parked != null -> "Reconnecting to existing Android downloads"; else -> "Checking model downloads" }
+        _state.update { it.copy(downloading = true, downloadStopping = control.stop.get(), jobStartedMs = if (sameBoot) parked!!.started else now,
             jobTrace = listOf(StudioJobEvent(0, initial)),
             stage = initial, progress = null, error = null, info = null) }
         watcher = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             diagnostics.begin("Model downloads", _state.value)
             var outcome = "Download tracking finished"
+            var freshScopeChecked = !recheckExplicitChoice
             try {
+                if (recheckExplicitChoice) { transfers.abandonUnusableReceipt(selected); freshScopeChecked = true; unusablePark = false }
                 val pendingTranslation = StudioTranslationModel.file in selected && transfers.hasPending(listOf(StudioTranslationModel.file))
                 coroutineContext.ensureActive()
                 var observeOnly = restore
                 while (true) {
                     try {
-                        transfers.fetch(selected, continueOnly = observeOnly, replace = if (observeOnly) emptyMap() else replace,
+                        val authorized = control.ticket?.let { transfers.exactMembers(it,selected) } ?: selected
+                        transfers.fetch(authorized, continueOnly = observeOnly, replace = if (observeOnly) emptyMap() else replace,
                             issues = issues, checkStop = {
                                 if (stop.get()) throw CancellationException("Explicit stop of selected model transfers")
                                 control.deadline.get()?.let { throw it }
@@ -971,7 +1013,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                         break
                     } catch (epoch: TrackerDeadline) {
                         observeOnly = true // never issue or repeat a request on foreground return
-                        if (transfers.hasPending(selected)) awaitVisibleTracker(control, epoch)
+                        if (transfers.hasPending(selected)) awaitVisibleTracker(control, epoch, selected, wantsTranslation, issues)
                         else {
                             control.deadline.compareAndSet(epoch, null)
                             _state.update { if (it.downloadStopping) it else it.copy(info =
@@ -980,10 +1022,10 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                     }
                 }
                 val translationDir = translationModelDir()
-                if ((translationOnly || pendingTranslation) && savedTranslator.canCheckLocal(translationDir)) {
+                if ((wantsTranslation || pendingTranslation) && savedTranslator.canCheckLocal(translationDir)) {
                     _state.update { it.copy(info = "Offline translator available. Tap Translate to check it and translate.",
                         translationModelReady = savedTranslator.isReady(translationDir), translationModelCanCheck = true, translationModelDamaged = false) }
-                } else if (!translationOnly && missingModelFiles(_state.value).isEmpty()) {
+                } else if (!wantsTranslation && missingModelFiles(_state.value).isEmpty()) {
                     _state.update { it.copy(info = "Model downloads finished. Installed files will be checked before transcription.") }
                 }
             } catch (c: CancellationException) {
@@ -991,6 +1033,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 if (!stop.get()) throw c
             } catch (e: Exception) {
                 outcome = "Download failed: " + e.javaClass.simpleName
+                if (e is StudioModelTransfer.ChangedScope) unusablePark = true
                 _state.update { it.copy(error = e.message ?: "Model download failed.") }
             } finally {
                 // Seal admission before checking the flag; don't accept a late tap after finalization.
@@ -999,7 +1042,9 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 if (requested) {
                     try {
                         val observer = coroutineContext
-                        val stopped = transfers.discardUnfinished(selected, checking = { label ->
+                        if (!freshScopeChecked) throw StudioModelTransfer.ChangedScope()
+                        val authorized = control.ticket?.let { transfers.exactMembers(it,selected) } ?: selected
+                        val stopped = transfers.discardUnfinished(authorized, checking = { label ->
                             _state.update { it.copy(stage = label, progress = null,
                                 jobTrace = it.recordJob(SystemClock.elapsedRealtime(), label)) }
                         }) { observer.ensureActive() }
@@ -1011,15 +1056,21 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                             else -> " " + stopped.kept + " model files were checked and kept."
                         }
                         _state.update { it.copy(info = outcome + "." + checked + " Installed model files and subtitles were kept.",
-                            error = stopped.issue?.let { issue -> "Model downloads stopped. " + issue }) }
+                            error = listOfNotNull(issues.first?.message,stopped.issue).distinct().takeIf { it.isNotEmpty() }?.joinToString(" ",prefix="Model downloads stopped. ")) }
                     } catch (c: CancellationException) {
                         outcome = "Model download stop interrupted"
                         interruptedStop = c
                         _state.update { it.copy(info = null, error = "The stop was interrupted. Reopen Studio to check the downloads.") }
                     } catch (e: Exception) {
                         outcome = "Model download stop not confirmed"
+                        if (e is StudioModelTransfer.ChangedScope) unusablePark = true
                         _state.update { it.copy(info = null, error = e.message ?: "Could not confirm that downloads stopped.") }
                     }
+                }
+                try {
+                    control.ticket?.let { transfers.retireIfSettled(it,selected) }
+                } catch (e: Exception) {
+                    _state.update { it.copy(error=e.message ?: "Could not close the saved download selection.") }
                 }
                 try { diagnostics.finish(outcome); refresh() } finally {
                     _state.update { current ->

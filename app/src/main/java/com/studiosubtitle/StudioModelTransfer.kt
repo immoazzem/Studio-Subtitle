@@ -21,7 +21,9 @@ import kotlinx.coroutines.ensureActive
 internal class StudioModelTransfer(private val context: Context, private val directory: File) {
     // A positive ID belongs to Android. This marker and its per-request identity are committed
     // before the binder call, so process death on either side of enqueue is distinguishable.
-    private companion object { const val AWAITING_ANDROID_ID = -2L }
+    private companion object {
+        const val AWAITING_ANDROID_ID = -2L
+    }
     private val downloads = context.getSystemService(DownloadManager::class.java)
     private val preferences = context.getSharedPreferences("studio_model_downloads_v1", Context.MODE_PRIVATE)
     private data class Row(val status: Int, val reason: Int, val bytes: Long)
@@ -30,13 +32,140 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     data class StopOutcome(val discarded: Int, val kept: Int, val issue: String?)
     // A warm tracker handoff is the same user-selected operation. Keep its first terminal issue
     // even when that failed row was already cleared and a different sibling is still active.
-    class Issues {
-        var first: Exception? = null
+    class Issues(initial: Exception? = null, private val recorded: (Exception) -> Unit = {}) {
+        var first: Exception? = initial
             private set
-        fun remember(e: Exception) { if (first == null) first = e }
+        fun remember(e: Exception) {
+            if (first == null) { first = e; recorded(e) }
+        }
     }
 
     fun hasPending(models: List<StudioModels.Model>): Boolean = models.any { preferences.contains(it.name) }
+
+
+    class ChangedScope : IllegalStateException("Studio could not safely match the previous model transfers. Existing downloads and files were left alone. Review the current models before choosing another download.")
+
+    private fun bootCount() = runCatching { android.provider.Settings.Global.getInt(context.contentResolver,
+        android.provider.Settings.Global.BOOT_COUNT, -1) }.getOrDefault(-1)
+
+    fun sameBoot(ticket: StudioParkedDownload, now: Long) =
+        ticket.boot >= 0 && ticket.boot == bootCount() && ticket.started in 0L..now
+
+    private val parkPath = File(context.noBackupFilesDir,"studio-parked-download-v1.json")
+    private val parkFile = android.util.AtomicFile(parkPath)
+
+    // A failed SharedPreferences.commit() can still change its in-memory map. Stop authority
+    // therefore lives in a dedicated, synced atomic file, read back directly from disk.
+    @Synchronized fun hasParked() = parkPath.exists() || File(parkPath.path + ".bak").exists() || File(parkPath.path + ".new").exists()
+    @Synchronized private fun readParkText(): String = parkFile.openRead().use { input ->
+        if (input.channel.size() !in 1L..65_536L) throw ChangedScope()
+        input.readBytes().toString(Charsets.UTF_8)
+    }
+    @Synchronized private fun writePark(text: String) {
+        val data=text.toByteArray(Charsets.UTF_8)
+        check(data.size in 1..65_536) { "The saved download selection is too large. Existing transfers were left alone." }
+        val out=parkFile.startWrite()
+        try { out.write(data); out.fd.sync(); parkFile.finishWrite(out) }
+        catch (e: Exception) { parkFile.failWrite(out); throw e }
+        check(readParkText() == text) { "Could not confirm the saved download choice. Reopen Studio to check it." }
+    }
+    @Synchronized private fun deletePark() {
+        parkFile.delete()
+        check(!hasParked()) { "Could not retire the saved model selection." }
+    }
+
+    fun readParked(catalog: List<StudioModels.Model>): StudioParkedDownload? {
+        if (!hasParked()) return null
+        return try { StudioParkedDownload.read(readParkText(),catalog) }
+        catch (_: Exception) { throw ChangedScope() } // never interpret a present but unreadable receipt as legacy
+    }
+
+    private fun member(m: StudioModels.Model) = StudioParkedDownload.Member(m.name,preferences.getLong(m.name,-1L),
+        preferences.getString(stageKey(m),null),preferences.getString(sourceKey(m),null),preferences.getString(repairKey(m),null))
+
+    /** Called by the one worker before announcing that Studio is parked. Only journal metadata:
+     * no hashes, transfer-row scans, writes to staged files, or new Android transfers. */
+    @Synchronized fun park(models: List<StudioModels.Model>, started: Long, translation: Boolean, first: String?,
+                           previous: StudioParkedDownload?): StudioParkedDownload {
+        if (previous != null) {
+            if (first != null) rememberParkedIssue(previous,first)
+            return previous // never recapture a changed model as a member of an old operation
+        }
+        check(!hasParked()) { "A previous model operation still needs review. Its transfers were left alone." }
+        val ticket = StudioParkedDownload(UUID.randomUUID().toString(),bootCount(),started,translation,
+            models.map(::member),first,false)
+        writePark(ticket.encode())
+        return ticket
+    }
+
+    /** All updates merge into the latest copy. A late worker cannot rewrite another owner's choice. */
+    private fun parkedObject(t: StudioParkedDownload): org.json.JSONObject {
+        val obj = org.json.JSONObject(readParkText())
+        if (obj.getString("owner") != t.owner) throw ChangedScope()
+        return obj
+    }
+    @Synchronized fun rememberParkedIssue(t: StudioParkedDownload, message: String) {
+        val obj=parkedObject(t)
+        if (obj.isNull("issue")) writePark(obj.put("issue",message).toString())
+    }
+    @Synchronized fun admitParkedStop(t: StudioParkedDownload) {
+        val obj=parkedObject(t)
+        if (!obj.getBoolean("stop")) writePark(obj.put("stop",true).toString())
+    }
+
+    /** One worker owns the per-model journal within this app. Validate every currently tracked
+     * member, before observation or destructive Stop, against the saved attempt AND DownloadProvider.
+     * Missing members have settled. New attempts, even for a matching filename, are not ours. */
+    fun exactMembers(t: StudioParkedDownload, models: List<StudioModels.Model>): List<StudioModels.Model> {
+        parkedObject(t)
+        return matchingMembers(t.members,models)
+    }
+
+    private fun matchingMembers(members: List<StudioParkedDownload.Member>, models: List<StudioModels.Model>): List<StudioModels.Model> {
+        val byName=models.associateBy { it.name }
+        return members.mapNotNull { saved ->
+            val m=byName[saved.name] ?: throw ChangedScope()
+            val current=member(m)
+            if (current.row == -1L && current.stage == null && current.source == null && current.repair == null)
+                return@mapNotNull null
+            if (saved.row == -1L || saved.stage != current.stage || saved.source != current.source || saved.repair != current.repair ||
+                (saved.row != current.row && !(saved.row == AWAITING_ANDROID_ID && saved.stage != null && current.row > 0L)))
+                throw ChangedScope()
+            val id=trackedId(m)
+            if (id >= 0L) {
+                val q=downloads.query(DownloadManager.Query().setFilterById(id)) ?: throw ChangedScope()
+                q.use { c ->
+                    if (c.moveToFirst()) {
+                        val url=c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI))
+                        val local=c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
+                        val desc=c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_DESCRIPTION))
+                        val destination = Uri.fromFile(stagedFile(m))
+                        if (url != m.url || (saved.source != null && saved.source != url) ||
+                            (saved.source != null && (saved.stage == null || desc != transferDescription(saved.stage))) ||
+                            (!local.isNullOrEmpty() && Uri.parse(local) != destination) ||
+                            (saved.source == null && local.isNullOrEmpty())) throw ChangedScope()
+                        // Old positive-ID/fixed or UUID-path requests predate the source marker.
+                        // Without it the exact recorded ID, current catalog URL AND local path are required.
+                    } // missing OS row: the original journal/staging still belongs to the normal cleanup path
+                }
+            }
+            m
+        }
+    }
+
+    @Synchronized fun retireIfSettled(t: StudioParkedDownload, models: List<StudioModels.Model>) {
+        parkedObject(t)
+        if (models.none { m -> listOf(m.name,stageKey(m),sourceKey(m),repairKey(m)).any(preferences::contains) }) deletePark()
+    }
+
+    /** Only after failed-closed recovery and a fresh explicit Pipeline/translator action.
+     * This abandons an unreadable receipt, not any OS row, stage, repair choice or installed file. */
+    fun abandonUnusableReceipt(models: List<StudioModels.Model>) {
+        // A new, explicit choice can adopt a currently provable attempt. Never send even that
+        // choice through the legacy positive-ID fast path if it actually points at another model.
+        matchingMembers(models.map(::member),models)
+        deletePark()
+    }
 
     private fun lookup(id: Long): Row? = checkNotNull(downloads.query(DownloadManager.Query().setFilterById(id))) {
         "Android Downloads did not return a transfer status."

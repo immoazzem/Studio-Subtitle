@@ -1,0 +1,9 @@
+# Remember precisely which model downloads were parked
+
+Pipeline gives Android the transfers. Once Studio's observer reaches an injected data-sync deadline, Android may finish a file even if the Studio process subsequently dies. Neither the whole catalog nor the currently selected preset identifies the old operation.
+
+The unchanged product on API 35 deleted a separately journaled translator when the user returned in a new process and confirmed Stop for speech. It also forgot an earlier consumed 404 and reset the original start. The existing publisher did keep a conflicting local file and check its healthy sibling.
+
+At the **acknowledged park**, save one private receipt before publishing the idle-tracker state: original selection/order, per-attempt Android ID or pre-enqueue marker, unique staging/source and repair identity, original elapsed start and boot, first known failure, and whether Stop has actually been admitted. This is a checkpoint, not a new download transport. Do not infer a selection from file names on cold entry. Match the receipt against the app journal and the actual Android rows; skip already-settled members. A stored positive Stop is settled by the existing single worker only after its durable choice and exact current identities are checked. A new-process observer never starts another request, claims byte-preserving Pause, or grants new replacement permission. An unrecognized receipt must never choose the legacy whole-catalog path by accident. With genuinely no new receipt, existing pre-upgrade recovery is unchanged.
+
+The previous job's elapsed start is meaningful on the same verified boot only. This branch does not claim reboot/power-loss tolerance, all pre-park enqueue windows, physical S24 results, a six-hour wait, or stable device thermal/energy behavior. Standard free public QA only; no APK publication or signing changes.

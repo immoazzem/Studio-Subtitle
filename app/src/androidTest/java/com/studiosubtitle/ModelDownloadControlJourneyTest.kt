@@ -687,6 +687,38 @@ class ModelDownloadControlJourneyTest {
     }
 
 
+    @Test fun failedParkedStopWriteNeedsFreshPositiveAction() {
+        launch().use { Fixture().use { f ->
+            val ids=detachBehindHome(f)
+            returnToApp(); live()
+            val vm=(ctx.applicationContext as StudioApplication).studio
+            val base=File(ctx.noBackupFilesDir,"studio-parked-download-v1.json")
+            assertTrue("park was durable before returning",base.isFile)
+            val pending=File(base.path + ".new")
+            val witness=File(pending,"nonempty-qa-directory")
+            check(pending.mkdir()); witness.writeText("do not replace this failed write target")
+            try {
+                stop()
+                idle("real positive action could not be committed; original job kept running") {
+                    vm.state.value.downloading && !vm.state.value.downloadStopping &&
+                        vm.state.value.error.orEmpty().contains("Stop could not be confirmed")
+                }
+                assertNotNull(row(ids.first)); assertNotNull(row(ids.second))
+                assertFalse("a failed write must not leave Stop in the durable receipt",
+                    org.json.JSONObject(base.readText()).getBoolean("stop"))
+                assertTrue(witness.isFile)
+            } finally { check(witness.delete()); check(pending.delete()) }
+            // A second real positive action, not a cached in-memory true, is required.
+            stop()
+            idle("explicit retry of Stop closes selected rows and durable receipt",32_000) {
+                !vm.state.value.downloading && row(ids.first)==null && row(ids.second)==null && noUnfinished() && !base.exists()
+            }
+            assertEquals(1,f.served("speech")); assertEquals(1,f.served("vad"))
+            assertTrue(models.none { File(dir,it.name).exists() })
+            log("Faulted the private receipt write after park. First positive left stop=false and original Android rows intact; second positive settled both with no repeat GET.")
+        } }
+    }
+
     private val coldCase get() = requireNotNull(InstrumentationRegistry.getArguments().getString("coldCase")).also {
         check(it in setOf("stop","complete","conflict","error","admitted","swapped"))
     }
