@@ -300,6 +300,66 @@ class SavedTrackExportPickerTest {
         Log.i(tag,"Seeded neutral video + published/private WAV bytes="+wav.length()+" sha256="+hash(wav.readBytes())+
             "; original 007/140..750ms edited pair and distinct 90..610ms raw. No native work.")
     }
+    /** Navigate from Export's normal starting position using touch, not ScrollTo, programmatic
+     * offsets, a focus request, or semantics activation. Use the actual scrollable viewport;
+     * its size changes while a multi-line refusal is occupying its own space. */
+    private fun fingerScrollToJapanese(control: SemanticsNodeInteraction, label: String): String? {
+        val viewport = ui.onNode(
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and
+                hasAnyDescendant(hasText(label) and hasClickAction())
+        )
+        val pxPerDp = app.resources.displayMetrics.density
+        var swipes = 0
+        while (true) {
+            val v = viewport.fetchSemanticsNode().boundsInRoot
+            val node = control.fetchSemanticsNode()
+            val visible = node.boundsInRoot
+            val uncut = control.getUnclippedBoundsInRoot()
+            val full = visible.width >= node.size.width - 1 && visible.height >= node.size.height - 1 &&
+                node.size.width > 0 && node.size.height > 0
+            if (full) break
+            check(swipes < 24 && v.height >= 58f * pxPerDp) {
+                "Ordinary finger scroll could not expose Japanese Save: swipes=$swipes viewport=$v visible=$visible layout=$uncut"
+            }
+            val delta = (uncut.top.value + uncut.bottom.value) * 0.5f * pxPerDp - v.center.y
+            // Move a finger towards the center as necessary. The drag distance is bounded
+            // by the viewport and includes the ordinary touch slop. No release fling or tap.
+            val distance = (kotlin.math.abs(delta) + 10f * pxPerDp)
+                .coerceAtMost(v.height * 0.66f).coerceAtLeast(22f * pxPerDp)
+            val dy = if (delta >= 0f) distance else -distance
+            Log.i(tag,"FINGER SCROLL "+stamp+" step="+(swipes+1)+" viewport="+v+" before="+visible+
+                " layoutDp="+uncut+" measuredPx="+node.size+" dyPx="+dy)
+            viewport.performTouchInput {
+                val x = width * 0.72f
+                val start = androidx.compose.ui.geometry.Offset(x, height * 0.5f + dy / 2f)
+                val end = androidx.compose.ui.geometry.Offset(x, height * 0.5f - dy / 2f)
+                down(start)
+                for (i in 1..12) moveTo(start + (end - start) * (i / 12f), delayMillis = 36L)
+                moveTo(end, delayMillis = 130L)
+                up()
+            }
+            swipes++
+        }
+        val n = control.fetchSemanticsNode()
+        val box = n.boundsInRoot
+        val text = ui.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+        val tn = text.fetchSemanticsNode()
+        val layouts = mutableListOf<TextLayoutResult>()
+        text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get -> check(get(layouts)) }
+        val l = layouts.single()
+        val textFull = l.lineCount > 0 && l.getLineEnd(l.lineCount - 1) == label.length &&
+            !l.hasVisualOverflow && tn.boundsInRoot.width >= tn.size.width - 1 &&
+            tn.boundsInRoot.height >= tn.size.height - 1
+        // Measured visible control, not an assumption about Compose's optional hit slop.
+        val fullTarget = box.width + 0.5f >= 48f * pxPerDp && box.height + 0.5f >= 48f * pxPerDp
+        val report = "swipes="+swipes+" pxPerDp="+pxPerDp+" viewport="+viewport.fetchSemanticsNode().boundsInRoot+
+            " control="+box+" visibleDp="+(box.width / pxPerDp)+"x"+(box.height / pxPerDp)+
+            " labelBounds="+tn.boundsInRoot+" labelLines="+l.lineCount+" labelEnd="+l.getLineEnd(l.lineCount - 1)+
+            "/"+label.length+" visualOverflow="+l.hasVisualOverflow+" fullLabel="+textFull+" visible48="+fullTarget
+        Log.i(tag, "SCROLLED TARGET "+stamp+" "+report)
+        return report.takeUnless { fullTarget && textFull }
+    }
+
     @Test fun coldVideoExportsImmediatelyAfterDetectorRefusalAndDeclinedRepair() {
         val p=film();val prior=File(app.cacheDir,"post-refusal-baseline").readText()
         assertEquals(prior,filmSnapshot(p))
@@ -367,10 +427,17 @@ class SavedTrackExportPickerTest {
                 ui.onNodeWithText("Pipeline").performClick()
                 if (profile == "compact-large") ui.runOnIdle { largeProfile.value = true }
                 ui.onNodeWithText("Export").performClick()
+                var firstTargetProblem: String? = null
                 fun one(label:String,suffix:String,done:String,want:ByteArray,rows:List<Cue>) {
                     step=label+" initial app tap"
                     val count=launches.size
-                    val control=ui.onNode(hasText(label) and hasClickAction()).performScrollTo().assertIsDisplayed().assertIsEnabled()
+                    val control=ui.onNode(hasText(label) and hasClickAction()).assertIsEnabled()
+                    if (count == 0) {
+                        check(label == "Save Japanese SRT")
+                        firstTargetProblem = fingerScrollToJapanese(control, label)
+                        assertEquals("No file action during finger scrolling",0,launches.size)
+                    } else control.performScrollTo()
+                    control.assertIsDisplayed()
                     val rectangle=control.fetchSemanticsNode().boundsInRoot
                     if (count == 0) {
                         // Read the actual text and hit target *before* the one physical tap. No
@@ -420,6 +487,8 @@ class SavedTrackExportPickerTest {
                 one("Save English SRT",".en.srt","English SRT saved.","007\n00:00:00,140 --> 00:00:00,750\nEarlier edit.\n".toByteArray(),filmEn)
                 one("Save Raw Japanese SRT",".raw.ja.srt","Raw Japanese SRT saved.",filmRaw,listOf(Cue(90,610,"朝です。","1")))
                 assertEquals(3,launches.size);assertFalse(vm.state.value.downloading);assertArrayEquals(altered,f.readBytes())
+                // Keep actual picker/readback evidence even when only label/visible size is deficient.
+                assertNull("Fully visible 48dp Japanese action and untruncated label after ordinary scrolling",firstTargetProblem)
             } catch(t:Throwable) {
                 Log.e(tag,"AFTER-DAMAGE FAIL at "+step+" observedIntents="+launches.map{v->v.action+":"+v.getStringExtra(Intent.EXTRA_TITLE)}+
                     " grants="+grants()+" info="+vm.state.value.info+" error="+vm.state.value.error+" "+compactWindow())
