@@ -6,7 +6,11 @@ import re
 import wave
 
 assert os.environ.get("GITHUB_ACTIONS") == "true"
-assert os.environ.get("GITHUB_REF") == "refs/heads/qa/saved-track-export-picker"
+assert os.environ.get("GITHUB_REPOSITORY") == "immoazzem/Studio-Subtitle"
+assert os.environ.get("GITHUB_REF") in {
+    "refs/heads/qa/saved-track-export-picker",
+    "refs/heads/qa/export-target-accessibility",
+}
 src = Path("app/src/main/java/com/studiosubtitle")
 def replace_pin(file, declaration, body, label):
     path = src / file
