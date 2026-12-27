@@ -17,6 +17,7 @@ from binding_transport import get_reader
 from repetition_fixture import DIALOGUE, LABELS, SHORT, STARTS, tokens
 
 d = Path(sys.argv[1])
+compare_lone_cues = sys.argv[2:] == ["--nonverbal"]
 logger = logging.getLogger("qa")
 def subset(name, keep):
     tree = ast.parse((d / name).read_bytes())
@@ -113,3 +114,7 @@ with resource.open("a",encoding="utf-8") as out:
 expected=f"Compared {len(fixed)+len(strings)} within-cue sequences across three ordinary recipes and three excluded recipes."
 (d/"repetition-count.txt").write_text(expected)
 print(f"Pinned reference: {len(fixed)} fixed + {len(strings)} held out; held-out {changed} rewritten, {dropped} removed; 230 and 4097 distinct characters retained.")
+
+if compare_lone_cues:
+    from nonverbal_oracle import compare
+    compare(d, read, lines, stage, sanitizer, reference)

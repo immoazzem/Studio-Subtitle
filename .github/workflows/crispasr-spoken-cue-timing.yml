@@ -32,8 +32,11 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with: {python-version: '3.13'}
       - name: Exercise native binding transport and the pinned within-cue stage
-        if: (github.ref_name == 'qa/crispasr-within-cue-repetition' || github.ref_name == 'qa/crispasr-exact-lone-cues')
+        if: github.ref_name == 'qa/crispasr-within-cue-repetition'
         run: bash tools/crisp-lines-qa/prepare-repetition.sh "$RUNNER_TEMP/oracle"
+      - name: Compare pinned strict whole-cue filter and complete bundled reference on both Android inputs
+        if: github.ref_name == 'qa/crispasr-exact-lone-cues'
+        run: bash tools/crisp-lines-qa/prepare-nonverbal.sh "$RUNNER_TEMP/oracle"
       - name: Run complete host suite and debug lint against the unmodified model catalog
         run: |
           bash gradlew --continue -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug
@@ -59,6 +62,10 @@ jobs:
                   print(expected)
               if os.environ.get('GITHUB_REF_NAME') in ('qa/crispasr-within-cue-repetition','qa/crispasr-exact-lone-cues'):
                   expected=(Path(os.environ['RUNNER_TEMP'])/'oracle/repetition-count.txt').read_text().strip()
+                  assert sum(expected in (s.text or '') for d in ds for s in d.iter('system-out'))==1,expected
+                  print(expected)
+              if os.environ.get('GITHUB_REF_NAME')=='qa/crispasr-exact-lone-cues':
+                  expected=(Path(os.environ['RUNNER_TEMP'])/'oracle/nonverbal-count.txt').read_text().strip()
                   assert sum(expected in (s.text or '') for d in ds for s in d.iter('system-out'))==1,expected
                   print(expected)
           PY

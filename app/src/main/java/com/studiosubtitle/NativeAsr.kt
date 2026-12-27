@@ -374,7 +374,10 @@ object NativeAsr {
         progress(1f)
         // Keep ChronosJAV groups with regrouping off. Default timing stays VAD-only.
         return if (whisperSegRanges != null) StudioSemanticCueOverlap.resolve(cues).cues
-            else if (recipe.isChronos) cues else cleanupCues(crispOrdinaryDisplayContent(recipe, cues, checkCancelled))
+            else if (recipe.isChronos) cues else {
+                val cleaned = crispOrdinaryDisplayContent(recipe, cues, checkCancelled)
+                cleanupCues(crispOrdinaryNonverbal(recipe, cleaned, checkCancelled))
+            }
     }
 
     private external fun nativeAlignJapanese(path: String, pcm: FloatArray, transcriptUtf8: ByteArray, threads: Int): ByteArray?
@@ -540,7 +543,19 @@ internal fun crispOrdinaryDisplayContent(recipe: NativeRecipe, input: List<Cue>,
     NativeRecipe.AnimeWhisper, NativeRecipe.ChronosAnime, NativeRecipe.ChronosQwen -> input
 }
 
-/** Conservative cleanup: don't remove Japanese interjections that may be dialogue. */
+/** Pinned strict NonverbalLineFilter, after repetition. Match the whole completed cue, never
+ * a prefix, a sentence within it, or a live/model record. The existing Chronos predicate uses
+ * the same ten tokens and literal punctuation set; its recipe-specific switch remains separate. */
+internal fun crispOrdinaryNonverbal(recipe: NativeRecipe, input: List<Cue>,
+                                    checkpoint: () -> Unit = {}): List<Cue> = when (recipe) {
+    NativeRecipe.WhisperTurbo, NativeRecipe.WhisperLarge, NativeRecipe.Kotoba -> input.filterNot { cue ->
+        checkpoint()
+        shouldDropChronosNonverbal(cue.text)
+    }
+    NativeRecipe.AnimeWhisper, NativeRecipe.ChronosAnime, NativeRecipe.ChronosQwen -> input
+}
+
+/** Legacy symbol and overlap handling, also used by the separate Anime preview. */
 private fun cleanupCues(input: List<Cue>): List<Cue> {
     val output = mutableListOf<Cue>()
     val noise = Regex("""^[\s\p{P}\p{S}]+$""")

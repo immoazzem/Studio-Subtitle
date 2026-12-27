@@ -14,4 +14,4 @@ curl -fsSL --retry 2 https://files.pythonhosted.org/packages/2a/be/ff61f28f92736
     '8276f470a19b0b67813444777fc120fcd03fa8cb2660aec567ae32be20b8fa5c  subtitle_sanitizer.py' \
     'c0d702548d89d572b2929879bc883bb7a4c4709efafe4512cadee56c55c9bd15  regex.whl' | sha256sum -c -)
 python3.13 -m zipfile -e "$d/regex.whl" "$d/regex-wheel"
-PYTHONPATH="$d/regex-wheel:$d/pysrt-1.1.2:$d/chardet.whl" python3.13 tools/crisp-lines-qa/repetition_oracle.py "$d"
+PYTHONPATH="$d/regex-wheel:$d/pysrt-1.1.2:$d/chardet.whl" python3.13 tools/crisp-lines-qa/repetition_oracle.py "$d" "${@:2}"
