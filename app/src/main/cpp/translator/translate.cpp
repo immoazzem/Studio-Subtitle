@@ -17,7 +17,27 @@ void fail(JNIEnv * e, const char * message) {
     jclass kind = e->FindClass("java/lang/IllegalStateException");
     if (kind) { e->ThrowNew(kind, message); e->DeleteLocalRef(kind); }
 }
+bool cancelled(JNIEnv * env, jobject callback, jmethodID update) {
+    return callback && (env->CallBooleanMethod(callback, update, jint(-1)) == JNI_TRUE || env->ExceptionCheck());
+}
+// The pinned CPU loader calls progress synchronously on the JNI caller before
+// each tensor and once at the end. It copies model_params, so keep its bridge
+// storage with the model but detach every JNI local reference before returning.
+struct OpenControl {
+    JNIEnv * env = nullptr;
+    jobject callback = nullptr;
+    jmethodID update = nullptr;
+    bool interrupted = false;
+    bool proceed() {
+        if (callback && !interrupted) interrupted = cancelled(env, callback, update);
+        return !interrupted;
+    }
+    static bool progress(float, void * data) {
+        return static_cast<OpenControl *>(data)->proceed();
+    }
+};
 struct Session {
+    OpenControl opening;
     FILE * input = nullptr;
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
@@ -25,9 +45,6 @@ struct Session {
     bool hymt = false;
     ~Session() { if (ctx) llama_free(ctx); if (model) llama_model_free(model); if (input) std::fclose(input); }
 };
-bool cancelled(JNIEnv * env, jobject callback, jmethodID update) {
-    return callback && (env->CallBooleanMethod(callback, update, jint(-1)) == JNI_TRUE || env->ExceptionCheck());
-}
 std::string escape_specials(std::string in) {
     // Treat imported subtitle content as data. Disarm literal control syntax
     // before tokenization while allowing our own template delimiters.
@@ -42,8 +59,8 @@ std::string escape_specials(std::string in) {
 }
 }
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_studiosubtitle_StudioTextTranslator_nativeOpenVerified(JNIEnv * env, jobject, jstring path, jint threads, jint verified_fd) {
-    if (!path || verified_fd < 0) { fail(env, "Missing verified local translation model."); return 0; }
+Java_com_studiosubtitle_StudioTextTranslator_nativeOpenVerified(JNIEnv * env, jobject, jstring path, jint threads, jint verified_fd, jobject callback) {
+    if (!path || !callback || verified_fd < 0) { fail(env, "Missing verified local translation model."); return 0; }
     const char * cpath = env->GetStringUTFChars(path, nullptr);
     if (!cpath) return 0;
     try {
@@ -55,13 +72,24 @@ Java_com_studiosubtitle_StudioTextTranslator_nativeOpenVerified(JNIEnv * env, jo
         const bool hymt = name == "Hy-MT2-1.8B-Q4_K_M.gguf";
         if (!qwen35 && !hymt && name != "qwen2.5-0.5b-instruct-q4_k_m.gguf")
             throw std::runtime_error("Unknown local translation model file.");
+        auto session = std::make_unique<Session>();
+        auto & open = session->opening;
+        jclass type = env->GetObjectClass(callback);
+        if (!type) return 0;
+        const auto update = env->GetMethodID(type, "update", "(I)Z");
+        env->DeleteLocalRef(type);
+        if (!update) return 0;
+        open = {env, callback, update, false};
+        struct Detach { OpenControl & c; ~Detach() { c = {}; } } detach{open};
+        if (!open.proceed()) return 0;
         static std::once_flag init;
         std::call_once(init, [] { llama_backend_init(); });
-        auto session = std::make_unique<Session>();
         session->qwen35 = qwen35;
         session->hymt = hymt;
         auto model_params = llama_model_default_params();
         model_params.n_gpu_layers = 0;
+        model_params.progress_callback = OpenControl::progress;
+        model_params.progress_callback_user_data = &open;
         const int owned_fd = ::dup(verified_fd);
         if (owned_fd < 0) throw std::runtime_error("Could not retain the verified local translation model.");
         session->input = ::fdopen(owned_fd, "rb");
@@ -70,6 +98,7 @@ Java_com_studiosubtitle_StudioTextTranslator_nativeOpenVerified(JNIEnv * env, jo
             throw std::runtime_error("Could not read the verified local translation model.");
         }
         session->model = llama_model_load_from_file_ptr(session->input, model_params);
+        if (!open.proceed()) return 0; // includes false returned from a progress callback
         if (!session->model) throw std::runtime_error("Could not open the local translation model.");
         auto context = llama_context_default_params();
         context.n_ctx = kContext;
@@ -77,6 +106,7 @@ Java_com_studiosubtitle_StudioTextTranslator_nativeOpenVerified(JNIEnv * env, jo
         context.n_ubatch = 128;
         context.n_threads = context.n_threads_batch = std::clamp<int>(threads, 1, 6);
         session->ctx = llama_init_from_model(session->model, context);
+        if (!open.proceed()) return 0;
         if (!session->ctx) throw std::runtime_error("Could not initialize the local translation context.");
         return reinterpret_cast<jlong>(session.release());
     } catch (const std::exception & e) { fail(env, e.what()); return 0; }

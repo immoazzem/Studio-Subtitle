@@ -36,15 +36,21 @@ internal object StudioTextTranslator : SavedTrackTranslator {
         checkCancelled: () -> Unit, progress: (Int, Int) -> Unit): List<Cue> {
         loadNative
         val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-        val handle = nativeOpenVerified(name, threads, descriptor)
-        check(handle != 0L) { "Could not open the local translation model." }
+        val control = NativeDecodeControl {
+            try { checkCancelled(); false }
+            catch (_: CancellationException) { true }
+        }
+        val handle = nativeOpenVerified(name, threads, descriptor, control)
+        if (handle == 0L) {
+            checkCancelled() // An interrupted model load is not a damaged model or decoder failure.
+            error("Could not open the local translation model.")
+        }
         try {
+            // Cover a Stop racing with a successful native return, inside the handle's lifetime guard.
+            checkCancelled()
             return StudioTranslation.translateCues(source, contextLines, checkCancelled, progress) { request ->
                 val bytes = nativeTranslate(handle, StudioTranslation.hunyuanPrompt(request).toByteArray(Charsets.UTF_8),
-                    NativeDecodeControl {
-                        try { checkCancelled(); false }
-                        catch (_: CancellationException) { true }
-                    })
+                    control)
                 checkCancelled()
                 bytes
             }
@@ -53,7 +59,7 @@ internal object StudioTextTranslator : SavedTrackTranslator {
         }
     }
 
-    private external fun nativeOpenVerified(modelName: String, threads: Int, descriptor: Int): Long
+    private external fun nativeOpenVerified(modelName: String, threads: Int, descriptor: Int, control: NativeDecodeControl): Long
     private external fun nativeTranslate(handle: Long, promptUtf8: ByteArray, control: NativeDecodeControl?): ByteArray
     private external fun nativeClose(handle: Long)
 }
