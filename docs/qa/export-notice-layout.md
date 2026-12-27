@@ -2,6 +2,8 @@
 
 **Verdict: the original missed-tap regression is fixed on the tested QA branch.** All three jobs in run 52082670282 passed on the same checkout. The default and compact/large-font post-refusal cases each returned three real provider files. No release or physical-device acceptance is implied.
 
+**Follow-up:** [Japanese Save after ordinary finger scrolling](export-readable-japanese-save.md) separates the earlier 13 px scroll position from the confirmed label truncation and records its red-to-green correction.
+
 **Scope.** This is the targeted successor to the [original red picker reproduction](saved-track-export-picker.md). It checks access to existing captions after a damaged detector is refused and repair is declined. It does not rerun recognition, translation, native pause/stop, the whole cumulative gate, or signing.
 
 ## Sources and controls

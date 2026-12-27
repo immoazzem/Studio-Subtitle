@@ -1,0 +1,30 @@
+# Can someone read and tap Japanese SRT Save after declining repair?
+
+**Yes on both tested API 35 emulator profiles.** Ordinary finger scrolling already brought the old button fully into the viewport. The separate defect was its label: even after the user scrolled the whole button into view, the identifying words were cut off. The correction lets the Japanese Save label wrap and gives its outlined button a measured minimum height of 48 dp.
+
+## What changed
+
+* Isolated branch: `qa/export-target-accessibility`, based on the [previous export proof](https://github.com/immoazzem/Studio-Subtitle/commit/3f1fb7f47f3661f9ce645cbd699cb05042c6cf3c). The [earlier 13 px measurement](export-notice-layout.md) described one scroll position, not a scrolling limit.
+* [Regression checkout](https://github.com/immoazzem/Studio-Subtitle/commit/fb3d30b2ab64ddac399c3793d16db55e9a469b73); [corrected and tested checkout](https://github.com/immoazzem/Studio-Subtitle/commit/6647450004eeb2039b7af798b1a4cd195f3788d1). Their only difference is the Japanese Save button in `StudioTranslationActions.kt`. It keeps the same row, label, enabled rule and existing save callback. No changes to scrolling, the notification, storage, the picker contract or the other buttons.
+* The fixture stager initially declined to run on the new branch in [52088477055](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52088477055). Neither post-refusal test reached the UI there. The next checkout explicitly allowed the same two tiny fixture substitutions on the two named QA branches of this repository. No shipping model pin changed.
+* On that unchanged application, [red 52088671767](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52088671767) failed the new readability/visible-size assertion **after** all three Files writes succeeded in each post-refusal lane. The [red ordinary catalog/job](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52088671767/job/161061978177) passed. No tap was retried. The exact same test/workflow ran on the [corrected checkout, run 52089192416](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52089192416).
+
+## Measurements at the first app tap
+
+Fresh API 35 x86_64 emulator per lane; the post-refusal viewports were 320 dp wide and 1 px/dp. From the normal top of Export, only ordinary injected finger drags on the scrollable pane were used to reach Japanese Save. No `performScrollTo()`, focus request, semantics click or dismissal was used to find/activate that first button. We compared the fully visible clickable bounds to its measured size, and read the rendered label's last line end and overflow. These are measured on-screen bounds, not a guess about extra hit slop.
+
+| Post-refusal profile | Before, fully scrolled into view | After, fully scrolled into view | Error text at the successful first tap |
+| --- | --- | --- | --- |
+| 320 dp, system default 1.0×, **3 swipes** | [129×44 dp; 14/17 characters; overflow](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52088671767/job/161061978450) | [129×48 dp; 17/17, one line; no overflow](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52089192416/job/161063677563) | 5 complete lines; button y=323–371 px, error text y=418–518 px: **47 px clear**. |
+| 320 dp, in-app 1.4×, **8 swipes** | [129×44 dp; 5/17; overflow](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52088671767/job/161061978543) | [129×54 dp; 17/17, two lines; no overflow](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52089192416/job/161063677928) | 7 complete lines; button y=208–262 px, error text y=305–515 px: **43 px clear**. |
+
+## Actual files and gate
+
+The saved video was reopened in a new process; one bit of the neutral detector fixture was changed without altering its size or modification time. An ordinary **Transcribe again → Run again → Repair selected models → Not now → Pipeline → Export** produced the genuine integrity refusal and left the prior tracks intact. The snapshots covered the source, public/private WAV, edited Japanese, saved English and raw Japanese. No recognition model ran.
+
+At each font, the first center tap on Japanese Save emitted one genuine Create Document intent while the refusal was still visible. Each subsequent save had its own intent, one accessibility activation of the uniquely labeled Save control in the focused/resumed Android Files picker, one new OS document grant, and a byte-for-byte app-resolver readback. No result, file URI or grant was fabricated. Before the success notice replaced the refusal, its full text was checked; it was not dismissed and there was no wait for expiry.
+
+* Both post-refusal profiles independently returned the expected edited Japanese **50 B** and saved English **48 B** (`007`, 140–750 ms), plus raw Japanese **45 B** (`1`, 90–610 ms). With the [ordinary shipping-catalog job](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52089192416/job/161063677765), the green matrix has **7 successful Android test invocations and 9 real file readbacks**. The ordinary files were **108 / 106 / 85 B** with both cues, order and IDs preserved as in the [original exact-file evidence](saved-track-export-picker.md).
+* The ordinary shipping-catalog job also passed debug lint, app/test assembly, and the full host suite: **337 tests, 0 failures, 0 errors, 1 skipped**. The gate requires the two named cold runs, both full-label/48 dp and refusal records, and the separate per-track file readbacks. No commit-title opt-in.
+
+**Limits:** This is a focused correction on an isolated QA branch, not a release. Large font was set only inside the test composition; no phone/system setting changed. The size/label/ordinary-scroll result applies to **Japanese Save**, not all controls, TalkBack or keyboard navigation. The subsequent English/raw buttons were reached using test scroll-to; their files were verified, not their target sizes. No trained inference, native engine rerun, new ARM64 package, physical Galaxy S24 Ultra check or signed install-over is claimed. No merge, deployment or release.
