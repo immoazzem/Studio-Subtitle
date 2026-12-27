@@ -1,8 +1,9 @@
-# Warm download-tracker return: implementation plan
+# Warm download-tracker return: implementation plan and result
 
-Isolated public QA only; no artifacts, publication, paid runner, Android settings/permission changes, production model download, or merge.
+Isolated public QA only; no artifacts, paid runners, Android settings/permission changes, production model downloads, or merge.
 
-- [ ] In `ModelDownloadControlJourneyTest.kt`, drive Home/launcher return after a controlled tracker timeout while keeping the real service/OS transfers and app lifecycle. Cases: active rows and Stop without touching a separately journaled translator; two successful rows awaiting the existing publisher; conflicting local destination and independent valid sibling; earlier real HTTP 404 plus a later healthy sibling across timeout; a timeout delivered as an explicit Stop is admitted.
-- [ ] Run new journeys on the unchanged product first. Require failure **after** detachment with real OS IDs, including proof of byte movement or terminal OS success.
-- [ ] In `StudioJobs.kt` keep a recovery ticket for a specific timed-out download observer and coordinate Stop/admission. In `MainActivity.kt` observe that ticket only while RESUMED. Use only `watchModels(restore = true)` on the original set; never enqueue on return, touch other system rows, launch a new service or bypass existing storage/repair/pin gates.
-- [ ] Gate with the new real-entry tests, the prior eight control cases, unmodified-catalog host tests/lint, and a fresh review. Record exact commit/run/job and facts not tested in a proof note.
+- [x] Reproduce warm return on unchanged production through the actual Pipeline control, Home and launcher: both an active selection and completed rows, including a conflicting newer local destination.
+- [x] Exercise expiry during positive Stop with a completed sibling, and an earlier real HTTP 404 followed by a healthy sibling. The earlier failure must not disappear.
+- [x] Try observation-only readmission of the original set; check source and the real positive Compose button across the retirement/pre-resume boundary. Reject that design when it loses the queued Stop.
+- [x] Keep one parked logical coordinator in `StudioJobs.kt`, with a per-deadline wake signal, original selection/clock and preserved first error. Use the RESUMED lifecycle only to wake this observer; never start new transfers, relaunch a foreground service automatically, or bypass the original storage/repair/pin checks.
+- [x] Exercise the queued-confirmation race again plus all new and inherited journeys, unmodified-catalog host tests and lint. [Proof, intermediate attempts and limits](../../qa/model-download-foreground-return.md).
