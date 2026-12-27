@@ -120,6 +120,10 @@ struct DecodeControl {
 
 bool decode_abort(void* control) { return static_cast<DecodeControl*>(control)->update(-1); }
 
+// FireRed calls this synchronously only between completed CPU layers. Do not use
+// decode_abort's 80 ms throttle: even two adjacent checkpoints may straddle a UI request.
+bool detector_abort(void* control) { return static_cast<DecodeControl*>(control)->update(0); }
+
 void decode_progress(whisper_context*, whisper_state*, int percent, void* control) {
     static_cast<DecodeControl*>(control)->update(std::clamp(percent, 0, 100));
 }
@@ -297,16 +301,20 @@ Java_com_studiosubtitle_NativeAsr_closeVad(JNIEnv*, jobject, jlong handle) {
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_studiosubtitle_NativeAsr_detectWithSettings(
         JNIEnv* env, jobject, jlong handle, jfloatArray input,
-        jfloat threshold, jfloat min_speech_sec, jfloat min_silence_sec) {
+        jfloat threshold, jfloat min_speech_sec, jfloat min_silence_sec, jobject callback) {
     try {
         auto audio = samples(env, input);
         if (env->ExceptionCheck()) return nullptr;
         firered_vad_segment* spans = nullptr;
         int n = 0;
-        const int status = firered_vad_detect(from_handle<firered_vad_context>(handle), audio.data(),
-                     static_cast<int>(audio.size()), &spans, &n, threshold, min_speech_sec, min_silence_sec);
+        DecodeControl control(env, callback);
+        if (!control.target) { fail(env, "Missing speech detector job control."); return nullptr; }
+        const int status = studio_firered_vad_detect(from_handle<firered_vad_context>(handle), audio.data(),
+                     static_cast<int>(audio.size()), &spans, &n, threshold, min_speech_sec, min_silence_sec,
+                     detector_abort, &control);
         std::unique_ptr<firered_vad_segment, decltype(&std::free)> owner(spans, std::free);
-        if (status < 0 || n < 0 || (n > 0 && !spans)) {
+        if (status == STUDIO_FIRERED_VAD_ABORTED && control.cancelled.load(std::memory_order_relaxed)) return nullptr;
+        if (status != 0 || n < 0 || (n > 0 && !spans)) {
             fail(env, "FireRedVAD failed to analyze an audio window.");
             return nullptr;
         }
@@ -328,16 +336,19 @@ Java_com_studiosubtitle_NativeAsr_detectWithSettings(
 
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_studiosubtitle_NativeAsr_chronosVadProbabilities(
-        JNIEnv* env, jobject, jlong handle, jfloatArray input) {
+        JNIEnv* env, jobject, jlong handle, jfloatArray input, jobject callback) {
     try {
         auto audio = samples(env, input);
         if (env->ExceptionCheck()) return nullptr;
         float* frames = nullptr;
         int n = 0;
-        const int result = firered_vad_probabilities(from_handle<firered_vad_context>(handle),
-            audio.data(), static_cast<int>(audio.size()), &frames, &n);
+        DecodeControl control(env, callback);
+        if (!control.target) { fail(env, "Missing speech detector job control."); return nullptr; }
+        const int result = studio_firered_vad_probabilities(from_handle<firered_vad_context>(handle),
+            audio.data(), static_cast<int>(audio.size()), &frames, &n, detector_abort, &control);
         std::unique_ptr<float, decltype(&std::free)> owner(frames, std::free);
-        if (result < 0 || n < 0 || (n > 0 && !frames)) {
+        if (result == STUDIO_FIRERED_VAD_ABORTED && control.cancelled.load(std::memory_order_relaxed)) return nullptr;
+        if (result != 0 || n < 0 || (n > 0 && !frames)) {
             fail(env, "FireRedVAD could not produce ChronosJAV frame probabilities.");
             return nullptr;
         }

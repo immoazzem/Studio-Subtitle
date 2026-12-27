@@ -33,6 +33,10 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/prepare-crispasr.sh
+          before="$(git -C third_party/crispasr diff -- src/firered_vad.cpp src/firered_vad.h | sha256sum)"
+          bash scripts/prepare-crispasr.sh
+          after="$(git -C third_party/crispasr diff -- src/firered_vad.cpp src/firered_vad.h | sha256sum)"
+          test "$before" = "$after"
           python3 tools/firered-control-qa/stage.py
           ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           cmake -G Ninja -S app/src/main/cpp -B "$RUNNER_TEMP/real-jni" -DCMAKE_BUILD_TYPE=Release \
@@ -110,5 +114,7 @@ jobs:
           readelf -h "$lib" | grep -E 'Machine:.*AArch64'
           readelf -Ws "$lib" > "$RUNNER_TEMP/arm-symbols"
           grep -E 'GLOBAL +DEFAULT +[0-9]+ +Java_com_studiosubtitle_NativeAsr_detectWithSettings$' "$RUNNER_TEMP/arm-symbols"
+          grep -E 'GLOBAL +DEFAULT +[0-9]+ +Java_com_studiosubtitle_NativeAsr_chronosVadProbabilities$' "$RUNNER_TEMP/arm-symbols"
+          if grep -aFq '/cache/firered-control/' "$lib"; then echo 'Unexpected test rendezvous in production target'; exit 1; fi
           if grep -q 'fireqa_' "$RUNNER_TEMP/arm-symbols"; then echo 'Unexpected test probe in production target'; exit 1; fi
           echo 'ARM64 production recognition ELF linked without test probes. Not executed on an ARM64 device.'

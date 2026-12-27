@@ -15,12 +15,22 @@ if [[ "$(git -C "$checkout" rev-parse HEAD)" != "$pin" ]]; then
     exit 1
 fi
 git -C "$checkout" submodule update --init --depth 1 ggml third_party/c2pa-audio
-fire_patch="$repo_root/scripts/patches/crispasr-firered-probabilities.patch"
-if git -C "$checkout" apply --check "$fire_patch"; then
-    git -C "$checkout" apply "$fire_patch"
-elif ! git -C "$checkout" apply --reverse --check "$fire_patch"; then
-    printf '%s\n' "FireRed frame probability patch is incompatible with the pinned source." >&2
-    exit 1
+fire_job_patch="$repo_root/scripts/patches/crispasr-firered-job-control.patch"
+# This patch extends the earlier frame-probability implementation (overlapping hunks).
+# Accept an already-patched tree, a clean pin, or an existing probabilities-only checkout.
+if ! git -C "$checkout" apply --reverse --check "$fire_job_patch" >/dev/null 2>&1; then
+    fire_patch="$repo_root/scripts/patches/crispasr-firered-probabilities.patch"
+    if git -C "$checkout" apply --check "$fire_patch"; then
+        git -C "$checkout" apply "$fire_patch"
+    elif ! git -C "$checkout" apply --reverse --check "$fire_patch"; then
+        printf '%s\n' "FireRed frame probability patch is incompatible with the pinned source." >&2
+        exit 1
+    fi
+    if ! git -C "$checkout" apply --check "$fire_job_patch"; then
+        printf '%s\n' "FireRed caller-side job-control patch is incompatible with the pinned detector." >&2
+        exit 1
+    fi
+    git -C "$checkout" apply "$fire_job_patch"
 fi
 control_patch="$repo_root/scripts/patches/crispasr-whisper-cpu-control.patch"
 if git -C "$checkout" apply --check "$control_patch"; then

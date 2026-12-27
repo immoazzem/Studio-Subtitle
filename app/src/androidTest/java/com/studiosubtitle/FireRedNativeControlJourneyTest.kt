@@ -85,6 +85,9 @@ class FireRedNativeControlJourneyTest {
             assertEquals(898,value("frames",call));assertEquals(if(chronos)898 else 0,value("n",call))
             assertEquals(if(chronos)1 else 0,value("owns",call))
             val probabilities=mark("probabilities",call);assertEquals(898*4L,probabilities.length())
+            // Captured on the unchanged detector in both independent control modes on this API 35 x86_64 fixture.
+            assertEquals("The 898 probabilities must stay byte-identical to the pre-fix controls",
+                "cb8812ede772fe2ecd8991a11b3287f4bdb8fd2b7802da727452066435d0c094",hash(probabilities))
             Log.i("StudioFireRedQA","Uninterrupted "+preset.name+" call "+call+": 898 trained probabilities SHA256="+hash(probabilities)+
                 "; native status 0, returned "+value("n",call)+" values, no speech, input handles closed, tracks preserved.")
             cleaned()

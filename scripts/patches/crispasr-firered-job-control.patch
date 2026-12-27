@@ -1,0 +1,136 @@
+--- a/src/firered_vad.cpp
++++ b/src/firered_vad.cpp
+@@ -425,12 +425,18 @@
+ static int firered_vad_detect_impl(struct firered_vad_context* ctx, const float* samples, int n_samples,
+                                    struct firered_vad_segment** segments, int* n_segments, float threshold,
+                                    float min_speech_sec, float min_silence_sec,
+-                                   float** frame_probabilities, int* n_probabilities) {
++                                   float** frame_probabilities, int* n_probabilities,
++                                   studio_firered_poll poll = nullptr, void* job = nullptr) {
+     if (!ctx || !samples || n_samples <= 0)
+         return -1;
+     auto& m = ctx->model;
+     auto& hp = m.hp;
+ 
++    // All checkpoints run on the caller, outside feature/FSMN parallel loops.
++    // The pinned worker helper joins before returning. A blocking pause therefore
++    // retains local state but never parks a participant required by another worker.
++    const auto interrupted = [&] { return poll && poll(job); };
++    if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+     firered_vad_bench_stage _bs_total("detect_total");
+ 
+     // Compute fbank
+@@ -443,6 +449,7 @@
+     if (n_frames <= 0)
+         return -1;
+ 
++    if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+     // Apply CMVN
+     if (!m.cmvn_mean.empty()) {
+         for (int t = 0; t < n_frames; t++)
+@@ -453,16 +460,19 @@
+     // Forward pass
+     int T = n_frames;
+ 
++    if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+     // fc1: [T, 80] → [T, 256] + ReLU
+     std::vector<float> h(T * hp.H);
+     cpu_linear(features.data(), m.fc1_w.data(), m.fc1_b.data(), h.data(), T, hp.idim, hp.H);
+     cpu_relu(h.data(), T * hp.H);
+ 
++    if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+     // fc2: [T, 256] → [T, 128] + ReLU
+     std::vector<float> p(T * hp.P);
+     cpu_linear(h.data(), m.fc2_w.data(), m.fc2_b.data(), p.data(), T, hp.H, hp.P);
+     cpu_relu(p.data(), T * hp.P);
+ 
++    if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+     // fsmn1
+     std::vector<float> mem(T * hp.P);
+     cpu_fsmn(p.data(), mem.data(), m.fsmn1_lb.data(), m.fsmn1_la.data(), T, hp.P, hp.N1, hp.S1, hp.N2, hp.S2);
+@@ -471,12 +481,15 @@
+     // FSMN blocks
+     std::vector<float> tmp_h(T * hp.H), tmp_p(T * hp.P), tmp_mem(T * hp.P);
+     for (int i = 0; i < (int)m.blocks.size(); i++) {
++        if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+         auto& b = m.blocks[i];
+         // fc1: [T, P] → [T, H] + ReLU
+         cpu_linear(mem.data(), b.fc1_w.data(), b.fc1_b.data(), tmp_h.data(), T, hp.P, hp.H);
+         cpu_relu(tmp_h.data(), T * hp.H);
++        if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+         // fc2: [T, H] → [T, P] (no bias, no ReLU)
+         cpu_linear(tmp_h.data(), b.fc2_w.data(), nullptr, tmp_p.data(), T, hp.H, hp.P);
++        if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+         // FSMN
+         cpu_fsmn(tmp_p.data(), tmp_mem.data(), b.lb_w.data(), b.la_w.data(), T, hp.P, hp.N1, hp.S1, hp.N2, hp.S2);
+         if (i == 0) {
+@@ -487,10 +500,12 @@
+     }
+ 
+ 
++    if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+     // DNN: [T, P] → [T, H] + ReLU
+     cpu_linear(mem.data(), m.dnn_w.data(), m.dnn_b.data(), h.data(), T, hp.P, hp.H);
+     cpu_relu(h.data(), T * hp.H);
+ 
++    if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+     // Output: [T, H] → [T, 1] + sigmoid
+     std::vector<float> probs(T);
+     cpu_linear(h.data(), m.out_w.data(), m.out_b.data(), probs.data(), T, hp.H, 1);
+@@ -518,6 +533,7 @@
+                 features[1], features[2], probs[0], probs[1], probs[2], probs[3], probs[4]);
+     }
+ 
++    if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+     // Android ChronosJAV needs the unsmoothed 10 ms probabilities. Its
+     // segmentation settings differ from the original detect() callers.
+     if (frame_probabilities && n_probabilities) {
+@@ -566,6 +582,7 @@
+         segs.push_back(seg);
+     }
+ 
++    if (interrupted()) return STUDIO_FIRERED_VAD_ABORTED;
+     // Return segments
+     *n_segments = (int)segs.size();
+     if (segs.empty()) {
+@@ -592,3 +609,22 @@
+     return firered_vad_detect_impl(ctx, samples, n_samples, nullptr, nullptr, 0.0f,
+                                   0.0f, 0.0f, probabilities, n_probabilities);
+ }
++
++extern "C" int studio_firered_vad_detect(firered_vad_context* ctx, const float* pcm, int samples,
++                                         firered_vad_segment** segments, int* count, float threshold,
++                                         float min_speech, float min_silence, studio_firered_poll poll, void* job) {
++    if (!segments || !count || !poll) return -1;
++    *segments = nullptr;
++    *count = 0;
++    return firered_vad_detect_impl(ctx, pcm, samples, segments, count, threshold, min_speech, min_silence,
++                                   nullptr, nullptr, poll, job);
++}
++
++extern "C" int studio_firered_vad_probabilities(firered_vad_context* ctx, const float* pcm, int samples,
++                                                float** probabilities, int* count, studio_firered_poll poll, void* job) {
++    if (!probabilities || !count || !poll) return -1;
++    *probabilities = nullptr;
++    *count = 0;
++    return firered_vad_detect_impl(ctx, pcm, samples, nullptr, nullptr, 0.0f, 0.0f, 0.0f,
++                                   probabilities, count, poll, job);
++}
+--- a/src/firered_vad.h
++++ b/src/firered_vad.h
+@@ -22,6 +22,15 @@
+     float end_sec;
+ };
+ 
++// Studio Android: synchronous caller-only checkpoints, scoped to this invocation.
++typedef bool (*studio_firered_poll)(void* job);
++enum { STUDIO_FIRERED_VAD_ABORTED = 1 }; // Distinct from successful silence (0) and failure (-1).
++int studio_firered_vad_detect(struct firered_vad_context* ctx, const float* pcm, int samples,
++                             struct firered_vad_segment** segments, int* count, float threshold,
++                             float min_speech, float min_silence, studio_firered_poll poll, void* job);
++int studio_firered_vad_probabilities(struct firered_vad_context* ctx, const float* pcm, int samples,
++                                    float** probabilities, int* count, studio_firered_poll poll, void* job);
++
+ struct firered_vad_context* firered_vad_init(const char* model_path);
+ void firered_vad_free(struct firered_vad_context* ctx);
+ 

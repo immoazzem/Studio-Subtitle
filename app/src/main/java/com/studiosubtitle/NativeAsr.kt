@@ -126,6 +126,9 @@ object NativeAsr {
         val chronosProb = if (whisperSegments == null && recipe.isChronos)
             FloatArray(((count - 400).coerceAtLeast(0) / 160 + 1).toInt()) else null
         if (whisperSegments == null) {
+            val detectorControl = NativeDecodeControl {
+                try { checkCancelled(); false } catch (_: CancellationException) { true }
+            }
             val vad = openVad(vadModel.absolutePath)
             try {
                 var from = 0L
@@ -139,13 +142,17 @@ object NativeAsr {
                     val audio = StudioMedia.readWavWindow(wav, contextFrom, (contextUntil - contextFrom).toInt())
                     if (chronosProb != null) {
                         // Core ranges do not overlap; only the model's input does.
-                        val windowProb = chronosVadProbabilities(vad, audio)
+                        val windowProb = chronosVadProbabilities(vad, audio, detectorControl)
+                            ?: throw CancellationException("Speech detection stopped.")
+                        checkCancelled()
                         val offset = ((from - contextFrom) / 160).toInt()
                         val first = (from / 160).toInt()
                         val n = minOf(((until - from + 159) / 160).toInt(), chronosProb.size - first, windowProb.size - offset)
                         if (n > 0) windowProb.copyInto(chronosProb, first, offset, offset + n)
                     } else {
-                        val found = detectWithSettings(vad, audio, sensitivity.threshold, sensitivity.minSpeechSec, sensitivity.minSilenceSec)
+                        val found = detectWithSettings(vad, audio, sensitivity.threshold, sensitivity.minSpeechSec,
+                            sensitivity.minSilenceSec, detectorControl) ?: throw CancellationException("Speech detection stopped.")
+                        checkCancelled()
                         var i = 0
                         while (i + 1 < found.size) {
                             val a = found[i++]
@@ -384,12 +391,14 @@ object NativeAsr {
     private external fun openChronosQwen(path: String, threads: Int): Long
     private external fun decodeChronosQwen(handle: Long, audio: FloatArray): ByteArray
     private external fun closeChronosQwen(handle: Long)
-    private external fun chronosVadProbabilities(handle: Long, audio: FloatArray): FloatArray
+    // A native interruption is null. A successful window, including silence, returns an array.
+    private external fun chronosVadProbabilities(handle: Long, audio: FloatArray, control: NativeDecodeControl): FloatArray?
     private external fun openVad(path: String): Long
     private external fun closeVad(handle: Long)
     private external fun detectWithSettings(
         handle: Long, audio: FloatArray, threshold: Float, minSpeechSec: Float, minSilenceSec: Float,
-    ): FloatArray
+        control: NativeDecodeControl,
+    ): FloatArray?
 }
 
 internal data class SampleSpan(val start: Long, val end: Long)

@@ -20,7 +20,8 @@ static void fail(JNIEnv *env, const char *s) {
 JNIEXPORT jlong JNICALL F(openVad)(JNIEnv *env, jobject self, jstring path) { return 1; }
 JNIEXPORT void JNICALL F(closeVad)(JNIEnv *env, jobject self, jlong handle) {}
 JNIEXPORT jfloatArray JNICALL F(detectWithSettings)(JNIEnv *env, jobject self, jlong handle,
-        jfloatArray audio, jfloat threshold, jfloat speech, jfloat silence) {
+        jfloatArray audio, jfloat threshold, jfloat speech, jfloat silence, jobject control) {
+    (void)control; // This legacy cue-display fixture does not test detector computation.
     if ((*env)->GetArrayLength(env, audio) != 8 * 16000) {
         fail(env, "Expected the eight-second neutral QA checkpoint"); return NULL;
     }
