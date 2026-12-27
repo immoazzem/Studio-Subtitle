@@ -374,7 +374,7 @@ object NativeAsr {
         progress(1f)
         // Keep ChronosJAV groups with regrouping off. Default timing stays VAD-only.
         return if (whisperSegRanges != null) StudioSemanticCueOverlap.resolve(cues).cues
-            else if (recipe.isChronos) cues else cleanupCues(crispSequentialDuplicates(recipe, cues))
+            else if (recipe.isChronos) cues else cleanupCues(crispOrdinaryDisplayContent(recipe, cues, checkCancelled))
     }
 
     private external fun nativeAlignJapanese(path: String, pcm: FloatArray, transcriptUtf8: ByteArray, threads: Int): ByteArray?
@@ -516,6 +516,26 @@ internal fun crispSequentialDuplicates(recipe: NativeRecipe, input: List<Cue>): 
     NativeRecipe.WhisperTurbo, NativeRecipe.WhisperLarge, NativeRecipe.Kotoba ->
         ClassicCleanupStages.mergeSequentialDuplicates(input, Cue::startMs, Cue::endMs, Cue::text) { first, last ->
             first.copy(endMs = last.endMs)
+        }
+    NativeRecipe.AnimeWhisper, NativeRecipe.ChronosAnime, NativeRecipe.ChronosQwen -> input
+}
+
+/**
+ * WhisperJAV crispasr/cleanup.py applies repetition to already-merged display cues, not the
+ * recognizer segments. If nothing matched, the original cue and text survive verbatim. No
+ * strict hallucination lists, Classic timing gates or standalone interjection filters here.
+ */
+internal fun crispOrdinaryDisplayContent(recipe: NativeRecipe, input: List<Cue>,
+                                        checkpoint: () -> Unit = {}): List<Cue> = when (recipe) {
+    NativeRecipe.WhisperTurbo, NativeRecipe.WhisperLarge, NativeRecipe.Kotoba ->
+        crispSequentialDuplicates(recipe, input).mapNotNull { cue ->
+            checkpoint()
+            val result = ClassicCuratedRepetition.cleanOrdinary(cue.text, checkpoint)
+            when {
+                result.changes.isEmpty() -> cue
+                !ClassicCleanupStages.hasLinguisticContent(result.text) -> null
+                else -> cue.copy(text = result.text)
+            }
         }
     NativeRecipe.AnimeWhisper, NativeRecipe.ChronosAnime, NativeRecipe.ChronosQwen -> input
 }

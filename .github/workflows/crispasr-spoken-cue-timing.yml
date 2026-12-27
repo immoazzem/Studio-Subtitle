@@ -27,6 +27,13 @@ jobs:
       - name: Compare the pinned post-stitch duplicate stage, including held-out sequences
         if: github.ref_name == 'qa/crispasr-cross-group-duplicates' || github.ref_name == 'qa/crispasr-within-cue-repetition'
         run: bash tools/crisp-lines-qa/prepare-cross-group.sh "$RUNNER_TEMP/oracle" host
+      - name: Select Python for the upstream lockfile's reference wheel
+        if: github.ref_name == 'qa/crispasr-within-cue-repetition'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with: {python-version: '3.13'}
+      - name: Exercise native binding transport and the pinned within-cue stage
+        if: github.ref_name == 'qa/crispasr-within-cue-repetition'
+        run: bash tools/crisp-lines-qa/prepare-repetition.sh "$RUNNER_TEMP/oracle"
       - name: Run complete host suite and debug lint against the unmodified model catalog
         run: |
           bash gradlew --continue -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug
@@ -49,6 +56,10 @@ jobs:
                   expected=(Path(os.environ["RUNNER_TEMP"])/"oracle/duplicate-count.txt").read_text().strip()
                   lines=[s.text or "" for d in ds for s in d.iter("system-out") if expected in (s.text or "")]
                   assert len(lines)==1 and expected.startswith("Compared pinned duplicate runs: 106 sequences"),(expected,lines)
+                  print(expected)
+              if os.environ.get('GITHUB_REF_NAME')=='qa/crispasr-within-cue-repetition':
+                  expected=(Path(os.environ['RUNNER_TEMP'])/'oracle/repetition-count.txt').read_text().strip()
+                  assert sum(expected in (s.text or '') for d in ds for s in d.iter('system-out'))==1,expected
                   print(expected)
           PY
   android:

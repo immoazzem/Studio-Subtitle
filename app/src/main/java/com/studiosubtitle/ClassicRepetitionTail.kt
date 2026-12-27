@@ -1,13 +1,18 @@
 package com.studiosubtitle
 
 
-/** Internal Balanced parity probe: runs ONLY after upstream curated repetition rules. */
+/** Shared upstream generic repetition detector. Only Classic applies the 200-character cut. */
 object ClassicRepetitionTail {
     data class Change(val kind: String, val before: String, val after: String)
     data class Outcome(val text: String, val changes: List<Change>)
 
     fun clean(text: String, checkpoint: () -> Unit = {}): Outcome {
         require(text.codePointCount(0, text.length) <= 4096) { "Repetition parity probe input exceeds 4096 code points" }
+        return finish(text, checkpoint, classicLengthCut = true)
+    }
+
+    // CrispASR's make_sanitizer disables the length cut; never call Classic's bounded probe here.
+    internal fun finish(text: String, checkpoint: () -> Unit, classicLengthCut: Boolean): Outcome {
         if (pythonTrim(text).isEmpty()) return Outcome(text, emptyList())
         val changes = mutableListOf<Change>()
         var current = text
@@ -19,7 +24,7 @@ object ClassicRepetitionTail {
                 current = repeated
             }
         }
-        if (current.codePointCount(0, current.length) > 200) {
+        if (classicLengthCut && current.codePointCount(0, current.length) > 200) {
             val prefix = current.substring(0, current.offsetByCodePoints(0, 200))
             val boundary = listOf('。','、').asSequence().map { prefix.lastIndexOf(it) }
                 .firstOrNull { it >= 0 && prefix.codePointCount(0, it) >= 150 }
@@ -37,6 +42,7 @@ object ClassicRepetitionTail {
         for (n in 2..minOf(50, s.size / 2)) {
             checkpoint()
             for (start in 0 until minOf(n, s.size - n + 1)) {
+                if (s.size > 4096) checkpoint()
                 var p = 0
                 var count = 0
                 while (p <= s.size - n) {

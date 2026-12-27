@@ -87,6 +87,15 @@ object ClassicCuratedRepetition {
 
     internal fun cleanSelected(text: String, checkpoint: () -> Unit, ruleName: String?): ClassicRepetitionTail.Outcome {
         require(text.codePointCount(0, text.length) <= 4096) { "Repetition parity probe input exceeds 4096 code points" }
+        return applyRules(text, checkpoint, ruleName, classicLengthCut = true)
+    }
+
+    /** Same ordered rules, but the ordinary CrispASR row disables length-based truncation. */
+    internal fun cleanOrdinary(text: String, checkpoint: () -> Unit): ClassicRepetitionTail.Outcome =
+        applyRules(text, checkpoint, null, classicLengthCut = false)
+
+    private fun applyRules(text: String, checkpoint: () -> Unit, ruleName: String?,
+                           classicLengthCut: Boolean): ClassicRepetitionTail.Outcome {
         var current = text
         val changes = mutableListOf<ClassicRepetitionTail.Change>()
         for (entry in rules) {
@@ -98,7 +107,7 @@ object ClassicCuratedRepetition {
                 current = next
             }
         }
-        val tail = ClassicRepetitionTail.clean(current, checkpoint)
+        val tail = ClassicRepetitionTail.finish(current, checkpoint, classicLengthCut)
         return ClassicRepetitionTail.Outcome(tail.text, changes + tail.changes)
     }
 }
