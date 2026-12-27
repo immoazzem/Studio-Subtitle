@@ -28,6 +28,13 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     // Raised only after confirmed row/stage cleanup and journal commit, not on an unknown I/O error.
     private class ClearedTransferIssue(message: String) : IllegalStateException(message)
     data class StopOutcome(val discarded: Int, val kept: Int, val issue: String?)
+    // A warm tracker handoff is the same user-selected operation. Keep its first terminal issue
+    // even when that failed row was already cleared and a different sibling is still active.
+    class Issues {
+        var first: Exception? = null
+            private set
+        fun remember(e: Exception) { if (first == null) first = e }
+    }
 
     fun hasPending(models: List<StudioModels.Model>): Boolean = models.any { preferences.contains(it.name) }
 
@@ -44,17 +51,17 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         models: List<StudioModels.Model>,
         continueOnly: Boolean,
         replace: Map<String,String> = emptyMap(),
+        issues: Issues = Issues(),
         checkStop: () -> Unit,
         report: (String, Float?) -> Unit
     ) {
         val worker = currentCoroutineContext()
         val checkTransfer = { worker.ensureActive(); checkStop() }
         checkTransfer()
-        var firstFailure: Exception? = null
         if (!continueOnly) {
             try { enqueueMissing(models, replace, checkTransfer) }
             catch (c: CancellationException) { throw c }
-            catch (e: Exception) { firstFailure = e } // A previous enqueue may already have succeeded.
+            catch (e: Exception) { issues.remember(e) } // A previous enqueue may already have succeeded.
         }
         for (model in models) {
             try { observe(model, checkTransfer, report) }
@@ -62,11 +69,11 @@ internal class StudioModelTransfer(private val context: Context, private val dir
             catch (e: Exception) {
                 // Android enqueues the selected set together. A failed file must not detach the
                 // observer from another running transfer or leave its complete staging file unverified.
-                if (firstFailure == null) firstFailure = e
+                issues.remember(e)
                 report("Download incomplete · " + label(model), null)
             }
         }
-        firstFailure?.let { throw it }
+        issues.first?.let { throw it }
     }
 
     private suspend fun observe(model: StudioModels.Model, checkStop: () -> Unit, report: (String, Float?) -> Unit,

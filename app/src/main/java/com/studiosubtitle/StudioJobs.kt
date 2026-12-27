@@ -21,6 +21,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -28,6 +29,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
 enum class StudioMode(val title: String, val video: Boolean) {
@@ -429,7 +431,15 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     internal val batchEntries = queue.entries
     private var watcher: Job? = null
     private val downloadRequestLock = Any()
-    private var activeDownloadStop: java.util.concurrent.atomic.AtomicBoolean? = null
+    private class DownloadSelection(val models: List<StudioModels.Model>, val translationOnly: Boolean,
+                                    val issues: StudioModelTransfer.Issues = StudioModelTransfer.Issues())
+    private class DownloadControl(val selection: DownloadSelection, val explicitlyStarted: Boolean) {
+        val stop = AtomicBoolean(false)
+        val expired = AtomicBoolean(false)
+    }
+    private data class ExpiredTracker(val job: Job, val control: DownloadControl)
+    private var activeDownloadControl: DownloadControl? = null
+    private val expiredTracker = MutableStateFlow<ExpiredTracker?>(null)
     private var pendingEditorExport: StudioEditorExport? = null
     private val engineSettings = ctx.getSharedPreferences("studio_engine", Context.MODE_PRIVATE)
     private fun savedPresets(): List<StudioSavedPreset> = runCatching {
@@ -753,22 +763,61 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         .associate { it.name to StudioSpeechFiles.repairSelection(File(store.models, it.name)) })
 
     fun modelSetup(replace: Map<String,String> = emptyMap()) {
-        watchModels(restore = false, replace = replace)
-        if (_state.value.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
+        if (watchModels(restore = false, replace = replace))
+            StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
     }
-    fun trackRunningJob() {
+    fun trackRunningJob(explicit: Boolean = false) {
         val current = _state.value
-        if (current.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
-        else if (current.backgroundWork) StudioBackgroundService.show(ctx, StudioBackgroundKind.MEDIA)
+        if (current.downloading) {
+            // A late notification-permission result is not fresh consent to restart a retired
+            // service. The dedicated "Track in notifications" button remains an explicit choice.
+            if (explicit || synchronized(downloadRequestLock) {
+                    activeDownloadControl?.let { it.explicitlyStarted && !it.expired.get() && !it.stop.get() } == true
+                }) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
+        } else if (current.backgroundWork) StudioBackgroundService.show(ctx, StudioBackgroundKind.MEDIA)
     }
     internal fun backgroundTimeLimit(download: Boolean) {
         if (download) {
-            watcher?.cancel()
-            _state.update { it.copy(info = "Android paused app tracking. Model transfers remain with Downloads.") }
+            val retired = synchronized(downloadRequestLock) {
+                val control = activeDownloadControl ?: return
+                val job = watcher ?: return
+                if (!job.isActive || control.stop.get() || !control.expired.compareAndSet(false, true)) return
+                ExpiredTracker(job, control)
+            }
+            // The service stops immediately. Only the app observer yields, at its next existing
+            // control check. Do not cancel the Job: a concurrently admitted Stop must still
+            // remove its own OS rows and verify completed candidates in its ordinary finally.
+            _state.update { if (it.downloading && !it.downloadStopping)
+                it.copy(info = "Android stopped background tracking. Model transfers remain with Downloads.") else it }
+            expiredTracker.value = retired
         } else {
             _state.update { it.copy(info = if (it.translating) "Android paused translation. Both saved subtitle tracks were kept."
                 else "Android reached its background processing limit. Completed audio is kept.") }
             cancel()
+        }
+    }
+
+    /** Called on Main only inside the Activity's RESUMED lifecycle. Joining is cancellable on
+     * Home; the ticket survives. A fresh explicit download gets a different observer. */
+    internal suspend fun recoverModelTrackerWhileResumed() {
+        expiredTracker.collect { retired ->
+            if (retired == null) return@collect
+            retired.job.join()
+            val control = retired.control
+            while (watcher === retired.job && !control.stop.get()) {
+                // A media operation clears 'running' before its final refresh is finished.
+                val other = work
+                if (other != null && !other.isCompleted) { other.join(); continue }
+                if (_state.value.running || _state.value.downloading || _state.value.savingSubtitleCue) {
+                    _state.first { !it.running && !it.downloading && !it.savingSubtitleCue }
+                    continue
+                }
+                break
+            }
+            if (!expiredTracker.compareAndSet(retired, null) || watcher !== retired.job || control.stop.get()) return@collect
+            val prior = control.selection
+            if (prior.issues.first != null || transfers.hasPending(prior.models))
+                watchModels(restore = true, recovering = prior)
         }
     }
 
@@ -781,8 +830,8 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 translationModelDamaged = false, info = "A local translator is available. Tap Translate to check it and translate.") }
             return
         }
-        watchModels(restore = false, translationOnly = true, replace = reviewed)
-        if (_state.value.downloading) StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
+        if (watchModels(restore = false, translationOnly = true, replace = reviewed))
+            StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
     }
 
     fun saveModelBackups(keys: List<String>, folder: Uri) {
@@ -872,57 +921,62 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     // asks the single writer to discard system jobs. Ordinary lifecycle cancellation never does.
     fun stopModelDownloads() {
         synchronized(downloadRequestLock) {
-            if (activeDownloadStop?.compareAndSet(false, true) != true) return
+            if (activeDownloadControl?.stop?.compareAndSet(false, true) != true) return
             _state.update { it.copy(downloadStopping = true, stage = "Stopping model downloads", progress = null,
                 jobTrace = it.recordJob(SystemClock.elapsedRealtime(), "Stopping model downloads")) }
         }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun watchModels(restore: Boolean, translationOnly: Boolean = false, replace: Map<String,String> = emptyMap()) {
-        if (_state.value.running || watcher?.isActive == true || _state.value.downloading) return
+    private fun watchModels(restore: Boolean, translationOnly: Boolean = false, replace: Map<String,String> = emptyMap(),
+                            recovering: DownloadSelection? = null): Boolean {
+        if (_state.value.running || watcher?.isCompleted == false || _state.value.downloading) return false
         // An explicitly reviewed file may have become a fresh same-length candidate while the
         // dialog was visible. Check it once on the worker rather than silently dropping the tap.
-        val files = if (translationOnly) listOf(StudioTranslationModel.file) else selectedSpeechFiles(_state.value).filter {
+        val files = if (restore) emptyList() else if (translationOnly) listOf(StudioTranslationModel.file) else selectedSpeechFiles(_state.value).filter {
             it.name in replace || !StudioSpeechFiles.checkable(speechState(it))
         }
-        if (!restore && files.isEmpty()) return
+        if (!restore && files.isEmpty()) return false
         if (!restore && !translationOnly && files.any { speechState(it)==StudioSpeechFiles.State.DAMAGED && it.name !in replace }) {
             _state.update { it.copy(error="Review the damaged speech models before replacing them.") }
             viewModelScope.launch(Dispatchers.IO) { refresh() }
-            return
+            return false
         }
-        val selected = if (restore) downloadCatalog() else files
-        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
-        synchronized(downloadRequestLock) { activeDownloadStop = stop }
+        val selection = recovering ?: DownloadSelection(if (restore) downloadCatalog() else files, translationOnly)
+        val selected = selection.models
+        val control = DownloadControl(selection, explicitlyStarted = !restore)
+        val stop = control.stop
+        synchronized(downloadRequestLock) { activeDownloadControl = control }
+        val initial = if (recovering == null) "Checking model downloads" else "Reconnecting to existing Android downloads"
         _state.update { it.copy(downloading = true, downloadStopping = false, jobStartedMs = SystemClock.elapsedRealtime(),
-            jobTrace = listOf(StudioJobEvent(0, "Checking model downloads")),
-            stage = "Checking model downloads", progress = null, error = null, info = null) }
+            jobTrace = listOf(StudioJobEvent(0, initial)),
+            stage = initial, progress = null, error = null, info = null) }
         watcher = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
             diagnostics.begin("Model downloads", _state.value)
             var outcome = "Download tracking finished"
             try {
-                val pendingTranslation = transfers.hasPending(listOf(StudioTranslationModel.file))
+                val pendingTranslation = StudioTranslationModel.file in selected && transfers.hasPending(listOf(StudioTranslationModel.file))
                 coroutineContext.ensureActive()
-                transfers.fetch(selected, continueOnly = restore, replace = replace, checkStop = {
+                transfers.fetch(selected, continueOnly = restore, replace = replace, issues = selection.issues, checkStop = {
                     if (stop.get()) throw CancellationException("Explicit stop of selected model transfers")
+                    if (control.expired.get()) throw CancellationException("Android ended background model tracking")
                 }, report = ::progress)
                 val translationDir = translationModelDir()
-                if ((translationOnly || pendingTranslation) && savedTranslator.canCheckLocal(translationDir)) {
+                if ((selection.translationOnly || pendingTranslation) && savedTranslator.canCheckLocal(translationDir)) {
                     _state.update { it.copy(info = "Offline translator available. Tap Translate to check it and translate.",
                         translationModelReady = savedTranslator.isReady(translationDir), translationModelCanCheck = true, translationModelDamaged = false) }
-                } else if (!translationOnly && missingModelFiles(_state.value).isEmpty()) {
+                } else if (!selection.translationOnly && missingModelFiles(_state.value).isEmpty()) {
                     _state.update { it.copy(info = "Model downloads finished. Installed files will be checked before transcription.") }
                 }
             } catch (c: CancellationException) {
-                outcome = "Download tracking stopped"
-                if (!stop.get()) throw c
+                outcome = if (control.expired.get() && !stop.get()) "Android ended background download tracking" else "Download tracking stopped"
+                if (!stop.get() && !control.expired.get()) throw c
             } catch (e: Exception) {
                 outcome = "Download failed: " + e.javaClass.simpleName
                 _state.update { it.copy(error = e.message ?: "Model download failed.") }
             } finally {
                 // Seal admission before checking the flag; don't accept a late tap after finalization.
-                val requested = synchronized(downloadRequestLock) { activeDownloadStop = null; stop.get() }
+                val requested = synchronized(downloadRequestLock) { activeDownloadControl = null; stop.get() }
                 var interruptedStop: CancellationException? = null
                 if (requested) {
                     try {
@@ -959,6 +1013,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
                 interruptedStop?.let { throw it }
             }
         }
+        return true
     }
     private fun progress(label: String, value: Float?) {
         val state = _state.value

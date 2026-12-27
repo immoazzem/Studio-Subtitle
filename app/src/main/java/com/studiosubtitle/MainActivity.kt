@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.provider.Settings
 import kotlinx.coroutines.launch
@@ -88,6 +89,9 @@ fun StudioApp(vm: StudioViewModel) {
     val tracking by StudioBackgroundService.tracking.collectAsState()
     var notificationAllowed by remember { mutableStateOf(studioNotificationsAllowed(context)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, vm) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.recoverModelTrackerWhileResumed() }
+    }
     DisposableEffect(lifecycle, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -347,7 +351,7 @@ fun StudioApp(vm: StudioViewModel) {
                             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                         }) { Text("Enable queue notifications") }
-                        else if (s.queueActive && !tracking) TextButton(onClick = vm::trackRunningJob) { Text("Track in notifications") }
+                        else if (s.queueActive && !tracking) TextButton(onClick = { vm.trackRunningJob(explicit = true) }) { Text("Track in notifications") }
                         if (s.queueActive) s.liveTranscript?.let { StudioLiveTranscriptCard(it) }
                         StudioJobConsole(s.jobTrace)
                     }
@@ -685,7 +689,7 @@ fun StudioApp(vm: StudioViewModel) {
                             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                         }) { Text("Enable progress notifications") }
-                        else if (!tracking) TextButton(onClick = vm::trackRunningJob) { Text("Track in notifications") }
+                        else if (!tracking) TextButton(onClick = { vm.trackRunningJob(explicit = true) }) { Text("Track in notifications") }
                         StudioJobConsole(s.jobTrace)
                     }
                 }

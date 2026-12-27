@@ -367,6 +367,7 @@ class ModelDownloadControlJourneyTest {
             complete == 2
         }
         assertTrue("no background reattachment or early install", models.none { File(dir,it.name).exists() })
+        log("Detached OS snapshot: original IDs " + ids + " both SUCCESSFUL at " + models[0].bytes + " bytes; neither installed before foreground return.")
     }
 
     @Test fun foregroundReturnRestoresActiveTrackingAndStop() {
@@ -391,7 +392,12 @@ class ModelDownloadControlJourneyTest {
                     vm.state.value.downloading && id(0) == ids.first && id(1) == ids.second
                 }
                 live(); tap("Pipeline"); live()
+                assertTrue(vm.state.value.jobTrace.any { it.label == "Reconnecting to existing Android downloads" })
                 assertFalse("return must not relaunch a foreground service", StudioBackgroundService.tracking.value)
+                // Same callback as a delayed permission result; do not actually change permission.
+                ins.runOnMainSync { vm.trackRunningJob() }
+                SystemClock.sleep(1_300)
+                assertFalse("old notification result relaunched the expired service", StudioBackgroundService.tracking.value)
                 assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
                 stop()
                 idle("Stop affects only the retired watcher's original selection", 32_000) {
