@@ -20,7 +20,7 @@ PORT = 37371
 CHUNK = 65536
 TOTAL = CHUNK * 64
 KEYS = ("speech", "vad", "other")
-CASES = ("stop", "complete", "conflict", "error", "admitted")
+CASES = ("stop", "complete", "conflict", "error", "admitted", "swapped")
 
 
 def adb(*args, check=True, timeout=20):
@@ -219,7 +219,7 @@ def execute_case(case):
         # The HTTP server was not in the app process. OS-owned connections
         # survive the death. Never launch the app until these gates are released.
         levels = {"vad": 64}
-        if case in ("stop", "admitted"):
+        if case in ("stop", "admitted", "swapped"):
             levels["speech"] = 30
         elif case in ("complete", "conflict"):
             levels["speech"] = 64
@@ -233,7 +233,7 @@ def execute_case(case):
         print("Postphase instrumentation:\n" + verify.stdout, flush=True)
         with fixture.changed:
             actual = dict(fixture.gets)
-        expected = {"speech": 1, "vad": 1, "other": 1 if case in ("stop", "admitted") else 0}
+        expected = {"speech": 1, "vad": 1, "other": 1 if case in ("stop", "admitted", "swapped") else 0}
         print(f"{case}: HTTP GET counts actual={actual}, expected={expected}", flush=True)
         if verify.returncode != 0 or not re.search(r"^OK \(1 test\)\s*$", verify.stdout, re.MULTILINE):
             raise RuntimeError("Postphase failed (no OK (1 test))")
