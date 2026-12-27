@@ -10,6 +10,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.semantics.SemanticsActions
 import org.junit.Rule
@@ -216,13 +217,13 @@ class ModelDownloadControlJourneyTest {
 
     /** Leave the first real OS row live while the later sibling reaches Android's terminal-success
      * state. The ordinary worker is still observing speech, not verifying VAD. */
-    private fun completedBehindHeldSpeech(f: Fixture): Pair<Long, Long> {
+    private fun completedBehindHeldSpeech(f: Fixture, startSelected: () -> Unit = ::start): Pair<Long, Long> {
         // Permit steady foreground traffic on the held row without ever letting it finish. A
         // single query must observe both actual conditions; do not assume that a byte counter
         // from before the second row finished is still current during Android's startup.
         f.limit("speech", 48)
         f.limit("vad", 64)
-        start()
+        startSelected()
         var first = -1L; var later = -1L
         var last = ""
         idle("one snapshot: speech RUNNING/partial and VAD SUCCESSFUL/full", 32_000) {
@@ -402,7 +403,7 @@ class ModelDownloadControlJourneyTest {
                 idle("automatic live tracker after foreground return, without another Download tap", 12_000) {
                     vm.state.value.downloading && id(0) == ids.first && id(1) == ids.second
                 }
-                live(); tap("Pipeline"); live()
+                live() // This launcher return restores Pipeline; its heading is not a navigation button.
                 assertTrue(vm.state.value.jobTrace.any { it.label == "Reconnecting to existing Android downloads" })
                 assertFalse("return must not relaunch a foreground service", StudioBackgroundService.tracking.value)
                 // Same callback as a delayed permission result; do not actually change permission.
@@ -449,8 +450,13 @@ class ModelDownloadControlJourneyTest {
 
     @Test fun queuedConfirmedStopWinsAsTimeoutTrackerRetires() {
         launch().use { Fixture().use { f ->
-            val (first, later) = completedBehindHeldSpeech(f)
-            tap("Stop downloads"); text("Stop model downloads?")
+            val (first, later) = completedBehindHeldSpeech(f) {
+                // With a Compose test clock dispatch and settle the actual navigation/button
+                // actions through that same clock. Don't race an accessibility event against it.
+                delayedClickUi.onNode(hasText("Pipeline") and hasClickAction()).performClick()
+                delayedClickUi.onNode(hasText("Download selected models") and hasClickAction()).performClick()
+            }
+            delayedClickUi.onNode(hasText("Stop downloads") and hasClickAction()).performClick()
             // Resolve the actual positive button, not the view-model Stop method. Delay dispatch
             // only until the old tracker reports detached, before Main can draw a new frame.
             val click = requireNotNull(delayedClickUi.onNode(hasText("Discard unfinished") and hasClickAction())
@@ -480,6 +486,7 @@ class ModelDownloadControlJourneyTest {
     @Test fun confirmedStopAtTrackerTimeoutStillSettlesTheCompletedSibling() {
         launch().use { Fixture().use { f ->
             val (first, later) = completedBehindHeldSpeech(f)
+            val before = f.served("speech") to f.served("vad")
             val vm = (ctx.applicationContext as StudioApplication).studio
             val fired = AtomicBoolean(false)
             // Deliver the controller's deadline callback exactly when the ordinary positive
@@ -498,7 +505,7 @@ class ModelDownloadControlJourneyTest {
                 assertNull(vm.state.value.error)
                 sendHome(); returnToApp(); SystemClock.sleep(1_300)
                 assertFalse(vm.state.value.downloading); assertTrue(noUnfinished())
-                assertEquals(1,f.served("speech")); assertEquals(1,f.served("vad"))
+                assertEquals(before,f.served("speech") to f.served("vad"))
                 log("Deadline overlapped admitted Stop; unfinished speech discarded; completed VAD pin verified and kept; return did not revive the group.")
             } finally { probe.cancel() }
         } }
@@ -653,7 +660,13 @@ class ModelDownloadControlJourneyTest {
             if (first.size < 3 || first[0] != "GET") return
             val key = first[1].removePrefix("/")
             if (key !in listOf("speech","vad","other")) return
-            while (!lines.readLine().isNullOrEmpty()) { }
+            val headers = mutableMapOf<String,String>()
+            while (true) {
+                val header = lines.readLine() ?: return
+                if (header.isEmpty()) break
+                val separator = header.indexOf(':')
+                if (separator > 0) headers[header.substring(0,separator).lowercase()] = header.substring(separator+1).trim()
+            }
             counts.computeIfAbsent(key) { AtomicInteger() }.incrementAndGet()
             val n = levels.computeIfAbsent(key) { AtomicInteger(9) }
             val out = s.getOutputStream()
@@ -661,12 +674,30 @@ class ModelDownloadControlJourneyTest {
                 out.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray(Charsets.US_ASCII))
                 out.flush(); return
             }
-            out.write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nContent-Length: 4194304\r\n\r\n".toByteArray(Charsets.US_ASCII))
+            // A freshly booted emulator can change default networks before the first UI case.
+            // Let Android's own downloader resume this neutral fixture rather than inject
+            // ERROR_CANNOT_RESUME. This is server-side test data, not an app Pause/Resume path.
+            val tag = "\"" + key + (if (key == "vad" && corruptVad) "-bad" else "-v1") + "\""
+            val total = 4_194_304
+            val range = headers["range"]
+            val rawStart = range?.let { Regex("bytes=([0-9]+)-").matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
+            if (headers["if-match"]?.let { it != tag } == true) {
+                out.write("HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII)); out.flush(); return
+            }
+            val useRange = range != null && (headers["if-range"] == null || headers["if-range"] == tag)
+            if (useRange && (rawStart == null || rawStart !in 0 until total)) {
+                out.write(("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + total + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)); out.flush(); return
+            }
+            val offset = if (useRange) requireNotNull(rawStart) else 0
+            val status = if (useRange) "206 Partial Content\r\nContent-Range: bytes " + offset + "-" + (total-1) + "/" + total else "200 OK"
+            out.write(("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Type: application/octet-stream\r\nETag: " + tag +
+                "\r\nAccept-Ranges: bytes\r\nContent-Length: " + (total-offset) + "\r\n\r\n").toByteArray(Charsets.US_ASCII))
             val data = ByteArray(65_536) { if (key == "speech") 83.toByte() else if (key == "vad" && corruptVad) 88.toByte() else 86.toByte() }
-            for (i in 0 until 64) {
+            for (i in (offset / data.size) until 64) {
                 while (running.get() && i >= n.get()) SystemClock.sleep(20)
                 if (!running.get()) return
-                out.write(data); out.flush()
+                val skip = if (i == offset / data.size) offset % data.size else 0
+                out.write(data,skip,data.size-skip); out.flush()
                 // Leave enough time for DownloadProvider's persisted byte counter, not just TCP completion.
                 if (n.get() < 64) SystemClock.sleep(450)
             }
