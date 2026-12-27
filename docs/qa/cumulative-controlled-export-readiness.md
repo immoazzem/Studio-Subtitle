@@ -1,0 +1,35 @@
+# Can the current native controls ship together without losing English exports?
+
+**The isolated packaging and emulator gates passed; a signed phone update is still on hold.** [First-attempt run 52109016174](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52109016174) ran two jobs against the same [QA checkout 4dcd8984](https://github.com/immoazzem/Studio-Subtitle/commit/4dcd898493ece09009a78b933ed42afd68f7b0b9). From the [previous cumulative checkpoint](https://github.com/immoazzem/Studio-Subtitle/commit/facc7babc393fd3a389de6eb805c502b10869628), only QA, verification and documentation files changed. The release job checked 17 ancestors and verified that the application source, Gradle build inputs and native build/preparation scripts still matched [product c01ce8cf](https://github.com/immoazzem/Studio-Subtitle/commit/c01ce8cf2246e0d2782a0e337e6d97d1496a5b31). No production fix was needed for this gate.
+
+## Actual ARM64 release package, not individual temporary libraries
+
+[Release job 161127402655](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52109016174/job/161127402655) ran normal release assembly, lint and release unit tests (**297 total: 296 passed, 1 skipped, 0 failures/errors**). The package was non-debuggable, unsigned `com.studiosubtitle`, version **0.1.13 / 14**, minimum API 28 and target API 35, with only `arm64-v8a`. APK SHA-256 was `804d4743327b3e62650bd7556ea4f29b7916e9212ac8c485db7ca598f2112c5b`. GitHub reported **zero workflow artifacts**; nothing was signed for distribution or uploaded.
+
+* Nine final AArch64 ELF libraries passed 16 KiB LOAD-segment alignment checks; the APK passed the 16 KiB ZIP alignment check. Every checked ELF dependency name resolved to a packaged library or public API-28 NDK stub. This is static dependency-name closure, not dynamic loading on a phone.
+* All 36 project native declarations in the final DEX mapped to packaged exports. The previous Whisper callback and WhisperSeg ORT termination checks remained green. No test model, signing file, known loader rendezvous path or staged fixture catalog entry was found in the release checks.
+* The ordinary and Chronos FireRed entries (`detectWithSettings` and `chronosVadProbabilities`), and the verified translator open and decode (`nativeOpenVerified` and `nativeTranslate`), each had the expected callback-bearing descriptor, a matching invocation in the release DEX, and its short JNI symbol in the **intended** ARM64 library. Both bridges contain the `update(I)Z` lookup strings; the DEX declares that callback.
+* Short JNI names do not encode C++ parameters. In a separate syntax-only replay of the release compiler commands against the two real translation units, the ARM64 compiler accepted all four exact JNI prototypes and rejected the four negative controls missing the callback. This did not rebuild, modify or execute the packaged libraries.
+
+## Same-project Android Files readbacks
+
+[The separate Android job, 161127403109](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52109016174/job/161127403109), passed its **one integrated instrumentation test** on its first run, API 35 x86_64 with a 192 MiB Java heap. It started with a fresh app data directory, a prepared saved subtitle project, edited Japanese and a genuinely distinct older English track. Only for this disposable debug build, the ordinary verified translator catalog entry points to a generated one-layer **304,064-byte, untrained** Hunyuan GGUF. The fixture was generated from repository code and staged outside the APK. The two original cues have overlapping, deliberately unsorted times, zero-padded IDs, and one literal English passthrough line.
+
+From Home the test opened this project, tapped **Update English**, requested **Pause** during native loading, then tapped **Stop** while acknowledged paused. The first tensor boundary was 66,816 logical bytes; the verified model open returned null before the next boundary, without creating a decoder context. The original three project files remained byte-identical and file descriptors were closed. The fixture's passive rendezvous did not implement the control or supply output.
+
+From the app’s **Export** tab, Android Files saved the old English track and the edited Japanese. A second **Update English** in that same project completed actual CPU inference: 21 prompt tokens, then the intentionally simple output **A** and EOS, not an assessment of translation quality. The new English and original raw Japanese were then saved through Files as well. The app did not download any model. Each operation used one app tap and one confirmed Save in the focused/resumed Android Files activity; the test did not manufacture a result or hand the app a storage grant.
+
+| Time and track | Android-returned display name | Bytes | SHA-256 of actual provider bytes |
+| --- | --- | ---: | --- |
+| After Stop, prior English | `Neutral.previous.en.srt` | 99 | `b38fd7d9e37a2017ba0d3cdd70b51b5559b89bf441e6f3f66d390393e5a47732` |
+| After Stop, edited Japanese | `Neutral.ja.srt` | 94 | `ed6f8a6ef2b2862cb2eefbe4b16d217b2ebbe01aba0b856c8fdba0818cdff8b2` |
+| After retry, fresh English | `Neutral.en.srt` | 83 | `7dc6ee98bc98461517526d201b31de1da0b076b1f3a633ea32ba5633dad01f9a` |
+| After retry, raw CRLF Japanese | `Neutral.raw.ja.srt` | 101 | `73fbd0d9ecfc9601dbee34f707ce0d85e26a65e46c234237e0aeeaae2edfa68b` |
+
+The application resolver reopened all **four distinct, newly OS-granted document URIs again after the final write**. Each matched the independent expected bytes and retained cue `0009` at 2501–4007 ms followed by `007` at 1027–3113 ms. The English update did not change its already-exported predecessor, invent times, reorder overlaps, lose the Japanese edit or alter the imported raw CRLF file.
+
+## What was not retested, and what still blocks release
+
+The new Android test did **not** rerun trained FireRed, the full-size translator, recognition, process-death recovery or every project/export path. Those earlier results are separate: [trained FireRed controls](firered-native-job-control.md), [loader controls and earlier trained Android translation](hymt-native-load-control.md), [video recovery and older cumulative APK](cumulative-project-release-gate.md), and [large-font export access](export-readable-japanese-save.md). In particular, a prior successful test is not a new trained-model or physical-device pass here.
+
+The current final ARM64 package was not executed on a Galaxy S24 Ultra. There is no trained-model latency, battery/thermal, install-over, or full WhisperJAV parity acceptance in this run. Before any data-preserving update, establish the installed app’s package, version code and **public signing certificate**, verify the corresponding signing identity under owner control, and allocate an approved version code above the last distributed one per the stable release policy. An unsigned code-14 QA result does not satisfy those conditions. No release signing material was requested or accessed, and no phone installation, merge, tag, release or deployment was performed.
