@@ -113,6 +113,37 @@ class ModelDownloadControlJourneyTest {
     private fun payload(i: Int) = ByteArray(4_194_304) { if (i == 0) 83.toByte() else 86.toByte() }
     private fun log(s: String) { android.util.Log.i("StudioTransferQA", s) }
 
+    @Test fun neutralAndroidProviderReadyBeforeProductJourneys() {
+        requireFixture()
+        Fixture().use { fixture ->
+            // Infrastructure only, before the product is launched. One OS ID, no manual retry.
+            // Permit Android's own network retry; never repair a failed model case by re-running it.
+            fixture.limit("other",64)
+            val target = File(requireNotNull(ctx.getExternalFilesDir(null)),"qa-provider-readiness.bin")
+            val id = dm.enqueue(DownloadManager.Request(Uri.parse("http://127.0.0.1:37371/other"))
+                .setDestinationUri(Uri.fromFile(target)))
+            try {
+                var last = ""
+                idle("single neutral OS readiness transfer successful/full",180_000) {
+                    dm.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+                        if (!c.moveToFirst()) return@use false
+                        val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                        val reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                        val bytes = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                        val observed = "$status/$reason/$bytes"
+                        if (last != observed) { last = observed; log("Neutral OS readiness: " + observed) }
+                        check(status != DownloadManager.STATUS_FAILED) { "Neutral DownloadProvider readiness failed: " + observed }
+                        status == DownloadManager.STATUS_SUCCESSFUL && bytes == 4_194_304L
+                    } == true
+                }
+                assertArrayEquals(payload(1),target.readBytes())
+                assertEquals(0,fixture.served("speech")); assertEquals(0,fixture.served("vad"))
+                assertTrue(models.none { prefs.contains(it.name) })
+                log("Neutral infrastructure gate: one OS ID completed/verified 4 MiB; no selected-model requests or journal; other GETs=" + fixture.served("other"))
+            } finally { dm.remove(id) }
+        }
+    }
+
     @Test fun capacityRefusalAndExplicitRetry() {
         launch().use { Fixture().use { f ->
             val free=File(dir,"qa-capacity")
