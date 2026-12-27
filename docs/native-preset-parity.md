@@ -16,6 +16,8 @@ The Android code accepts compatible model filenames; the downloadable variants a
 
 On the isolated [ordinary Whisper cue-timing checkpoint](qa/crispasr-spoken-cue-timing.md), all three rows use the shared corrected display-cue rule: closing marks remain text, opening marks travel with the next sentence, and timestamps come from spoken tokens rather than punctuation. The weight-free differential tests the line assembler, not full transcription parity or a released build.
 
+The cumulative [cross-group duplicate checkpoint](qa/crispasr-cross-group-duplicates.md) also applies WhisperJAV's first post-stitch rule to the final display track: three or more identical consecutive lines with every gap below 600 ms and no overlap merge into one. The raw recognizer segment track stays separate. This is not the full desktop sanitizer or its change log.
+
 ## Other upstream recognizer rows
 
 | Upstream row | Actual desktop implementation / default | Required before claiming native parity |
