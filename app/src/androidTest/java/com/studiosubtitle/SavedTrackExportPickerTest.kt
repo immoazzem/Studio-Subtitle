@@ -2,6 +2,7 @@ package com.studiosubtitle
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Rect
 import android.net.Uri
@@ -9,6 +10,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.MediaStore
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -224,4 +226,150 @@ class SavedTrackExportPickerTest {
     @Test fun english()=save("Save English SRT",".en.srt","English SRT saved.",enBytes,en)
     @Test fun raw()=save("Save Raw Japanese SRT",".raw.ja.srt","Raw Japanese SRT saved.",rawBytes,
         firstPass.mapIndexed{i,c->c.copy(sourceId=(i+1).toString())})
+
+    // A second, opt-in isolation of the old boundary. Only the two disposable catalog pins
+    // differ from shipping; the VM, integrity worker, repair dialog and exporters are unmodified.
+    private val filmId="post-refusal-saved-video"
+    private val filmJa=listOf(Cue(140,750,"前の編集。","007"))
+    private val filmEn=listOf(Cue(140,750,"Earlier edit.","007"))
+    private val filmRaw="1\n00:00:00,090 --> 00:00:00,610\n朝です。\n".toByteArray()
+    private val repairPreset=StudioPreset.ChronosAnimeWhisperSeg
+    private fun film()=disk.projects().single { it.id==filmId && it.mode==StudioMode.VIDEO }
+    private fun sourceBytes(uri:Uri)=requireNotNull(app.contentResolver.openInputStream(uri)).use { it.readBytes() }
+    private fun receipt(p:StudioProject):String {
+        val key=hash((p.fingerprint+":"+p.track+":"+StudioMode.EXTRACT.name).toByteArray())
+        return requireNotNull(app.getSharedPreferences("extracted_audio_receipts",0).getString(key,null))
+    }
+    private fun filmSnapshot(p:StudioProject):String {
+        val wav=disk.audioFile(p).readBytes()
+        val public=sourceBytes(Uri.parse(receipt(p)))
+        assertArrayEquals(wav,public);assertEquals(filmJa,disk.loadCues(p.id));assertEquals(filmEn,disk.loadEnglish(p.id)?.cues)
+        assertArrayEquals(filmRaw,requireNotNull(disk.rawJapaneseSrt(p.id)).readBytes())
+        val tracks=File(app.filesDir,"studio/projects").listFiles().orEmpty()
+            .filter { it.name.startsWith(p.id+".") && !it.name.endsWith(".json") }.sortedBy{it.name}
+        assertEquals(3,tracks.size)
+        return (listOf(hash(sourceBytes(Uri.parse(p.uri))),hash(wav),receipt(p))+tracks.map{hash(it.readBytes())}).joinToString("|")
+    }
+    @Test fun seedSavedVideoBeforeColdReopen() {
+        assertEquals("https://fixture.invalid/export-detector",repairPreset.detector.url)
+        assertEquals("https://fixture.invalid/export-generator",repairPreset.model.url)
+        assertTrue(disk.projects().isEmpty())
+        val title=stem+".mp4"
+        val resolver=app.contentResolver
+        val uri=requireNotNull(resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,ContentValues().apply{
+            put(MediaStore.MediaColumns.DISPLAY_NAME,title);put(MediaStore.MediaColumns.MIME_TYPE,"video/mp4")
+            put(MediaStore.MediaColumns.RELATIVE_PATH,"Movies/Studio QA fixture/");put(MediaStore.MediaColumns.IS_PENDING,1)
+        }))
+        resolver.openOutputStream(uri)!!.use { out->ins.context.assets.open("silent-video.mp4").use { it.copyTo(out) } }
+        assertEquals(1,resolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null))
+        val p=StudioProject(filmId,uri.toString(),title,StudioMedia.audioTracks(app,uri).single().index,StudioMode.VIDEO,disk.fingerprint(uri),1L)
+        disk.saveRawJapanese(p.id,listOf(Cue(90,610,"朝です。")));disk.saveCues(p.id,filmJa,true)
+        disk.saveEnglish(p.id,StudioEnglishTrack(studioCueFingerprint(filmJa),"qa",0,filmEn));disk.save(p,verify=true)
+        // Read the precomputed matching silent WAV; no recognition or demux run is repeated.
+        val wav=disk.audioFile(p)
+        ins.context.assets.open("post-refusal-silence.wav").use {input->wav.outputStream().use {out->input.copyTo(out)}}
+        assertTrue(StudioMedia.wavSampleCount(wav)>0)
+        val key=hash((p.fingerprint+":"+p.track+":"+StudioMode.EXTRACT.name).toByteArray())
+        assertEquals(stem+".wav",StudioAutomaticAudio(app).save(key,wav,p.title,{},{_ ->}).name)
+        for((pin,body) in listOf(repairPreset.model to "neutral export generator fixture", repairPreset.detector to "neutral export detector fixture")) {
+            val b=body.toByteArray();assertEquals(pin.sha,hash(b));assertEquals(pin.bytes,b.size.toLong())
+            File(disk.models,pin.name).writeBytes(b)
+        }
+        assertTrue(app.getSharedPreferences("studio_engine",0).edit().putString("preset",repairPreset.name).commit())
+        assertTrue(app.getSharedPreferences("studio_notice_choice",0).edit().putBoolean("asked",true).commit())
+        File(app.cacheDir,"post-refusal-baseline").writeText(filmSnapshot(p))
+        File(app.cacheDir,"post-refusal-pid").writeText(android.os.Process.myPid().toString())
+        Log.i(tag,"Seeded neutral video + published/private WAV bytes="+wav.length()+" sha256="+hash(wav.readBytes())+
+            "; original 007/140..750ms edited pair and distinct 90..610ms raw. No native work.")
+    }
+    @Test fun coldVideoExportsImmediatelyAfterDetectorRefusalAndDeclinedRepair() {
+        val p=film();val prior=File(app.cacheDir,"post-refusal-baseline").readText()
+        assertEquals(prior,filmSnapshot(p))
+        assertNotEquals(File(app.cacheDir,"post-refusal-pid").readText(),android.os.Process.myPid().toString())
+        val launches=ConcurrentLinkedQueue<Intent>()
+        val monitor=object:Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent:Intent):Instrumentation.ActivityResult? {
+                if(intent.action==Intent.ACTION_CREATE_DOCUMENT) {
+                    launches.add(Intent(intent))
+                    Log.i(tag,"After refusal outgoing action="+intent.action+" type="+intent.type+" title="+intent.getStringExtra(Intent.EXTRA_TITLE))
+                    intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                        DocumentsContract.buildDocumentUri(authority,"primary:Download/StudioCumulativeQa"))
+                }
+                return null
+            }
+        }
+        val a=ins.uiAutomation;val oldFlags=a.serviceInfo.flags
+        a.serviceInfo=a.serviceInfo.apply { flags=flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS or
+            AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+        ins.addMonitor(monitor)
+        var step="open saved video"
+        try { ActivityScenario.launch(MainActivity::class.java).use {
+            try {
+                ui.waitUntil(20_000) {vm.state.value.projects.any{it.id==p.id} && vm.state.value.modelsReady}
+                assertEquals(repairPreset,vm.state.value.preset)
+                ui.onNodeWithContentDescription("Open latest project").performClick()
+                ui.waitUntil(20_000){ vm.state.value.active?.id==p.id && !vm.state.value.running }
+                assertEquals(stem+".wav",vm.state.value.savedExtractedWav)
+                assertEquals(prior,filmSnapshot(p))
+                val f=File(disk.models,repairPreset.detector.name)
+                val sibling=File(disk.models,repairPreset.model.name)
+                assertEquals(repairPreset.detector.sha,hash(f.readBytes()));assertEquals(repairPreset.model.sha,hash(sibling.readBytes()))
+                val mtime=f.lastModified()
+                val altered=f.readBytes().also {b->b[b.lastIndex]=(b.last().toInt() xor 1).toByte()}
+                f.writeBytes(altered);assertTrue(f.setLastModified(mtime));assertEquals(mtime,f.lastModified());assertEquals(repairPreset.detector.bytes,f.length())
+                step="ordinary transcribe-again refusal"
+                ui.onNodeWithContentDescription("Project tools").performClick()
+                ui.onNodeWithText("Transcribe again").performClick();ui.onNodeWithText("Run again").performClick()
+                val error="WhisperSeg speech detector failed its installed-file integrity check. Your subtitles were kept. Repair the selected models or restore a verified model backup."
+                waitFor(step){!vm.state.value.running && vm.state.value.error==error && !vm.state.value.modelsReady}
+                // Read the grant baseline BEFORE the old tap sequence. Do not insert a system
+                // dump or an idle delay between declining repair and tapping the Japanese button.
+                var known=grants()
+                Log.i(tag,"Real selected detector digest refused prior to ASR; name="+repairPreset.detector.name+
+                    " sameBytes="+f.length()+" mtimeUnchanged="+(f.lastModified()==mtime)+" state="+vm.state.value.error)
+                ui.onNodeWithContentDescription("Project tools").performClick()
+                ui.onNodeWithText("Repair selected models").performClick();ui.onNodeWithText("Not now").performClick()
+                assertFalse(vm.state.value.downloading);assertArrayEquals(altered,f.readBytes());assertEquals(repairPreset.model.sha,hash(sibling.readBytes()))
+                assertEquals(prior,filmSnapshot(p))
+                ui.onNodeWithText("Pipeline").performClick();ui.onNodeWithText("Export").performClick()
+                fun one(label:String,suffix:String,done:String,want:ByteArray,rows:List<Cue>) {
+                    step=label+" initial app tap"
+                    val count=launches.size
+                    val control=ui.onNodeWithText(label).performScrollTo().assertIsEnabled()
+                    val rectangle=control.fetchSemanticsNode().boundsInRoot
+                    Log.i(tag,"After refusal about to tap "+label+" bounds="+rectangle+" priorErrorVisibleInState="+(vm.state.value.error==error))
+                    control.performClick()
+                    // Snapshot the outgoing count immediately; if the old timeout repeats, refuse
+                    // to re-tap. Report the actual top/active windows before this Activity closes.
+                    step=label+" outgoing CREATE_DOCUMENT"
+                    waitFor(step){launches.size==count+1}
+                    val intent=launches.last()
+                    assertEquals("application/x-subrip",intent.type);assertEquals(stem+suffix,intent.getStringExtra(Intent.EXTRA_TITLE))
+                    step=label+" Files owner/Save";clickRealPickerOnce()
+                    step=label+" actual result and provider bytes"
+                    waitFor(done){!vm.state.value.running && vm.state.value.info==done}
+                    assertNull(vm.state.value.error,vm.state.value.error)
+                    val current=grants();val added=current-known;assertEquals("New provider grant "+added,1,added.size)
+                    val uri=added.single();val bytes=sourceBytes(uri)
+                    val name=app.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)!!.use{c->assertTrue(c.moveToFirst());c.getString(0)}
+                    assertEquals(stem+suffix,name);assertArrayEquals(want,bytes)
+                    assertEquals(rows,StudioSrtImport.parseProject(bytes));assertEquals(prior,filmSnapshot(p));known=current
+                    Log.i(tag,"AFTER-DAMAGE READBACK "+label+" uri="+uri+" bytes="+bytes.size+" sha256="+hash(bytes)+
+                        " rows="+rows.map{c->c.sourceId+":"+c.startMs+".."+c.endMs}+" exact=true protected=true "+compactWindow())
+                }
+                one("Save Japanese SRT",".ja.srt","SRT exported.","007\n00:00:00,140 --> 00:00:00,750\n前の編集。\n".toByteArray(),filmJa)
+                one("Save English SRT",".en.srt","English SRT saved.","007\n00:00:00,140 --> 00:00:00,750\nEarlier edit.\n".toByteArray(),filmEn)
+                one("Save Raw Japanese SRT",".raw.ja.srt","Raw Japanese SRT saved.",filmRaw,listOf(Cue(90,610,"朝です。","1")))
+                assertEquals(3,launches.size);assertFalse(vm.state.value.downloading);assertArrayEquals(altered,f.readBytes())
+            } catch(t:Throwable) {
+                Log.e(tag,"AFTER-DAMAGE FAIL at "+step+" observedIntents="+launches.map{v->v.action+":"+v.getStringExtra(Intent.EXTRA_TITLE)}+
+                    " grants="+grants()+" info="+vm.state.value.info+" error="+vm.state.value.error+" "+compactWindow())
+                (listOfNotNull(a.rootInActiveWindow)+a.windows.mapNotNull{w->w.root}).distinctBy{r->r.windowId}.forEach{r->
+                    nodes(r).filter{n->n.text!=null || n.contentDescription!=null || n.isClickable}.take(55)
+                        .forEach{n->Log.i(tag,"After failure node: "+description(n))}
+                }
+                throw t
+            }
+        } } finally { ins.removeMonitor(monitor);a.serviceInfo=a.serviceInfo.apply{flags=oldFlags} }
+    }
 }

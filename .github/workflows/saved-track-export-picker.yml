@@ -11,6 +11,8 @@ jobs:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      POST_DAMAGE: ${{ startsWith(github.event.head_commit.message, 'test(post-refusal):') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with: {persist-credentials: false}
@@ -18,7 +20,10 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
         with: {cache-read-only: true}
-      - name: Build only the unchanged app and export instrumentation
+      - name: Stage two tiny catalog fixtures for the genuine integrity-refusal boundary (no weights or native control tests)
+        if: env.POST_DAMAGE == 'true'
+        run: python3 tools/export-picker-qa/stage.py
+      - name: Build only the export app and instrumentation
         run: bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Actual Create Document intents and user-selected provider contents
         run: |
@@ -46,13 +51,19 @@ jobs:
           result=0
           target=com.studiosubtitle
           runner=com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner
-          for track in japanese english raw; do
+          cases=(japanese english raw)
+          if [[ "$POST_DAMAGE" == true ]]; then
+            adb shell mkdir -p /sdcard/Download/StudioCumulativeQa
+            cases=(seedSavedVideoBeforeColdReopen coldVideoExportsImmediatelyAfterDetectorRefusalAndDeclinedRepair)
+          fi
+          for track in "${cases[@]}"; do
             adb shell am force-stop "$target"
             adb shell am instrument -w -e class "$target.SavedTrackExportPickerTest#$track" "$runner" | tee "$RUNNER_TEMP/$track.txt"
             if grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$track.txt"; then echo "PASS $track"; else result=1; fi
+            if [[ "$track" == seedSavedVideoBeforeColdReopen && "$result" != 0 ]]; then break; fi
           done
           test "$result" -eq 0
-      - name: Evidence from the three single-attempt picker journeys
+      - name: Evidence from the single-attempt picker journeys
         if: always()
         run: |
           adb="$ANDROID_HOME/platform-tools/adb"
