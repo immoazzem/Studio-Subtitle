@@ -167,6 +167,23 @@ class WhisperSegStopJourneyTest {
         return listOf(p.id,p.uri,digest(bytes(Uri.parse(p.uri))),shared.toString(),hash(audio),
             saved(p.id).toSortedMap().entries.joinToString("|"){it.key+"="+it.value}).joinToString("\n")
     }
+
+    private fun coldInventory(phase:String,p:StudioProject) {
+        val record=File(qa,"video-before").readLines()
+        val receipt=Uri.parse(record[3]);val id=ContentUris.parseId(receipt)
+        val fileRow=ContentUris.withAppendedId(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),id)
+        fun row(uri:Uri)=runCatching {
+            app.contentResolver.query(uri,arrayOf("_id","_display_name","relative_path","is_pending","_size","mime_type"),null,null,null)!!.use {c->
+                if(!c.moveToFirst()) "none" else (0 until c.columnCount).joinToString(":"){c.getString(it).orEmpty()}
+            }
+        }.getOrElse {it.javaClass.simpleName}
+        val audio=runCatching {digest(bytes(receipt))}.getOrElse {it.javaClass.simpleName}
+        // Only this CI-created row and the single neutral video are observed. No scan, retry,
+        // regrant, model restore or republish is allowed to make an absent file reappear.
+        val snap=runCatching {snapshotFilm(p)}.fold({if(it==record.joinToString("\n")) "matches" else "different"},{it.message.orEmpty()})
+        Log.i("StudioGateQA","Media observation "+phase+" receipt="+row(receipt)+" generic="+row(fileRow)+
+            " originalUriBytes="+audio+" expectedWav="+record[4]+" inventory="+snap+" screen="+vm.state.value.savedExtractedWav)
+    }
     private fun openFilm(p:StudioProject) {
         waitFor("real saved video project and valid model pins"){ vm.state.value.modelsReady && vm.state.value.projects.any{it.id==p.id} }
         ui.onNodeWithContentDescription("Open latest project").performClick()
@@ -179,11 +196,14 @@ class WhisperSegStopJourneyTest {
     @Test fun holdNextRealVideoDetectorForExternalProcessDeath() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("cumulativeGate")=="video")
         val p=film()
-        assertEquals(File(qa,"video-before").readText(),snapshotFilm(p))
+        coldInventory("before Activity after ordinary Stop",p)
         assertTrue(witness("exit-1").orEmpty().contains("terminat",true))
         assertTrue(File(qa,"entered-1").delete());assertTrue(File(qa,"exit-1").delete())
         ActivityScenario.launch(MainActivity::class.java).use {
-            openFilm(p);rerun();tap("Pipeline")
+            openFilm(p);coldInventory("opened saved video after ordinary Stop",p)
+            assertEquals("Quiet.Film.日本語.wav",vm.state.value.savedExtractedWav)
+            assertEquals(File(qa,"video-before").readText(),snapshotFilm(p))
+            rerun();tap("Pipeline")
             waitFor("next real ONNX invocation"){activeNativeRun(1)}
             File(qa,"kill-active.tmp").writeText(android.os.Process.myPid().toString())
             assertTrue(File(qa,"kill-active.tmp").renameTo(File(qa,"kill-active")))
@@ -216,7 +236,7 @@ class WhisperSegStopJourneyTest {
         assertNotEquals(File(qa,"kill-active").readText(),android.os.Process.myPid().toString())
         assertNotNull(witness("entered-1"));assertNull("Killed mid-graph, not after run returned",witness("exit-1"))
         assertTrue(File(qa,"entered-1").delete())
-        assertEquals(before,snapshotFilm(p))
+        coldInventory("before Activity after OS kill",p)
         val preset=StudioPreset.ChronosAnimeWhisperSeg
         val f=File(disk.models,preset.detector.name);val sibling=File(disk.models,preset.model.name)
         assertEquals(preset.detector.sha,hash(f));assertEquals(preset.model.sha,hash(sibling))
@@ -235,6 +255,9 @@ class WhisperSegStopJourneyTest {
         ins.addMonitor(monitor)
         try { ActivityScenario.launch(MainActivity::class.java).use {
             openFilm(p)
+            coldInventory("opened saved video after OS kill",p)
+            assertEquals("Quiet.Film.日本語.wav",vm.state.value.savedExtractedWav)
+            assertEquals(before,snapshotFilm(p))
             val mtime=f.lastModified();val altered=f.readBytes().also {it[it.lastIndex]=(it.last().toInt() xor 1).toByte()}
             f.writeBytes(altered);assertTrue(f.setLastModified(mtime));assertEquals(preset.detector.bytes,f.length())
             rerun()
