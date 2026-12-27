@@ -152,8 +152,8 @@ internal object StudioSpeechFiles {
     /** One full check per distinct selected asset per job, including the second pass and timing.
      * Keep canonical basenames (some native loaders dispatch by name), but every alias points to
      * an owned read-only FD, never back to a replaceable external path. No weights are copied. */
-    fun <T> withModels(cache: File, primary: File, legacy: File, pins: List<StudioModels.Model>,
-        check:()->Unit, report:(String,Float?)->Unit, use:(File,()->Unit)->T): T {
+    suspend fun <T> withModels(cache: File, primary: File, legacy: File, pins: List<StudioModels.Model>,
+        check:()->Unit, report:(String,Float?)->Unit, use:suspend (File,()->Unit)->T): T {
         val dir=leaseDir(cache);val held=ArrayList<Held>()
         try {
             for(pin in pins.distinctBy { it.name }) {

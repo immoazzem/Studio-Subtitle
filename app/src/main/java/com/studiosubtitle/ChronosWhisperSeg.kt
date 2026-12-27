@@ -52,7 +52,7 @@ internal object ChronosWhisperSeg {
         return out
     }
 
-    fun detect(wav: File, model: File, count: Long, recipe: NativeRecipe, sensitivity: NativeSensitivity,
+    suspend fun detect(wav: File, model: File, count: Long, recipe: NativeRecipe, sensitivity: NativeSensitivity,
         checkCancelled: () -> Unit, onWindow: (Int, Int, Float?) -> Unit): List<Group> =
         detectRanges(wav, model, count, listOf(SampleSpan(0L, count)), recipe, sensitivity, checkCancelled, onWindow)
 
@@ -60,7 +60,7 @@ internal object ChronosWhisperSeg {
      * Match desktop per-scene feature and VAD resets without reopening ONNX for every scene.
      * Padded ranges intentionally overlap; raw groups keep absolute times for later stitching.
      */
-    fun detectRanges(wav: File, model: File, sourceSamples: Long, ranges: List<SampleSpan>,
+    suspend fun detectRanges(wav: File, model: File, sourceSamples: Long, ranges: List<SampleSpan>,
         recipe: NativeRecipe, sensitivity: NativeSensitivity, checkCancelled: () -> Unit,
         onWindow: (Int, Int, Float?) -> Unit): List<Group> {
         if (ranges.isEmpty()) return emptyList()

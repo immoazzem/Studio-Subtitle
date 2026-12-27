@@ -1483,7 +1483,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         }
     }
 
-    private fun recognizeProject(p: StudioProject, selection: StudioState, check: () -> Unit, out: File,
+    private suspend fun recognizeProject(p: StudioProject, selection: StudioState, check: () -> Unit, out: File,
         samples: Long, readyDir: File, current: () -> Unit): String {
         val passes = listOf(selection.preset to selection.sensitivity) +
             listOfNotNull(selection.secondPreset?.let { it to selection.secondSensitivity })
@@ -1556,7 +1556,7 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         var rawFirst = emptyList<Cue>()
         var fallbackTotal = 0
         var whisperTimingFailures = 0
-        fun runPass(index: Int): List<Cue> {
+        suspend fun runPass(index: Int): List<Cue> {
             val (preset, sensitivity) = passes[index]
             val pass = if (passes.size == 2) " · Pass " + (index + 1) + " of 2" else ""
             progress("Preparing speech engine" + pass, null)

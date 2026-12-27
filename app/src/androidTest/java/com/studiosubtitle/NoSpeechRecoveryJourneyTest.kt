@@ -391,11 +391,13 @@ class NoSpeechRecoveryJourneyTest {
         fixtures();val pin=StudioModels.speech;val original=installedSpeech;val good=original.readBytes()
         var aliases:File?=null;var sawOriginal=false
         try {
-            StudioSpeechFiles.withModels(app.cacheDir,disk.models,disk.legacyModels,listOf(pin),{},{_,_->}) { dir,current ->
-                aliases=dir;val link=File(dir,pin.name);assertTrue(android.system.Os.readlink(link.path).startsWith("/proc/self/fd/"))
-                val newer=File(disk.models,"replacement").apply{writeBytes(changed(good,0))}
-                assertTrue(newer.renameTo(original));assertArrayEquals(good,link.readBytes());sawOriginal=true
-                current()
+            kotlinx.coroutines.runBlocking {
+                StudioSpeechFiles.withModels(app.cacheDir,disk.models,disk.legacyModels,listOf(pin),{},{_,_->}) { dir,current ->
+                    aliases=dir;val link=File(dir,pin.name);assertTrue(android.system.Os.readlink(link.path).startsWith("/proc/self/fd/"))
+                    val newer=File(disk.models,"replacement").apply{writeBytes(changed(good,0))}
+                    assertTrue(newer.renameTo(original));assertArrayEquals(good,link.readBytes());sawOriginal=true
+                    current()
+                }
             }
             fail("The changed original filename must not authorize a subtitle commit")
         } catch(e:java.io.IOException){assertTrue("expected file-identity failure, got "+e.message,e.message.orEmpty().contains("changed while in use"))}
@@ -407,10 +409,12 @@ class NoSpeechRecoveryJourneyTest {
         for(stop in listOf(true,false)) {
             var calls=0;var entered=false
             try {
-                StudioSpeechFiles.withModels(app.cacheDir,disk.models,disk.legacyModels,listOf(StudioModels.speech),{
-                    if(++calls==5) { if(stop) throw kotlinx.coroutines.CancellationException("stop")
-                        else throw java.io.IOException("transient input") }
-                },{_,_->}) { _,_-> entered=true }
+                kotlinx.coroutines.runBlocking {
+                    StudioSpeechFiles.withModels(app.cacheDir,disk.models,disk.legacyModels,listOf(StudioModels.speech),{
+                        if(++calls==5) { if(stop) throw kotlinx.coroutines.CancellationException("stop")
+                            else throw java.io.IOException("transient input") }
+                    },{_,_->}) { _,_-> entered=true }
+                }
                 fail("incomplete check accepted")
             } catch(e:kotlinx.coroutines.CancellationException){ assertTrue(stop) }
               catch(e:java.io.IOException){ assertFalse(stop);assertTrue(e.message.orEmpty().contains("retry transcription")) }

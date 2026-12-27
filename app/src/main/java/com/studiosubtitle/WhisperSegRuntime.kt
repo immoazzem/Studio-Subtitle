@@ -3,11 +3,14 @@ package com.studiosubtitle
 import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
+import android.util.Log
 import java.io.File
 import java.nio.FloatBuffer
 import kotlin.math.exp
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** ONNX probabilities for the pinned WhisperSeg graph. Caller owns session lifetime. */
 internal class WhisperSegRuntime private constructor(
@@ -49,17 +52,11 @@ internal class WhisperSegRuntime private constructor(
         }
     }
 
-    fun probabilities(audio: FloatArray, checkCancelled: () -> Unit = {}): FloatArray {
+    suspend fun probabilities(audio: FloatArray, checkCancelled: () -> Unit = {}): FloatArray {
         val features = WhisperSegFeatures.encode(audio, checkCancelled)
         checkCancelled()
         val logits = OnnxTensor.createTensor(env, FloatBuffer.wrap(features), inputShape).use { tensor ->
-            session.run(mapOf(inputName to tensor), setOf(outputName)).use { result ->
-                val out = result[0] as OnnxTensor
-                check(out.info.shape.contentEquals(outputShape)) { "Unexpected WhisperSeg runtime output shape." }
-                val values = out.floatBuffer
-                check(values.remaining() == outputFrames)
-                FloatArray(outputFrames).also { values.get(it) }
-            }
+            runDetector(tensor)
         }
         checkCancelled()
         check(logits.all(Float::isFinite)) { "WhisperSeg returned invalid speech scores." }
@@ -68,6 +65,45 @@ internal class WhisperSegRuntime private constructor(
             if (x < 0f) { val e = exp(x); e / (1f + e) }
             else 1f / (1f + exp(-x))
         }
+    }
+
+    /** Run on the existing IO worker. Stop asks ORT to terminate; Pause deliberately waits
+     * for the following Kotlin checkpoint rather than claiming to park a running graph. */
+    private suspend fun runDetector(tensor: OnnxTensor): FloatArray = suspendCancellableCoroutine { continuation ->
+        val logits = try {
+            OrtSession.RunOptions().use { options ->
+                val lifetime = Any()
+                var live = true
+                continuation.invokeOnCancellation {
+                    synchronized(lifetime) {
+                        if (live) try {
+                            options.setTerminate(true)
+                        } catch (_: OrtException) {
+                            // The cancelled worker will still discard the result at its boundary.
+                            Log.w("StudioWhisperSeg", "Native termination unavailable; waiting for detector return.")
+                        }
+                    }
+                }
+                try {
+                    if (!continuation.isActive) return@suspendCancellableCoroutine
+                    session.run(mapOf(inputName to tensor), setOf(outputName), options).use { result ->
+                        val out = result[0] as OnnxTensor
+                        check(out.info.shape.contentEquals(outputShape)) { "Unexpected WhisperSeg runtime output shape." }
+                        val values = out.floatBuffer
+                        check(values.remaining() == outputFrames)
+                        FloatArray(outputFrames).also { values.get(it) }
+                    }
+                } finally {
+                    // A simultaneous Stop either finishes its setter here or observes a revoked handle.
+                    // Only the worker closes RunOptions, results, input tensors and the session.
+                    synchronized(lifetime) { live = false }
+                }
+            }
+        } catch (e: Exception) {
+            if (continuation.isActive) continuation.resumeWith(Result.failure(e))
+            return@suspendCancellableCoroutine
+        }
+        continuation.resumeWith(Result.success(logits))
     }
 
     override fun close() = session.close()

@@ -59,7 +59,7 @@ object NativeAsr {
     private val loadNative by lazy { System.loadLibrary("studiosubtitle_jni") }
     const val VAD_FILENAME = "firered-vad.gguf"
 
-    internal fun transcribe(
+    internal suspend fun transcribe(
         wav: File,
         model: File,
         progress: (Float?) -> Unit,
