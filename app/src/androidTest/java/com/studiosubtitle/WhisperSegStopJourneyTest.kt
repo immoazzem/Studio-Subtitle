@@ -88,7 +88,10 @@ class WhisperSegStopJourneyTest {
         disk.saveRawJapanese(p.id,listOf(Cue(90,610,"朝です。")));disk.saveCues(p.id,ja,true);disk.saveEnglish(p.id,en)
         val old=saved(p.id);assertEquals(3,old.size)
         val wav=hash(disk.audioFile(p))
-        if(demuxed) File(qa,"video-before").writeText(snapshotFilm(p))
+        if(demuxed) {
+            File(qa,"video-before").writeText(snapshotFilm(p))
+            Log.i("StudioGateQA","Before detector: "+providerEvidence(p))
+        }
         fun verifyCleanup() {
             assertNull(vm.state.value.liveTranscript)
             assertEquals(0,holdCount());assertTrue(File(app.cacheDir,"verified-speech-inputs").listFiles().orEmpty().isEmpty())
@@ -154,12 +157,35 @@ class WhisperSegStopJourneyTest {
     private fun film()=disk.projects().single { it.title=="Quiet.Film.日本語.mp4" && it.mode==StudioMode.VIDEO }
     private fun bytes(uri:Uri)=app.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
     private fun digest(b:ByteArray)=MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+
+    private fun providerEvidence(p:StudioProject):String {
+        val resolver=app.contentResolver
+        val common=arrayOf("_id","_display_name","relative_path","is_pending","_size","mime_type","owner_package_name")
+        val rows=MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        fun info(uri:Uri,selection:String?=null,args:Array<String>?=null)=runCatching {
+            val projection=if(uri.path.orEmpty().contains("/file")) common+"media_type" else common
+            resolver.query(uri,projection,selection,args,null)!!.use {c->
+                buildList {while(c.moveToNext())add((0 until c.columnCount).joinToString(":"){c.getString(it).orEmpty()})}.toString()
+            }
+        }.getOrElse{it.javaClass.simpleName}
+        val receipts=app.getSharedPreferences("extracted_audio_receipts",0)
+        val receipt=File(qa,"video-before").takeIf{it.isFile}?.readLines()?.getOrNull(3)
+            ?: receipts.all.values.filterIsInstance<String>().singleOrNull{it.startsWith("content://media/")}
+        val exact=receipt?.let(Uri::parse)
+        val generic=exact?.let{ContentUris.withAppendedId(rows,ContentUris.parseId(it))}
+        fun readable(uri:Uri?)=uri?.let{runCatching{digest(bytes(it))}.getOrElse{t->t.javaClass.simpleName}} ?: "none"
+        return "receipt="+receipt+" exact="+exact?.let{info(it)}+" exactBytes="+readable(exact)+
+            " generic="+generic?.let{info(it)}+" genericBytes="+readable(generic)+
+            " namedFiles="+info(rows,"_display_name LIKE ?",arrayOf("Quiet.Film.%"))+" private="+hash(disk.audioFile(p))
+    }
     private fun snapshotFilm(p:StudioProject):String {
         val col=MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val id=app.contentResolver.query(col,arrayOf(MediaStore.MediaColumns._ID),
             "relative_path=? AND _display_name LIKE ? AND is_pending=0",
             arrayOf("Music/Studio Subtitle/","Quiet.Film.日本語%.wav"), null)!!.use { c ->
-                assertEquals("The video should have exactly one shared WAV",1,c.count);assertTrue(c.moveToFirst());c.getLong(0)
+                if(c.count!=1) throw AssertionError("Expected one indexed public WAV, got "+c.count+". "+
+                    providerEvidence(p)+"; projectOpened="+(vm.state.value.active?.id==p.id)+" screen="+vm.state.value.savedExtractedWav)
+                assertTrue(c.moveToFirst());c.getLong(0)
             }
         val shared=ContentUris.withAppendedId(col,id)
         val audio=disk.audioFile(p)
