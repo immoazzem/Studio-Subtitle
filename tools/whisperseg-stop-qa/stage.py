@@ -7,7 +7,7 @@ import wave
 from onnx import TensorProto as T, checker, helper as h
 
 assert os.environ.get("GITHUB_ACTIONS") == "true"
-assert os.environ.get("GITHUB_REF") == "refs/heads/qa/whisperseg-onnx-stop"
+assert os.environ.get("GITHUB_REF") in ("refs/heads/qa/whisperseg-onnx-stop","refs/heads/qa/cumulative-project-release-gate")
 out = Path(os.environ["RUNNER_TEMP"]) / "whisperseg-qa"
 out.mkdir()
 vi = h.make_tensor_value_info

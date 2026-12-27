@@ -1,7 +1,7 @@
 """Add observation/barriers only to the disposable x86_64 test build. No trained ASR weights."""
 from pathlib import Path
 import hashlib, os, re
-assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_REF') == 'refs/heads/qa/native-whisper-stop'
+assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('GITHUB_REF') in ('refs/heads/qa/native-whisper-stop','refs/heads/qa/cumulative-project-release-gate')
 dep=Path('third_party/crispasr')
 def change(path, old, new):
     s=path.read_text()
