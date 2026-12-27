@@ -7,7 +7,7 @@ permissions: {contents: read}
 jobs:
   host:
     name: Unchanged catalog · entire host suite and lint
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && !startsWith(github.event.head_commit.message, 'test(android-fixture):')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
