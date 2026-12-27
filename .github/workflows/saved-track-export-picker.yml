@@ -2,7 +2,7 @@ name: Saved caption exports through Android Files
 on:
   push:
     branches: ['qa/saved-track-export-picker']
-    paths: ['.github/workflows/saved-track-export-picker.yml', 'app/src/androidTest/java/com/studiosubtitle/SavedTrackExportPickerTest.kt', 'app/src/main/**']
+    paths: ['.github/workflows/saved-track-export-picker.yml', 'app/src/androidTest/java/com/studiosubtitle/SavedTrackExportPickerTest.kt', 'app/src/main/**', 'tools/export-picker-qa/**']
 permissions:
   contents: read
 jobs:
@@ -11,8 +11,6 @@ jobs:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    env:
-      POST_DAMAGE: ${{ startsWith(github.event.head_commit.message, 'test(post-refusal):') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with: {persist-credentials: false}
@@ -20,11 +18,26 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
         with: {cache-read-only: true}
+      - name: Build and check the unmodified catalog for ordinary exports
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Product and instrumentation checkout: $GITHUB_SHA"
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest \
+            --tests 'com.studiosubtitle.StudioSrtImportTest' --tests 'com.studiosubtitle.RawJapaneseTest' \
+            --tests 'com.studiosubtitle.PairedTrackOrderTest' --tests 'com.studiosubtitle.StudioEnglishTrackTest'
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/ordinary.apk"
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$RUNNER_TEMP/ordinary-test.apk"
       - name: Stage two tiny catalog fixtures for the genuine integrity-refusal boundary (no weights or native control tests)
-        if: env.POST_DAMAGE == 'true'
         run: python3 tools/export-picker-qa/stage.py
-      - name: Build only the export app and instrumentation
-        run: bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Build the fixture-pin post-refusal variant, without changing the UI or tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only -- app/src/main | sort)" = "$(printf '%s\n' app/src/main/java/com/studiosubtitle/StudioJobs.kt app/src/main/java/com/studiosubtitle/StudioPresets.kt)"
+          git diff --quiet -- app/src/androidTest/java .github/workflows
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Actual Create Document intents and user-selected provider contents
         run: |
           set -euo pipefail
@@ -45,28 +58,48 @@ jobs:
           timeout 300 adb wait-for-device
           timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
           adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
-          adb install app/build/outputs/apk/debug/app-debug.apk
-          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          adb shell mkdir -p /sdcard/Download/StudioExportPickerQa
-          result=0
+          adb install "$RUNNER_TEMP/ordinary.apk"
+          adb install "$RUNNER_TEMP/ordinary-test.apk"
+          adb shell mkdir -p /sdcard/Download/StudioExportPickerQa /sdcard/Download/StudioCumulativeQa
           target=com.studiosubtitle
           runner=com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner
-          cases=(japanese english raw)
-          if [[ "$POST_DAMAGE" == true ]]; then
-            adb shell mkdir -p /sdcard/Download/StudioCumulativeQa
-            cases=(seedSavedVideoBeforeColdReopen coldVideoExportsImmediatelyAfterDetectorRefusalAndDeclinedRepair)
-          fi
-          for track in "${cases[@]}"; do
+          cold=coldVideoExportsImmediatelyAfterDetectorRefusalAndDeclinedRepair
+          run_case() {
+            local profile="$1" case_name="$2" out="$RUNNER_TEMP/$1-$2"
             adb shell am force-stop "$target"
-            adb shell am instrument -w -e class "$target.SavedTrackExportPickerTest#$track" "$runner" | tee "$RUNNER_TEMP/$track.txt"
-            if grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$track.txt"; then echo "PASS $track"; else result=1; fi
-            if [[ "$track" == seedSavedVideoBeforeColdReopen && "$result" != 0 ]]; then break; fi
+            adb logcat -c
+            adb shell am instrument -w -e class "$target.SavedTrackExportPickerTest#$case_name" \
+              -e testedSha "$GITHUB_SHA" -e exportProfile "$profile" "$runner" | tr -d '\r' | tee "$out.result"
+            adb logcat -d -v raw -s StudioExportQA:I '*:S' | tee "$out.log"
+            grep -Fxq 'OK (1 test)' "$out.result"
+            echo "PASS $case_name checkout=$GITHUB_SHA profile=$profile"
+          }
+          # Distinct Android-returned provider readbacks, not merely a green instrumentation exit.
+          require_record() {
+            local logfile="$1" prefix="$2" label="$3" flags="$4" profile="$5"
+            awk -v begin="$prefix $label " -v flags="$flags" -v stamp="testedSha=$GITHUB_SHA profile=$profile" \
+              'index($0, begin)==1 && index($0,"bytes=") && index($0,"sha256=") && index($0,flags) && index($0,stamp) {n++} END {exit n!=1}' "$logfile"
+          }
+          for item in 'japanese:Save Japanese SRT' 'english:Save English SRT' 'raw:Save Raw Japanese SRT'; do
+            name="${item%%:*}"
+            label="${item#*:}"
+            run_case default "$name"
+            logfile="$RUNNER_TEMP/default-$name.log"
+            test "$(grep -c '^READBACK ' "$logfile")" -eq 1
+            require_record "$logfile" READBACK "$label" 'exactExpected=true savedTracksUnchanged=true' default
           done
-          test "$result" -eq 0
-      - name: Evidence from the single-attempt picker journeys
-        if: always()
-        run: |
-          adb="$ANDROID_HOME/platform-tools/adb"
-          if "$adb" get-state >/dev/null 2>&1; then
-            "$adb" logcat -d -s StudioExportQA:V '*:S'
-          fi
+          # Real catalog for ordinary cases above; tiny local fixtures below. Only reset the
+          # disposable app when changing independent projects, NEVER between seed and cold open.
+          adb install -r app/build/outputs/apk/debug/app-debug.apk
+          adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          for profile in default compact-large; do
+            adb shell pm clear "$target" | tr -d '\r' | grep -Fxq Success
+            run_case "$profile" seedSavedVideoBeforeColdReopen
+            run_case "$profile" "$cold"
+            logfile="$RUNNER_TEMP/$profile-$cold.log"
+            grep -F "VISIBLE REFUSAL testedSha=$GITHUB_SHA profile=$profile" "$logfile" | grep -F 'disjoint=true fullText=true'
+            test "$(grep -c '^AFTER-DAMAGE READBACK ' "$logfile")" -eq 3
+            for label in 'Save Japanese SRT' 'Save English SRT' 'Save Raw Japanese SRT'; do
+              require_record "$logfile" 'AFTER-DAMAGE READBACK' "$label" 'exact=true protected=true' "$profile"
+            done
+          done

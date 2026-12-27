@@ -14,6 +14,20 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -41,7 +55,11 @@ class SavedTrackExportPickerTest {
     private val disk get() = StudioStore(app)
     private val vm get() = app.studio
     private val tag = "StudioExportQA"
-    private val stem = "Quiet.Film.日本語"
+    private val profile get() = InstrumentationRegistry.getArguments().getString("exportProfile") ?: "default"
+    private val testedSha get() = requireNotNull(InstrumentationRegistry.getArguments().getString("testedSha"))
+    private val stamp get() = "testedSha="+testedSha+" profile="+profile
+    // Different neutral basename keeps the OS Files grants distinct across isolated profiles.
+    private val stem get() = if (profile == "compact-large") "Quiet.Large.日本語" else "Quiet.Film.日本語"
     private val id = "neutral-export-picker"
     private val authority = "com.android.externalstorage.documents"
     private val docPackages = setOf("com.android.documentsui","com.google.android.documentsui")
@@ -185,7 +203,7 @@ class SavedTrackExportPickerTest {
                 val before=grants()
                 val control=ui.onNodeWithText(button).performScrollTo().assertIsDisplayed().assertIsEnabled()
                 Log.i(tag,"Before "+button+" "+compactWindow()+" grantsBefore="+before.size)
-                control.performClick()
+                control.performTouchInput { click(center) }
                 waitFor("actual outgoing CREATE_DOCUMENT after "+button){launches.isNotEmpty()}
                 val intent=launches.single()
                 assertEquals("application/x-subrip",intent.type);assertEquals(name,intent.getStringExtra(Intent.EXTRA_TITLE))
@@ -207,7 +225,7 @@ class SavedTrackExportPickerTest {
                 assertEquals(1,launches.size);unchanged()
                 Log.i(tag,"READBACK "+button+" returnedGrant="+uri+" name="+display+" mime="+resolver.getType(uri)+
                     " bytes="+bytes.size+" sha256="+hash(bytes)+" orderedIdsAndMs="+parsed.map{c->c.sourceId+":"+c.startMs+".."+c.endMs}+
-                    " exactExpected=true savedTracksUnchanged=true AndroidResult="+message+" "+compactWindow())
+                    " exactExpected=true savedTracksUnchanged=true AndroidResult="+message+" "+stamp+" "+compactWindow())
             } catch(t:Throwable) {
                 // Collect while the picker or unexpected overlay is still present, before
                 // ActivityScenario.close. The only documents or captions here are seeded fixtures.
@@ -227,7 +245,7 @@ class SavedTrackExportPickerTest {
     @Test fun raw()=save("Save Raw Japanese SRT",".raw.ja.srt","Raw Japanese SRT saved.",rawBytes,
         firstPass.mapIndexed{i,c->c.copy(sourceId=(i+1).toString())})
 
-    // A second, opt-in isolation of the old boundary. Only the two disposable catalog pins
+    // A required isolation of the old boundary. Only the two disposable catalog pins
     // differ from shipping; the VM, integrity worker, repair dialog and exporters are unmodified.
     private val filmId="post-refusal-saved-video"
     private val filmJa=listOf(Cue(140,750,"前の編集。","007"))
@@ -303,7 +321,22 @@ class SavedTrackExportPickerTest {
             AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
         ins.addMonitor(monitor)
         var step="open saved video"
-        try { ActivityScenario.launch(MainActivity::class.java).use {
+        val largeProfile = mutableStateOf(false)
+        try { ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            if (profile == "compact-large") scenario.onActivity { activity ->
+                // Test-only layout configuration on the genuine Activity, not a device-wide
+                // setting. Same production App, ViewModel, Files contract and physical tap.
+                activity.setContent {
+                    val deviceDensity = LocalDensity.current
+                    val density = if (largeProfile.value) Density(deviceDensity.density, 1.4f) else deviceDensity
+                    val width = if (largeProfile.value) Modifier.widthIn(max = 320.dp) else Modifier
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        Box(width.fillMaxSize().testTag("QA constrained app")) {
+                            CompositionLocalProvider(LocalDensity provides density) { StudioApp(vm) }
+                        }
+                    }
+                }
+            }
             try {
                 ui.waitUntil(20_000) {vm.state.value.projects.any{it.id==p.id} && vm.state.value.modelsReady}
                 assertEquals(repairPreset,vm.state.value.preset)
@@ -331,14 +364,40 @@ class SavedTrackExportPickerTest {
                 ui.onNodeWithText("Repair selected models").performClick();ui.onNodeWithText("Not now").performClick()
                 assertFalse(vm.state.value.downloading);assertArrayEquals(altered,f.readBytes());assertEquals(repairPreset.model.sha,hash(sibling.readBytes()))
                 assertEquals(prior,filmSnapshot(p))
-                ui.onNodeWithText("Pipeline").performClick();ui.onNodeWithText("Export").performClick()
+                ui.onNodeWithText("Pipeline").performClick()
+                if (profile == "compact-large") ui.runOnIdle { largeProfile.value = true }
+                ui.onNodeWithText("Export").performClick()
                 fun one(label:String,suffix:String,done:String,want:ByteArray,rows:List<Cue>) {
                     step=label+" initial app tap"
                     val count=launches.size
-                    val control=ui.onNodeWithText(label).performScrollTo().assertIsEnabled()
+                    val control=ui.onNode(hasText(label) and hasClickAction()).performScrollTo().assertIsDisplayed().assertIsEnabled()
                     val rectangle=control.fetchSemanticsNode().boundsInRoot
-                    Log.i(tag,"After refusal about to tap "+label+" bounds="+rectangle+" priorErrorVisibleInState="+(vm.state.value.error==error))
-                    control.performClick()
+                    if (count == 0) {
+                        // Read the actual text and hit target *before* the one physical tap. No
+                        // wait for notification expiry, dismissal, or fallback semantics clicks.
+                        assertEquals(error, vm.state.value.error)
+                        val notice=ui.onNodeWithText(error, useUnmergedTree=true).assertIsDisplayed()
+                        val node=notice.fetchSemanticsNode()
+                        val bounds=node.boundsInRoot
+                        val layouts=mutableListOf<TextLayoutResult>()
+                        notice.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { get -> assertTrue(get(layouts)) }
+                        val layout=layouts.single()
+                        assertFalse("Integrity notice text truncated", layout.hasVisualOverflow)
+                        assertEquals(error.length, layout.getLineEnd(layout.lineCount-1))
+                        assertTrue("Integrity notice clipped: "+bounds+" vs "+node.size,
+                            bounds.height >= node.size.height-1 && bounds.width >= node.size.width-1)
+                        val widthDp=if(profile=="compact-large") ui.onNodeWithTag("QA constrained app")
+                            .getUnclippedBoundsInRoot().let { (it.right-it.left).value } else app.resources.configuration.screenWidthDp.toFloat()
+                        if(profile=="compact-large") assertTrue("Unexpected app width "+widthDp,widthDp in 1f..321f)
+                        Log.i(tag,"VISIBLE REFUSAL "+stamp+" widthDp="+widthDp+" fontScale="+
+                            (if(profile=="compact-large") 1.4f else app.resources.configuration.fontScale)+
+                            " notice="+bounds+" lines="+layout.lineCount+" control="+rectangle+
+                            " disjoint="+!bounds.overlaps(rectangle)+" fullText=true")
+                        assertFalse("Integrity notice overlays enabled Export action: "+bounds+" vs "+rectangle,
+                            bounds.overlaps(rectangle))
+                    }
+                    Log.i(tag,"After refusal single physical center tap "+label+" bounds="+rectangle+" "+stamp)
+                    control.performTouchInput { click(center) }
                     // Snapshot the outgoing count immediately; if the old timeout repeats, refuse
                     // to re-tap. Report the actual top/active windows before this Activity closes.
                     step=label+" outgoing CREATE_DOCUMENT"
@@ -355,7 +414,7 @@ class SavedTrackExportPickerTest {
                     assertEquals(stem+suffix,name);assertArrayEquals(want,bytes)
                     assertEquals(rows,StudioSrtImport.parseProject(bytes));assertEquals(prior,filmSnapshot(p));known=current
                     Log.i(tag,"AFTER-DAMAGE READBACK "+label+" uri="+uri+" bytes="+bytes.size+" sha256="+hash(bytes)+
-                        " rows="+rows.map{c->c.sourceId+":"+c.startMs+".."+c.endMs}+" exact=true protected=true "+compactWindow())
+                        " rows="+rows.map{c->c.sourceId+":"+c.startMs+".."+c.endMs}+" exact=true protected=true "+stamp+" "+compactWindow())
                 }
                 one("Save Japanese SRT",".ja.srt","SRT exported.","007\n00:00:00,140 --> 00:00:00,750\n前の編集。\n".toByteArray(),filmJa)
                 one("Save English SRT",".en.srt","English SRT saved.","007\n00:00:00,140 --> 00:00:00,750\nEarlier edit.\n".toByteArray(),filmEn)
