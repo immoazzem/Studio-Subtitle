@@ -211,8 +211,13 @@ fun StudioApp(vm: StudioViewModel) {
             // The English panel already explains this hold. Don't cover its Retry/copy buttons
             // with the same snackbar, especially during repeated reads on a small screen.
             val visible = s.error ?: s.info
-            if (visible != null && visible != s.englishIssue?.notice && visible != "Saved English is available again.")
-                editorSnackbar.showSnackbar(visible)
+            if (visible != null && visible != s.englishIssue?.notice && visible != "Saved English is available again.") {
+                // On Export the error has its own measured space. Keep it readable while the
+                // user scrolls or opens Files; the next state change replaces the message.
+                val duration = if (section == StudioSection.EXPORT && s.error != null)
+                    SnackbarDuration.Indefinite else SnackbarDuration.Short
+                editorSnackbar.showSnackbar(message = visible, duration = duration)
+            }
         }
     }
     val shortName = project?.title?.let { it.substringBeforeLast('.', it) }
@@ -285,6 +290,10 @@ fun StudioApp(vm: StudioViewModel) {
             containerColor = StudioBase,
             bottomBar = {
                 Column {
+                    // Scaffold reserves this host's actual height, including wrapped text.
+                    // Export's scroll viewport and its buttons never sit behind a notice.
+                    if (section == StudioSection.EXPORT)
+                        SnackbarHost(editorSnackbar, Modifier.fillMaxWidth())
                     if (liveJob) {
                         StudioLiveJobStrip(s.stage, s.progress, s.downloading, onDetails = { jobDetails = true })
                         StudioJobActions(s, vm::togglePause, vm::cancel, vm::stopModelDownloads)
@@ -353,7 +362,6 @@ fun StudioApp(vm: StudioViewModel) {
                         onBackupProject = { project?.let { backupProjectId = it.id; projectBackupFolder.launch(null) } },
                         onRestoreProject = { projectRestoreFile.launch(arrayOf("*/*")) },
                         translationActions = translationActions)
-                    SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))
                 } else if (project != null && project.mode.subtitleOnly) {
                     key(project.id) {
                         StudioSubtitleOnlyScreen(project, s.cues, available, onBack = vm::home,
