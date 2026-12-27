@@ -399,11 +399,13 @@ class ModelDownloadControlJourneyTest {
                     !vm.state.value.downloading && (row(ids.first) ?: -1L) > before + 131_072
                 }
                 val after = requireNotNull(row(ids.first))
+                val originalJobStart = vm.state.value.jobStartedMs
                 returnToApp()
                 idle("automatic live tracker after foreground return, without another Download tap", 12_000) {
                     vm.state.value.downloading && id(0) == ids.first && id(1) == ids.second
                 }
                 live() // This launcher return restores Pipeline; its heading is not a navigation button.
+                assertEquals("same logical job across tracker detachment", originalJobStart, vm.state.value.jobStartedMs)
                 assertTrue(vm.state.value.jobTrace.any { it.label == "Reconnecting to existing Android downloads" })
                 assertFalse("return must not relaunch a foreground service", StudioBackgroundService.tracking.value)
                 // Same callback as a delayed permission result; do not actually change permission.
