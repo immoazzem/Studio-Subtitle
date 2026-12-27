@@ -44,7 +44,6 @@ JNIEXPORT jlong JNICALL F(openWhisper)(JNIEnv *env, jobject self, jstring path, 
 JNIEXPORT void JNICALL F(closeWhisper)(JNIEnv *env, jobject self, jlong handle) { free((void *)(intptr_t)handle); }
 JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, jfloatArray audio, jobject control) {
     (void)control; // Intentional opaque chunk in the separate boundary/late-response tests.
-    static const char *lines[] = {"朝の光。", "窓が開いた。", "風が入る。"};
     Fixture *f = (Fixture *)(intptr_t)handle;
     int i = ++f->group;
     if (i > 3 || (*env)->GetArrayLength(env, audio) != 11200) { fail(env, "Unexpected QA group"); return NULL; }
@@ -56,6 +55,16 @@ JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, 
         if (errno != ENOENT || retry >= 3000) { fail(env, "Timed out waiting for staged decoder release"); return NULL; }
         usleep(20000);
     }
+#ifdef STUDIO_QA_SPOKEN_PACKETS
+    // Generated from authentic-format neutral input records only. No expected subtitle data here.
+    #include "crisp_packets.h"
+    const unsigned char *data[] = {packet1, packet2, packet3};
+    const jsize sizes[] = {sizeof packet1, sizeof packet2, sizeof packet3};
+    jbyteArray out = (*env)->NewByteArray(env, sizes[i-1]);
+    if (out) (*env)->SetByteArrayRegion(env, out, 0, sizes[i-1], (const jbyte *)data[i-1]);
+    return out;
+#else
+    static const char *lines[] = {"朝の光。", "窓が開いた。", "風が入る。"};
     // The x86_64 QA ABI is little-endian. One raw segment, 10..40 centiseconds, no token rows.
     int32_t count = 1, length = (int32_t)strlen(lines[i-1]), tokens = 0;
     int64_t start = 10, end = 40;
@@ -65,4 +74,5 @@ JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, 
     jbyteArray out = (*env)->NewByteArray(env, 28+length);
     if (out) (*env)->SetByteArrayRegion(env, out, 0, 28+length, bytes);
     return out;
+#endif
 }

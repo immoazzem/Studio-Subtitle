@@ -108,6 +108,25 @@ class PipelineLiveCueJourneyTest {
         }
     }
 
+    @Test fun ordinaryTranscriptionPreservesRawAndTimesOnlySpokenTokens() = journey(false) {
+        // Real project worker. Only the three native VAD/ASR responses and model data are staged.
+        release(1); release(2); release(3)
+        await("saved result after all three real parser calls", 25_000) { !vm.state.value.running }
+        assertNull(vm.state.value.error)
+        val raw = requireNotNull(disk.rawJapaneseSrt(project.id)).readBytes()
+        val expectedRaw = listOf(Cue(900,1560,"「風。」『雨？』"), Cue(2900,3550,"朝。昼！夕"), Cue(4900,5580,"値3.5．次"))
+        assertArrayEquals("Raw segment text, offsets and spacing are independent of display timing",
+            Subtitle.srt(expectedRaw, preserveRecognizerSpacing = true).toByteArray(),raw)
+        val expected = listOf(Cue(1000,1120,"「風。」"), Cue(1280,1420,"『雨？』"),
+            Cue(3000,3150,"朝。\n昼！"), Cue(3220,3370,"夕"), Cue(4910,5570,"値3.5．次"))
+        val actual = disk.loadCues(project.id)
+        Log.i("StudioSpokenQA","Ordinary project: raw segments=3; expected display cues=$expected; actual=$actual")
+        assertEquals("Display geometry and quote ownership from pinned WhisperJAV",expected,actual)
+        assertEquals(expected,StudioStore(app).loadCues(project.id))
+        assertArrayEquals(raw,requireNotNull(StudioStore(app).rawJapaneseSrt(project.id)).readBytes())
+        assertNull(disk.loadEnglish(project.id))
+    }
+
     @Test fun ordinaryPipelineStreamsBeforeFinishAndCatchesUpAfterHome() = journey(false) {
         release(1); stage(2,1)
         Log.i("StudioLiveQA","Production first-pass callback has one cue; group 2 is gated, ordinary Pipeline selected.")
