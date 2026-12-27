@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -114,7 +116,11 @@ class PipelineLiveCueJourneyTest {
         }
     }
 
-    @Test fun ordinaryTranscriptionPreservesRawAndTimesOnlySpokenTokens() = journey(false, stagedStops = false) {
+    @Test fun ordinaryTranscriptionPreservesRawAndTimesOnlySpokenTokens() = timedProject(false)
+
+    @Test fun timedQuotedDialogueAndOriginalSegmentsExportThroughFiles() = timedProject(true)
+
+    private fun timedProject(exportToFiles: Boolean) = journey(false, stagedStops = false) {
         // Real project worker. Only the three native VAD/ASR responses and model data are staged.
         await("durably published project result", 25_000) { !vm.state.value.running &&
             (disk.rawJapaneseSrt(project.id) != null || vm.state.value.error != null) }
@@ -131,6 +137,43 @@ class PipelineLiveCueJourneyTest {
         assertEquals(expected,StudioStore(app).loadCues(project.id))
         assertArrayEquals(raw,requireNotNull(StudioStore(app).rawJapaneseSrt(project.id)).readBytes())
         assertNull(disk.loadEnglish(project.id))
+        if (exportToFiles) {
+            // A new boundary: independently specified provider bytes, not just app-private project files.
+            val displayBytes = ("1\n00:00:01,000 --> 00:00:01,120\n「風。」\n\n" +
+                "2\n00:00:01,280 --> 00:00:01,420\n『雨？』\n\n" +
+                "3\n00:00:03,000 --> 00:00:03,150\n朝。\n昼！\n\n" +
+                "4\n00:00:03,220 --> 00:00:03,370\n夕\n\n" +
+                "5\n00:00:04,910 --> 00:00:05,570\n値3.5．次\n").toByteArray()
+            val rawBytes = ("1\n00:00:00,900 --> 00:00:01,560\n「風。」『雨？』\n\n" +
+                "2\n00:00:02,900 --> 00:00:03,550\n朝。昼！夕\n\n" +
+                "3\n00:00:04,900 --> 00:00:05,580\n値3.5．次\n").toByteArray()
+            val files = StudioRealFilesQa(ins)
+            ui.onNode(hasText("Export") and SemanticsMatcher.expectValue(SemanticsProperties.Role,Role.Tab))
+                .assertIsEnabled().performClick()
+            fun save(label:String, name:String, done:String, bytes:ByteArray, rows:List<Cue>):Uri {
+                val action = hasText(label) and hasClickAction()
+                return files.readback(label,name,bytes,rows.mapIndexed { i,c -> c.copy(sourceId=(i+1).toString()) },
+                    tap={
+                        ui.onNode(action).performScrollTo()
+                        await("enabled "+label) { ui.onAllNodes(action and isEnabled()).fetchSemanticsNodes().size==1 }
+                        ui.onNode(action).assertIsDisplayed().assertIsEnabled().performTouchInput { click(center) }
+                    }, awaitAppWrite={
+                        await("provider write for "+label) { !vm.state.value.running &&
+                            (vm.state.value.info==done || vm.state.value.error!=null) }
+                        assertNull(vm.state.value.error,vm.state.value.error)
+                        assertEquals(done,vm.state.value.info); assertEquals(project.id,vm.state.value.active?.id)
+                    })
+            }
+            val displayUri = save("Save file","Morning QA.ja.srt","SRT exported.",displayBytes,expected)
+            val rawUri = save("Save Raw Japanese SRT","Morning QA.raw.ja.srt","Raw Japanese SRT saved.",rawBytes,expectedRaw)
+            assertNotEquals(displayUri,rawUri)
+            assertArrayEquals(displayBytes,files.read(displayUri)); assertArrayEquals(rawBytes,files.read(rawUri))
+            val after = StudioStore(app)
+            assertEquals(expected,after.loadCues(project.id))
+            assertArrayEquals(rawBytes,requireNotNull(after.rawJapaneseSrt(project.id)).readBytes())
+            assertNull(after.loadEnglish(project.id)); assertFalse(vm.state.value.downloading)
+            Log.i("StudioSpokenQA","SPOKEN-FILES COMPLETE: two distinct provider documents re-read; five timed display cues with both quoted lines, three separate raw records; project unchanged.")
+        }
     }
 
     @Test fun ordinaryTranscriptionMergesCloseRepeatsButKeepsTheRawSixSegments() = journey(false, stagedStops = false) {

@@ -1,0 +1,209 @@
+name: Cumulative unsigned ARM64 and timed subtitle file qualification
+on:
+  push:
+    branches: [qa/cumulative-spoken-files-release]
+    paths-ignore: ['docs/**']
+permissions:
+  contents: read
+jobs:
+  packaging:
+    name: Pristine unsigned ARM64 APK · release DEX, ELF, lint and unit tests
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with: {cache-read-only: true}
+      - name: Check the cumulative product's ancestry, not disconnected feature branches
+        run: |
+          set -euo pipefail
+          for commit in 7c952f1f248e56ab6bff3c22918185b3ca5f7213 a6e9befa0030c0bf2aa62657e1a00eaa25fbf3e0 \
+            fa3b554cd96948f64c2de2a6625f7356d3643277 a3c2a1e16775eacef3c05109dfa443cb36364d19 \
+            2b874ddb8d272af38778d504ae4a726335812eeb 05f574d356f34fb4dd2bbea109bcacdae18b9615 \
+            a46637584d99e1595e1fb7cfbabd1588c7600e40 f69191b7b8e459276ea29f45248eda8916b7b157 \
+            8023db9f33f04f82baca819fca90c4ae9e2530dc fb72ae80e266d1f4156ed9360132f26aa2ce988a \
+            5519627f2c7b9a926da5659cef02e38df84fd032 4d474afd98dfb140fd7ea10f0d27edc435cdc705 \
+            0333210363752edb462fd2dd217dd4ca6f2cab7e 16b18eef5b53f07ce488700f3782da2612953cf5 \
+            0eac9947da03424351131d51cfdb0dd74826d4c2 c01ce8cf2246e0d2782a0e337e6d97d1496a5b31 \
+            facc7babc393fd3a389de6eb805c502b10869628; do
+            git merge-base --is-ancestor "$commit" HEAD || exit 1
+            printf 'ancestor: %s\n' "$commit"
+          done
+          # Exact post-gate checkpoints: baseline, timed cues, duplicates, repetition, whole-cue rule,
+          # QA-only strict decision, completed sibling, warm and cold recovery, current product/proof.
+          for commit in 7b9bdfe83fc3790d4cef4ee8397db1b08b6ac965 6c64f6026868fbf53cd245ea005b63b9611b2bf5 \
+            e77fa0272e889eb856be442f9169de812505df60 b82fa636c90d2ecf642182d02472605a94874f88 \
+            bc86a5cd4e3d02764d2c438ade0f8affb38b89cb b3adc62ad8f9a7d45950c350a66d9e805a24b75d \
+            730b1c241b234fd00c12d22c81c883a0f13ab1fe e7963aacac8d45dc9bfd862e702c16f72252d9f9 \
+            c3a9a053d0829856d2e1345c72b0d5493d0f4dfc 7d43bd66fe9ba182a44d40bfc32ab6456ca79c71 \
+            28b534d988846686401ca2ec66d2bd9f5442d914; do
+            git merge-base --is-ancestor "$commit" HEAD; printf 'ancestor: %s\n' "$commit"
+          done
+          product=7d43bd66fe9ba182a44d40bfc32ab6456ca79c71
+          # No production, release, build, native preparation or host-test changes at this qualification.
+          git diff --exit-code "$product" HEAD -- . ':(exclude)docs/**' \
+            ':(exclude).github/workflows/cumulative-spoken-files-release.yml' \
+            ':(exclude)app/src/androidTest/java/com/studiosubtitle/PipelineLiveCueJourneyTest.kt' \
+            ':(exclude)tools/pipeline-live-qa/stage-fixture.py'
+          git diff --exit-code b3adc62a^ b3adc62a -- app/
+          git diff --exit-code 730b1c24 "$product" -- app/src/main/assets app/src/main/cpp \
+            'app/src/main/java/com/studiosubtitle/*Crisp*' 'app/src/main/java/com/studiosubtitle/*Classic*' \
+            app/src/main/java/com/studiosubtitle/NativeAsr.kt
+          python3 - <<'PY'
+          import subprocess as s
+          def git(*a):return s.check_output(['git',*a],text=True).strip()
+          product='28b534d988846686401ca2ec66d2bd9f5442d914'
+          qualified=diagnostic=0
+          for row in git('for-each-ref','--format=%(refname:short) %(objectname)','refs/remotes/origin/qa/').splitlines():
+              name,tip=row.rsplit(' ',1)
+              if name=='origin/qa/cumulative-spoken-files-release':continue
+              if s.run(['git','merge-base','--is-ancestor',tip,product]).returncode==0:
+                  qualified+=1;print('included QA head',name,tip);continue
+              base=git('merge-base',product,tip)
+              files=git('diff','--name-only',base,tip,'--','app/src/main','app/src/release','app/build.gradle.kts','build.gradle.kts','settings.gradle.kts','gradle','gradlew','scripts/build*','scripts/prepare*','scripts/*.patch','scripts/patches').splitlines()
+              if files:
+                  assert name=='origin/qa/balanced-large-v2-arm64-smoke' and tip=='50a5d2d8633463ba87601582bde2a49d7763b046' and files==['app/src/main/cpp/classic_ct2/CMakeLists.txt'],(name,tip,files)
+                  # This old external smoke executable is OFF and EXCLUDE_FROM_ALL, not a shipping feature.
+                  delta=git('diff','--unified=0',base,tip,'--',files[0])
+                  assert 'option(STUDIO_CLASSIC_LARGE_V2_QA "Build isolated CT2 large-v2 smoke executable" OFF)' in delta
+                  assert '+  add_executable(studio_classic_large_v2_qa EXCLUDE_FROM_ALL' in delta
+              diagnostic+=1;print('separate diagnostic head',name,tip,files)
+          assert qualified>=76 and diagnostic>=9,(qualified,diagnostic)
+          print('QA heads at checkout: included',qualified,'separate diagnostic',diagnostic)
+          PY
+          test ! -e app/build; test ! -e app/.cxx
+      - name: Install Android toolchain
+        run: |
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$(command -v sdkmanager || true)"
+          if [[ -z "$manager" ]]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          fi
+          test -x "$manager"
+          export ANDROID_HOME="$sdk"
+          "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+      - name: Fetch pinned native sources
+        run: |
+          bash scripts/prepare-crispasr.sh
+          bash scripts/prepare-llama.sh
+          bash scripts/prepare-classic-ct2.sh
+      - name: Build normal unsigned release and run release checks
+        run: bash gradlew --no-build-cache :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease --stacktrace
+      - name: Inspect actual release package (no upload or signing)
+        run: |
+          set -eu
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          ! "$bt/apksigner" verify "$apk" || exit 1
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          cat "$RUNNER_TEMP/badging" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:|uses-permission:)"
+          grep -q "package: name='com.studiosubtitle' versionCode='14' versionName='0.1.13'" "$RUNNER_TEMP/badging"
+          grep -qx "sdkVersion:'28'" "$RUNNER_TEMP/badging"
+          grep -qx "targetSdkVersion:'35'" "$RUNNER_TEMP/badging"
+          ! grep -q "application-debuggable" "$RUNNER_TEMP/badging" || exit 1
+          python3 scripts/verify-arm64-release-closure.py "$apk" "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/28"
+          python3 scripts/verify-android-translator.py "$apk"
+          python3 scripts/verify-android-whisperseg.py "$apk"
+          python3 scripts/verify-android-classic-ct2-apk.py "$apk"
+          python3 scripts/verify-cumulative-release-dex.py "$apk" "$bt/dexdump"
+          python3 tools/cumulative-control-qa/check-abi.py
+          # DEX string membership of new product types; actual control wiring remains checked above.
+          python3 - "$apk" <<'PY'
+          import sys, zipfile, re
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              dex=b''.join(apk.read(n) for n in apk.namelist() if re.fullmatch(r'classes\d*\.dex',n))
+              markers=['Lcom/studiosubtitle/StudioCrispSpokenLines;','Lcom/studiosubtitle/StudioParkedDownload;',
+                      'crispOrdinaryDisplayContent','crispOrdinaryNonverbal','admitParkedStop','studio-parked-download-v1.json']
+              for m in markers:assert m.encode() in dex,m
+              for m in ['https://fixture.invalid/speech','https://fixture.invalid/vad','http://127.0.0.1:37371/',
+                        'Lcom/studiosubtitle/PipelineLiveCueJourneyTest;','Lcom/studiosubtitle/ModelDownloadControlJourneyTest;']:
+                  assert m.encode() not in dex,m
+              assert not any('qa_loopback_network' in n for n in apk.namelist())
+              print('Current release DEX markers:',markers,'; no named debug catalog/picker classes or QA loopback config.')
+          PY
+          git diff --exit-code -- app/src/main app/src/release app/build.gradle.kts
+          stat -c 'unsigned release bytes=%s' "$apk"
+          sha256sum "$apk"
+          python3 - <<'PY'
+          import glob,xml.etree.ElementTree as X
+          reports=[X.parse(f).getroot() for f in glob.glob('app/build/test-results/testReleaseUnitTest/TEST-*.xml')]
+          print({k:sum(int(r.get(k,0)) for r in reports) for k in ('tests','skipped','failures','errors')})
+          required={'CrispSpokenLineOracleTest','CrispDuplicateRunsOracleTest','CrispWithinCueRepetitionTest','CrispExactLoneCueTest'}
+          found={r.get('name','').rsplit('.',1)[-1] for r in reports if int(r.get('tests',0))>int(r.get('skipped',0))}
+          assert required<=found,(required-found)
+          print('Ordinary release suites executed:',sorted(required))
+          assert len(reports)>0 and sum(int(r.get('tests',0)) for r in reports)>=302
+          assert sum(int(r.get('skipped',0)) for r in reports)<=1
+          assert all(int(r.get('failures',0))+int(r.get('errors',0))==0 for r in reports)
+          PY
+
+  android:
+    name: API 35 x86_64 · timed neutral saved audio to two real Files exports
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Execute the pinned Python byte adapter and marks-only geometry
+        run: |
+          set -euo pipefail
+          base=https://raw.githubusercontent.com/meizhong986/WhisperJAV/18d29a5c5a0bd01391ac41a3aaa1e48c47f9798c/whisperjav/crispasr
+          mkdir "$RUNNER_TEMP/oracle"
+          for src in lines engine; do curl -fsSL --retry 2 "$base/$src.py" -o "$RUNNER_TEMP/oracle/$src.py"; done
+          python3 tools/crisp-lines-qa/oracle.py "$RUNNER_TEMP/oracle" "$RUNNER_TEMP/crisp_packets.h"
+      - name: Isolated debug model descriptors and neutral native-response packets only
+        run: |
+          set -euo pipefail
+          python3 tools/pipeline-live-qa/stage-fixture.py
+          ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          out=app/build/generated/fidelity-emulator-jni/x86_64; mkdir -p "$out"
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" -I"$RUNNER_TEMP" -DSTUDIO_QA_SPOKEN_PACKETS -Wall -Werror -fPIC -shared tools/pipeline-live-qa/staged_recognizer.c -o "$out/libstudiosubtitle_jni.so"
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+          bash gradlew --stop
+      - name: Transcribe saved audio, use Export, and re-read both Files documents
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n fidelity -k "$image" --path "$ANDROID_AVD_HOME/fidelity.avd" --force
+          printf '\nhw.ramSize=3072\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/fidelity.avd/config.ini"
+          test -c /dev/kvm
+          launcher=("$ANDROID_HOME/emulator/emulator" -avd fidelity -no-window -no-audio -no-snapshot -no-boot-anim -partition-size 8192 -gpu swiftshader_indirect)
+          # Use existing KVM access on the disposable runner. Never change host or device permissions.
+          if test -w /dev/kvm; then "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          else sudo --preserve-env=ANDROID_HOME,ANDROID_AVD_HOME,ANDROID_SDK_ROOT,HOME "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 & fi
+          trap 'tail -25 "$RUNNER_TEMP/emulator.log" || true' ERR
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
+          adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell mkdir -p /sdcard/Download/StudioControlGate
+          method=timedQuotedDialogueAndOriginalSegmentsExportThroughFiles
+          adb shell am instrument -w -e pipelineFixture staged-jni -e class "com.studiosubtitle.PipelineLiveCueJourneyTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/project.log"
+          adb logcat -d -s StudioSpokenQA:I StudioExportQA:I AndroidRuntime:E '*:S' | tee "$RUNNER_TEMP/files.log"
+          grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/project.log"
+          test "$(grep -Fc 'CONTROL-EXPORT READBACK ' "$RUNNER_TEMP/files.log")" = 2
+          for name in 'Morning QA.ja.srt' 'Morning QA.raw.ja.srt'; do
+            grep -F " name=$name " "$RUNNER_TEMP/files.log" | grep -F 'matched=true'
+          done
+          grep -F 'SPOKEN-FILES COMPLETE:' "$RUNNER_TEMP/files.log"
