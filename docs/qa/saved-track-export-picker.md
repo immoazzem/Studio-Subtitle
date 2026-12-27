@@ -1,5 +1,7 @@
 # Saved-track exports through Android Files: normal and post-repair-refusal paths
 
+**Historical record.** The original red result below is retained. For the later measured-layout correction and same-checkout green ordinary/default/large-font readbacks, see [Export notice layout and Files verification](export-notice-layout.md).
+
 **Verdict:** 3/3 ordinary saved-track exports verified. In a second, single-attempt reproduction following a damaged detector and declined repair, the first Japanese tap did **not** emit a Create Document intent. No OS picker opened on that path. The release gate remains held; no shipping source change was made.
 
 ## Ordinary saved-track evidence
