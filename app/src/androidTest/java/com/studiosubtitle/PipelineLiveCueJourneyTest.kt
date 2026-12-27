@@ -129,6 +129,27 @@ class PipelineLiveCueJourneyTest {
         assertNull(disk.loadEnglish(project.id))
     }
 
+    @Test fun ordinaryTranscriptionMergesCloseRepeatsButKeepsTheRawSixSegments() = journey(false, stagedStops = false) {
+        // Neutral six-region VAD + packet responses. The app owns grouping, cue creation and the project commit.
+        await("saved ordinary result after all six regions", 25_000) { !vm.state.value.running &&
+            (disk.rawJapaneseSrt(project.id) != null || vm.state.value.error != null) }
+        assertNull(vm.state.value.error)
+        val a = "駅に着いた。"
+        val b = "次は港です。"
+        val starts = listOf(900L, 2000L, 3100L, 4200L, 5300L, 6400L)
+        val originals = starts.mapIndexed { i, at -> Cue(at, at+680, if (i < 3) a else b) }
+        val rawBytes = Subtitle.srt(originals, preserveRecognizerSpacing = true).toByteArray()
+        val reopened = StudioStore(app)
+        assertArrayEquals("Six independent original model segments survive",
+            rawBytes,requireNotNull(reopened.rawJapaneseSrt(project.id)).readBytes())
+        val expected = listOf(Cue(950,3700,a), Cue(4250,4800,b), Cue(5350,5900,b), Cue(6500,7000,b))
+        val actual = reopened.loadCues(project.id)
+        Log.i("StudioSpokenQA","Six raw segments; 550/550 ms run, second run has 550/600 ms. Expected=$expected, saved=$actual")
+        assertEquals("Only the first three are a consecutive duplicate run in the pinned cleanup",expected,actual)
+        assertEquals(expected,vm.state.value.cues)
+        assertNull(reopened.loadEnglish(project.id))
+    }
+
     @Test fun ordinaryPipelineStreamsBeforeFinishAndCatchesUpAfterHome() = journey(false) {
         release(1); stage(2,1)
         Log.i("StudioLiveQA","Production first-pass callback has one cue; group 2 is gated, ordinary Pipeline selected.")

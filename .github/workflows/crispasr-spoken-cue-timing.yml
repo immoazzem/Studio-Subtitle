@@ -1,7 +1,7 @@
-name: Ordinary Whisper subtitle geometry
+name: Ordinary Whisper subtitle geometry and cross-group cleanup
 on:
   push:
-    branches: [qa/crispasr-spoken-cue-timing]
+    branches: [qa/crispasr-spoken-cue-timing, qa/crispasr-cross-group-duplicates]
     paths-ignore: ['docs/**']
 permissions: {contents: read}
 jobs:
@@ -24,6 +24,9 @@ jobs:
           mkdir "$RUNNER_TEMP/oracle"
           for src in lines engine; do curl -fsSL --retry 2 "$base/$src.py" -o "$RUNNER_TEMP/oracle/$src.py"; done
           python3 tools/crisp-lines-qa/oracle.py "$RUNNER_TEMP/oracle" "$RUNNER_TEMP/crisp_packets.h" --append-heldout
+      - name: Compare the pinned post-stitch duplicate stage, including held-out sequences
+        if: github.ref_name == 'qa/crispasr-cross-group-duplicates'
+        run: bash tools/crisp-lines-qa/prepare-cross-group.sh "$RUNNER_TEMP/oracle" host
       - name: Run complete host suite and debug lint against the unmodified model catalog
         run: |
           bash gradlew --continue -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug
@@ -31,7 +34,7 @@ jobs:
         if: always()
         run: |
           python3 - <<'PY'
-          import xml.etree.ElementTree as E
+          import os, xml.etree.ElementTree as E
           from pathlib import Path
           ds=[E.parse(p).getroot() for p in Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")]
           assert ds
@@ -42,9 +45,14 @@ jobs:
               actual=[s.text or "" for d in ds for s in d.iter("system-out") if "Compared native JNI packet" in (s.text or "")]
               assert len(actual)==1 and "141 groups / 238 cues" in actual[0],actual
               print(actual[0].strip())
+              if os.environ.get("GITHUB_REF_NAME")=="qa/crispasr-cross-group-duplicates":
+                  expected=(Path(os.environ["RUNNER_TEMP"])/"oracle/duplicate-count.txt").read_text().strip()
+                  lines=[s.text or "" for d in ds for s in d.iter("system-out") if expected in (s.text or "")]
+                  assert len(lines)==1 and expected.startswith("Compared pinned duplicate runs: 106 sequences"),(expected,lines)
+                  print(expected)
           PY
   android:
-    name: Actual project · three staged native token packets / API 35
+    name: Ordinary saved-audio project · neutral staged packets / API 35
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -62,13 +70,18 @@ jobs:
           mkdir "$RUNNER_TEMP/oracle"
           for src in lines engine; do curl -fsSL --retry 2 "$base/$src.py" -o "$RUNNER_TEMP/oracle/$src.py"; done
           python3 tools/crisp-lines-qa/oracle.py "$RUNNER_TEMP/oracle" "$RUNNER_TEMP/crisp_packets.h"
-      - name: Isolated debug model descriptors and three neutral native-response packets only
+      - name: Generate the six input-only cross-group packets using the pinned Python oracle
+        if: github.ref_name == 'qa/crispasr-cross-group-duplicates'
+        run: bash tools/crisp-lines-qa/prepare-cross-group.sh "$RUNNER_TEMP/oracle" android
+      - name: Isolated debug model descriptors and neutral native-response packets only
         run: |
           set -euo pipefail
           python3 tools/pipeline-live-qa/stage-fixture.py
           ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           out=app/build/generated/fidelity-emulator-jni/x86_64; mkdir -p "$out"
-          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" -I"$RUNNER_TEMP" -DSTUDIO_QA_SPOKEN_PACKETS -Wall -Werror -fPIC -shared tools/pipeline-live-qa/staged_recognizer.c -o "$out/libstudiosubtitle_jni.so"
+          extra=()
+          if test "$GITHUB_REF_NAME" = qa/crispasr-cross-group-duplicates; then extra=(-DSTUDIO_QA_CROSS_GROUP_PACKETS); fi
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" -I"$RUNNER_TEMP" -DSTUDIO_QA_SPOKEN_PACKETS "${extra[@]}" -Wall -Werror -fPIC -shared tools/pipeline-live-qa/staged_recognizer.c -o "$out/libstudiosubtitle_jni.so"
           bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
           bash gradlew --stop
       - name: Transcribe saved audio in the app and read the separate raw and edited project tracks
@@ -93,6 +106,8 @@ jobs:
           adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
           adb install app/build/outputs/apk/debug/app-debug.apk
           adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          adb shell am instrument -w -e pipelineFixture staged-jni -e class 'com.studiosubtitle.PipelineLiveCueJourneyTest#ordinaryTranscriptionPreservesRawAndTimesOnlySpokenTokens' com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/project.log"
+          method=ordinaryTranscriptionPreservesRawAndTimesOnlySpokenTokens
+          if test "$GITHUB_REF_NAME" = qa/crispasr-cross-group-duplicates; then method=ordinaryTranscriptionMergesCloseRepeatsButKeepsTheRawSixSegments; fi
+          adb shell am instrument -w -e pipelineFixture staged-jni -e class "com.studiosubtitle.PipelineLiveCueJourneyTest#$method" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/project.log"
           adb logcat -d -s StudioSpokenQA:I AndroidRuntime:E '*:S'
           grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/project.log"

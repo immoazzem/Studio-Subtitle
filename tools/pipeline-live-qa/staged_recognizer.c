@@ -26,9 +26,14 @@ JNIEXPORT jfloatArray JNICALL F(detectWithSettings)(JNIEnv *env, jobject self, j
         fail(env, "Expected the eight-second neutral QA checkpoint"); return NULL;
     }
     // Three isolated half-second regions. Production grouping adds its normal 100 ms padding.
+#ifdef STUDIO_QA_CROSS_GROUP_PACKETS
+    const jfloat spans[] = {1,1.5f, 2.1f,2.6f, 3.2f,3.7f, 4.3f,4.8f, 5.4f,5.9f, 6.5f,7};
+#else
     const jfloat spans[] = {1, 1.5f, 3, 3.5f, 5, 5.5f};
-    jfloatArray out = (*env)->NewFloatArray(env, 6);
-    if (out) (*env)->SetFloatArrayRegion(env, out, 0, 6, spans);
+#endif
+    const jsize count = (jsize)(sizeof spans / sizeof spans[0]);
+    jfloatArray out = (*env)->NewFloatArray(env, count);
+    if (out) (*env)->SetFloatArrayRegion(env, out, 0, count, spans);
     return out;
 }
 JNIEXPORT jlong JNICALL F(openWhisper)(JNIEnv *env, jobject self, jstring path, jint threads) {
@@ -46,7 +51,12 @@ JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, 
     (void)control; // Intentional opaque chunk in the separate boundary/late-response tests.
     Fixture *f = (Fixture *)(intptr_t)handle;
     int i = ++f->group;
-    if (i > 3 || (*env)->GetArrayLength(env, audio) != 11200) { fail(env, "Unexpected QA group"); return NULL; }
+#ifdef STUDIO_QA_CROSS_GROUP_PACKETS
+    const int group_count = 6;
+#else
+    const int group_count = 3;
+#endif
+    if (i > group_count || (*env)->GetArrayLength(env, audio) != 11200) { fail(env, "Unexpected QA group"); return NULL; }
 #ifndef STUDIO_QA_SPOKEN_PACKETS
     char gate[PATH_MAX + 16];
     snprintf(gate, sizeof gate, "%s.allow%d", f->path, i);
@@ -60,8 +70,13 @@ JNIEXPORT jbyteArray JNICALL F(decode)(JNIEnv *env, jobject self, jlong handle, 
 #ifdef STUDIO_QA_SPOKEN_PACKETS
     // Generated from authentic-format neutral input records only. No expected subtitle data here.
     #include "crisp_packets.h"
+#ifdef STUDIO_QA_CROSS_GROUP_PACKETS
+    const unsigned char *data[] = {packet1,packet2,packet3,packet4,packet5,packet6};
+    const jsize sizes[] = {sizeof packet1,sizeof packet2,sizeof packet3,sizeof packet4,sizeof packet5,sizeof packet6};
+#else
     const unsigned char *data[] = {packet1, packet2, packet3};
     const jsize sizes[] = {sizeof packet1, sizeof packet2, sizeof packet3};
+#endif
     jbyteArray out = (*env)->NewByteArray(env, sizes[i-1]);
     if (out) (*env)->SetByteArrayRegion(env, out, 0, sizes[i-1], (const jbyte *)data[i-1]);
     return out;
