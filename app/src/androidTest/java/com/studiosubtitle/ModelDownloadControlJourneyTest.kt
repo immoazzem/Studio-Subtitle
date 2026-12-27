@@ -300,6 +300,130 @@ class ModelDownloadControlJourneyTest {
         } }
     }
 
+    private fun sendHome() {
+        assertTrue(ins.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+        idle("launcher in front") {
+            val owner = ins.uiAutomation.rootInActiveWindow?.packageName?.toString()
+            owner != null && owner != ctx.packageName
+        }
+    }
+
+    private fun returnToApp() {
+        ctx.startActivity(requireNotNull(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        idle("ordinary launcher return to Studio") {
+            ins.uiAutomation.rootInActiveWindow?.packageName?.toString() == ctx.packageName
+        }
+    }
+
+    /** Only the clock expiry is controlled. The OS transfers, launcher transition, process,
+     * Activity, normal app observer, pin checks and Stop buttons are real. Do not change
+     * Android's device-wide six-hour limit or make foreground return start another GET. */
+    private fun detachBehindHome(f: Fixture): Pair<Long,Long> {
+        start()
+        val vm = (ctx.applicationContext as StudioApplication).studio
+        idle("both selected OS rows transferring, service tracking") {
+            id(0) >= 0 && id(1) >= 0 && (row(id(0)) ?: 0) > 0 && (row(id(1)) ?: 0) > 0 &&
+                StudioBackgroundService.tracking.value
+        }
+        val ids = id(0) to id(1)
+        sendHome()
+        // The same controller method called by StudioBackgroundService.onTimeout on API 35.
+        // The six-hour platform dispatch itself is intentionally not accelerated or claimed.
+        ins.runOnMainSync { vm.backgroundTimeLimit(download = true) }
+        idle("tracker detached behind launcher; Android still has the same two rows") {
+            !vm.state.value.downloading && !StudioBackgroundService.tracking.value &&
+                id(0) == ids.first && id(1) == ids.second &&
+                row(ids.first) != null && row(ids.second) != null &&
+                ins.uiAutomation.rootInActiveWindow?.packageName != ctx.packageName
+        }
+        assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
+        log("Controlled download-tracker timeout behind Home; same live OS IDs " + ids +
+            "; foreground-service tracker inactive. Android timeout policy unchanged.")
+        return ids
+    }
+
+    private fun awaitBothSuccessful(ids: Pair<Long,Long>) {
+        idle("both detached Android rows SUCCESSFUL/full in one query", 32_000) {
+            var complete = 0
+            dm.query(DownloadManager.Query().setFilterById(ids.first, ids.second))?.use { c ->
+                while(c.moveToNext()) {
+                    if(c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL &&
+                        c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)) == models[0].bytes) complete++
+                }
+            }
+            complete == 2
+        }
+        assertTrue("no background reattachment or early install", models.none { File(dir,it.name).exists() })
+    }
+
+    @Test fun foregroundReturnRestoresActiveTrackingAndStop() {
+        launch().use { Fixture().use { f ->
+            val ids = detachBehindHome(f)
+            val vm = (ctx.applicationContext as StudioApplication).studio
+            val before = requireNotNull(row(ids.first))
+            f.limit("speech", 48)
+            idle("real Android byte movement while Studio observer is detached") {
+                !vm.state.value.downloading && (row(ids.first) ?: -1L) > before + 131_072
+            }
+            val after = requireNotNull(row(ids.first))
+            returnToApp()
+            idle("automatic live tracker after foreground return, without another Download tap", 12_000) {
+                vm.state.value.downloading && id(0) == ids.first && id(1) == ids.second
+            }
+            live(); tap("Pipeline"); live()
+            assertFalse("return must not relaunch a foreground service", StudioBackgroundService.tracking.value)
+            assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
+            stop(); awaitStopped(ids.first, ids.second)
+            sendHome(); returnToApp(); ins.waitForIdleSync()
+            assertFalse(vm.state.value.downloading); assertTrue(noUnfinished())
+            assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
+            log("Warm return reattached both original rows after detached bytes " + before + " -> " + after +
+                "; visible Stop removed both. Second return did not retry; one GET each; no FGS relaunch.")
+        } }
+    }
+
+    @Test fun foregroundReturnVerifiesCompletedRowsAfterTimeout() {
+        launch().use { Fixture().use { f ->
+            val ids = detachBehindHome(f)
+            f.limit("speech", 64); f.limit("vad", 64)
+            awaitBothSuccessful(ids)
+            val vm = (ctx.applicationContext as StudioApplication).studio
+            returnToApp()
+            idle("automatic pin verification and cleanup after foreground return", 12_000) {
+                !vm.state.value.downloading && noUnfinished() && models.all { File(dir,it.name).isFile }
+            }
+            models.forEachIndexed { i, m -> assertArrayEquals(payload(i), File(dir,m.name).readBytes()) }
+            assertNull(row(ids.first)); assertNull(row(ids.second)); assertNull(vm.state.value.error)
+            assertFalse(StudioBackgroundService.tracking.value)
+            assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
+            log("Both Android rows finished while detached; warm return verified and published both 4 MiB pins without a tap, extra GET or FGS.")
+        } }
+    }
+
+    @Test fun foregroundReturnCannotOverwriteNewLocalFileAfterTimeout() {
+        launch().use { Fixture().use { f ->
+            val ids = detachBehindHome(f)
+            f.limit("speech",64); f.limit("vad",64)
+            awaitBothSuccessful(ids)
+            val target = File(dir,models[0].name)
+            val local = "not-the-file-approved-for-replacement".toByteArray(Charsets.US_ASCII)
+            target.writeBytes(local)
+            val vm = (ctx.applicationContext as StudioApplication).studio
+            returnToApp()
+            idle("foreground return resolves the conflict while checking the independent sibling", 12_000) {
+                !vm.state.value.downloading && noUnfinished() && File(dir,models[1].name).isFile &&
+                    vm.state.value.error.orEmpty().contains("changed while downloading")
+            }
+            assertArrayEquals(local, target.readBytes())
+            assertArrayEquals(payload(1), File(dir,models[1].name).readBytes())
+            assertNull(row(ids.first)); assertNull(row(ids.second))
+            assertEquals(1, f.served("speech")); assertEquals(1, f.served("vad"))
+            assertFalse(StudioBackgroundService.tracking.value)
+            log("Warm return kept newly appeared local speech bytes, exposed replacement conflict, and verified VAD; one GET each.")
+        } }
+    }
+
     @Test fun failedFileDoesNotHideItsStillTransferringSibling() {
         launch().use { _ -> Fixture(failSpeech = true).use {
             tap("Pipeline"); tap("Download selected models")
