@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 modes = {
+    "refs/heads/qa/crispasr-exact-lone-cues": [("speech", "whisper-turbo-q8.bin"), ("vad", "firered-vad.gguf")],
     "refs/heads/qa/crispasr-within-cue-repetition": [("speech", "whisper-turbo-q8.bin"), ("vad", "firered-vad.gguf")],
     "refs/heads/qa/crispasr-cross-group-duplicates": [("speech", "whisper-turbo-q8.bin"), ("vad", "firered-vad.gguf")],
     "refs/heads/qa/crispasr-spoken-cue-timing": [("speech", "whisper-turbo-q8.bin"), ("vad", "firered-vad.gguf")],
