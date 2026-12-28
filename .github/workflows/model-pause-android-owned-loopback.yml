@@ -1,0 +1,68 @@
+name: Android isolated owned model stream (instrumentation only)
+on:
+  push:
+    branches: ['qa/model-pause-android-owned-loopback']
+    paths: ['tools/model-pause-android-qa/**', '.github/workflows/model-pause-android-owned-loopback.yml']
+permissions: {contents: read}
+jobs:
+  android:
+    name: API 35 x86_64 · Pause, killed PID, refused stale 206, exact Resume
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Guard unchanged product and run prior wire/receipt tests on the portable capture adapter
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app/src/main)" = e9fcbf88e972f1f15a1b2a02536a14d6ed96544d
+          test "$(git rev-parse HEAD:app/src/debug)" = 4f97e032330c1c641c9af396fd668d1021e951cc
+          test "$(git rev-parse HEAD:app/build.gradle.kts)" = c801bd78061afb42bb7ba4c636239999e1932182
+          export STUDIO_PAUSE_CLASSES="$RUNNER_TEMP/owned-classes"
+          echo "STUDIO_PAUSE_CLASSES=$STUDIO_PAUSE_CLASSES" >> "$GITHUB_ENV"
+          mkdir "$STUDIO_PAUSE_CLASSES"
+          javac --release 17 -d "$STUDIO_PAUSE_CLASSES" tools/model-resume-gate-qa/*.java tools/model-pause-receipt-qa/{PrivateCheckpoint,PauseProbe}.java tools/model-pause-android-qa/LiveCapture.java
+          python3 -B tools/model-pause-receipt-qa/test_pause.py
+          java -cp "$STUDIO_PAUSE_CLASSES" CheckpointGateTest
+      - name: Build disposable instrumentation; no descriptor substitutes or release output
+        run: |
+          python3 tools/model-pause-android-qa/prepare.py
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          docs=[E.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert docs
+          print('App host tests:',{k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')})
+          PY
+      - name: Run independent loopback server across actual app process death
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n fidelity -k "$image" --path "$ANDROID_AVD_HOME/fidelity.avd" --force
+          printf '\nhw.ramSize=3072\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/fidelity.avd/config.ini"
+          test -c /dev/kvm
+          launcher=("$ANDROID_HOME/emulator/emulator" -avd fidelity -no-window -no-audio -no-snapshot -no-boot-anim -partition-size 8192 -gpu swiftshader_indirect)
+          # Use existing KVM access on the disposable runner. Never change host or device permissions.
+          if test -w /dev/kvm; then "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          else sudo --preserve-env=ANDROID_HOME,ANDROID_AVD_HOME,ANDROID_SDK_ROOT,HOME "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 & fi
+          trap 'tail -25 "$RUNNER_TEMP/emulator.log" || true' ERR
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
+          adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          trap 'adb logcat -d -s OwnedPauseQA:I || true' EXIT
+          python3 -B tools/model-pause-android-qa/run.py
