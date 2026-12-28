@@ -2,6 +2,8 @@
 
 **What changed:** the [previous gate](model-resume-checkpoint-gate.md) started with an already trusted 8,193-byte file. This experiment obtains those bytes from a live first GET and creates their receipt itself. Only an explicit second command can request the rest. Nothing is linked into Studio Subtitle. Android product baseline is [7d43bd66](https://github.com/immoazzem/Studio-Subtitle/commit/7d43bd66fe9ba182a44d40bfc32ab6456ca79c71); the entire app tree must still be identical.
 
+**Hosted confirmation:** [standard public CI run 52380220083, job 162018545864](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52380220083/job/162018545864), tested [a1d3c755](https://github.com/immoazzem/Studio-Subtitle/commit/a1d3c75547c124bcfde4816f5fad7dd81ae55391) on Temurin JDK 17. All 15 new process/HTTP cases passed (10.184 s), all 29 prior loopback checks passed, and the unchanged Android app host suite reported 342 discovered / 341 passed / one skipped / zero failures or errors. The log records a killed PID, two cold reads with zero GETs, and the exact range and final pin. The workflow finished successfully, uploaded zero artifacts, and did not run an emulator.
+
 ## One transfer from the outside
 
 1. Start in a fresh owner-only directory. A loopback origin advertises one fixed-length 24,607-byte representation and a single strong ETag, sends 8,193 original bytes, then waits for the client to close the socket without offering another body byte. The capture command makes one identity-encoding GET, without Range. It writes into a unique mode-0600 stage; progress notifications do **not** create a Paused receipt.
