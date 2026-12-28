@@ -1,0 +1,38 @@
+name: Host checkpoint gate for app-owned model resume (QA only)
+on:
+  push:
+    branches: [qa/model-resume-checkpoint-gate]
+    paths: ['tools/model-resume-gate-qa/**', '.github/workflows/model-resume-checkpoint-gate.yml']
+permissions: {contents: read}
+jobs:
+  host:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - name: Prove unchanged Android tree and run the standalone real-HTTP loopback suite
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = 3883339506b596291a84c92feee2ce4aff285346
+          mkdir "$RUNNER_TEMP/checkpoint-classes"
+          javac --release 17 -d "$RUNNER_TEMP/checkpoint-classes" tools/model-resume-gate-qa/*.java
+          java -Xmx32m -cp "$RUNNER_TEMP/checkpoint-classes" CheckpointGateTest
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Run the existing Android app host suite (no emulator, weights, APK or artifact)
+        run: |
+          set -euo pipefail
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert suites, 'No host results'
+          counts = {k: sum(int(s.get(k, 0)) for s in suites) for k in ('tests', 'failures', 'errors', 'skipped')}
+          print('Existing Android app host suite:', counts)
+          assert counts['tests'] > counts['skipped'] and counts['errors'] == counts['failures'] == 0
+          PY
