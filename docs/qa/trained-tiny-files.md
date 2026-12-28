@@ -1,4 +1,21 @@
-# Trained Tiny to Android Files: bounded test plan
+# Trained multilingual Whisper Tiny: saved audio to two Android Files documents
+
+**Bounded PASS.** [Public CI run 52255977281, job 161598043062](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52255977281/job/161598043062) succeeded on its only attempt. The checkout was [`c7dcd4b7590baafb879ea6e28889c40467fa6aa0`](https://github.com/immoazzem/Studio-Subtitle/commit/c7dcd4b7590baafb879ea6e28889c40467fa6aa0), branch `qa/trained-tiny-files`. The candidate added only a QA workflow, harness and documentation; [no shipping source changed](https://github.com/immoazzem/Studio-Subtitle/compare/a3ca72c04648ba2de9e2582af03f16affd751856...c7dcd4b7590baafb879ea6e28889c40467fa6aa0).
+
+The actual **Transcribe saved audio** control on Android API 35 x86_64 took **42.584 s from tap to saved result** on a 9 s permitted Japanese speech excerpt. The emulator had two virtual CPUs and a 201,326,592-byte (192 MiB) Java heap *limit*, not a measured native or total peak. It used a separately named debug-only multilingual GGML Whisper Tiny F16 model, the actual FireRed detector, and the ordinary media worker and native CrispASR Whisper JNI. The test did not supply a transcript or mock packets.
+
+**Export → Save file** and **Save Raw Japanese SRT** each opened Android Files and saved a distinct provider document; both were read again after saving. A separate Linux x86_64 executable then processed the identical PCM and weights without access to the device result as a decoder input. Its reference output and pinned WhisperJAV timed-line conversion matched the complete bytes of both provider documents:
+
+| Provider file | IDs and milliseconds | Size and SHA-256 |
+|---|---|---|
+| `Fleurs Tiny.ja.srt` (editable) | 1: 1650–4400; 2: 4650–6440; 3: 6680–8990 | 267 bytes; `6b8f37adef8c06b03167c06ae101dbff79764f88bd945fbf50213e34b2349cbb` |
+| `Fleurs Tiny.raw.ja.srt` (recognizer segments) | 1: 1650–4640; 2: 4650–6450; 3: 6680–8990 | 267 bytes; `5e97a87d649c88b24489778d63d4b8b11de4cfc77fe48be27b2437eb06e4c400` |
+
+The independent Linux run found three padded groups (1650–4650, 4650–6460, 6680–9000 ms) and returned 51 token records, 4 word records and 3 segments. Those record counts describe **the reference**, not a separate comparison of Android's token IDs. The Android job verified three editable and three raw cues, distinct raw/editable timings, no English or prior subtitle track, and two actual picker readbacks. Of five topic anchors from the **full** published FLEURS sentence, the excerpt's editable SRT contained only **大学**. Agreement between implementations does not establish transcription accuracy, corpus-level CER or quality on conversational Japanese.
+
+The unmodified debug host suite ran 342 tests: **341 passed, one skipped**, zero failures/errors; debug lint and APK/test assembly passed. The trained device journey passed 1/1. One verified GET per weight (Tiny 77,691,713 B, FireRed 2,357,952 B), zero uploaded artifacts. The classpath/deliverables contained no trained weights, source audio or oracle output. No production preset, release APK, physical S24, ARM64 inference, install-over or release signature was tested. There was no change to the guarded Classic Fidelity ONNX diagnostic.
+
+## Reproduction boundaries
 
 Run the ordinary **Transcribe saved audio → Export** flow with genuine weights, without relabeling Tiny as a shipping preset or lifting the Classic Fidelity diagnostic-only guard. This is a disposable, separately identified **multilingual GGML Whisper Tiny F16** setup for the original CrispASR Whisper CPU path. It is not OpenAI/ORT Classic Fidelity Tiny. Job construction, real FireRed, native recognition, saved project, and two Android document exports are not mocked. Only the QA catalog adapter, test initial model provisioning, and saved input fixture are additional.
 
