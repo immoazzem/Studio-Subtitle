@@ -1,0 +1,65 @@
+name: Android DownloadManager row and model-volume interop (diagnostic only)
+on:
+  push:
+    branches: ['qa/model-pause-android-row-interop']
+    paths: ['app/src/androidTest/**', 'scripts/qa-model-download-fixture.py', '.github/workflows/model-pause-android-row-interop.yml']
+permissions: {contents: read}
+jobs:
+  android:
+    name: API 35 x86_64 · inspect real rows through Pipeline and Stop
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Guard production and build the existing disposable two-descriptor loopback variant
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app/src/main)" = e9fcbf88e972f1f15a1b2a02536a14d6ed96544d
+          test "$(git rev-parse HEAD:app/src/debug)" = 4f97e032330c1c641c9af396fd668d1021e951cc
+          test "$(git rev-parse HEAD:app/build.gradle.kts)" = c801bd78061afb42bb7ba4c636239999e1932182
+          python3 scripts/qa-model-download-fixture.py
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Inspect using app-public APIs, no shell provider access or storage permission
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n fidelity -k "$image" --path "$ANDROID_AVD_HOME/fidelity.avd" --force
+          printf '\nhw.ramSize=3072\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/fidelity.avd/config.ini"
+          test -c /dev/kvm
+          launcher=("$ANDROID_HOME/emulator/emulator" -avd fidelity -no-window -no-audio -no-snapshot -no-boot-anim -partition-size 8192 -gpu swiftshader_indirect)
+          # Use existing KVM access on the disposable runner. Never change host or device permissions.
+          if test -w /dev/kvm; then "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          else sudo --preserve-env=ANDROID_HOME,ANDROID_AVD_HOME,ANDROID_SDK_ROOT,HOME "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 & fi
+          trap 'tail -25 "$RUNNER_TEMP/emulator.log" || true' ERR
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
+          adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 35
+          test "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          trap 'adb logcat -d -s StudioTransferQA:I || true' EXIT
+          # Only synthetic data for this disposable app is reset. A real transfer/readback is
+          # the readiness check; no device settings, connectivity toggles or permission grants.
+          cases=(neutralAndroidProviderReadyBeforeProductJourneys rowStageVolumeThroughSelectedDownloadAndStop preparedJournalRefusesAnUnrelatedSameSourceRow existingFixedPathTransferReattachesAndStops)
+          for c in "${cases[@]}"; do
+            adb shell pm clear com.studiosubtitle
+            adb shell am instrument -w -e modelFixture loopback -e rowSpace inspect -e class "com.studiosubtitle.ModelDownloadControlJourneyTest#$c" com.studiosubtitle.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/$c.log"
+            grep -Eq '^OK \(1 test\)' "$RUNNER_TEMP/$c.log"
+          done
+          adb logcat -d -s StudioTransferQA:I > "$RUNNER_TEMP/space.log"
+          for label in before-speech-headers running-a running-b completed-a completed-b 'after Stop' seeded-unresolved-0 seeded-unresolved-1 legacy-fixed; do
+            grep -F "SPACE $label" "$RUNNER_TEMP/space.log" >/dev/null
+          done
+          echo '3 device row/volume journeys + 1 neutral readiness; no host-only result or artifact upload.'

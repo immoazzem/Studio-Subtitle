@@ -149,6 +149,135 @@ class ModelDownloadControlJourneyTest {
         }
     }
 
+
+    /** Real Pipeline + confirmed Stop. The extra row is the test's separate neutral request;
+     * an inspect may query this UID but must never adopt, pause, open or remove that row. */
+    @Test fun rowStageVolumeThroughSelectedDownloadAndStop() {
+        launch().use { Fixture().use { f ->
+            val probe = AndroidRowSpaceProbe(ctx, dir)
+            val otherDest = File(requireNotNull(ctx.getExternalFilesDir(null)), "qa-space-outside-selection.part")
+            val other = dm.enqueue(DownloadManager.Request(Uri.parse("http://127.0.0.1:37371/other"))
+                .setDestinationUri(Uri.fromFile(otherDest)))
+            try {
+                idle("unrelated real row present and moving") { (row(other) ?: 0L) > 0L }
+                f.holdHeaders("speech")
+                f.limit("speech", 9); f.limit("vad", 64)
+                log("SPACE before " + probe.volume() + " private=" + probe.volume(ctx.noBackupFilesDir))
+                val watching = AtomicBoolean(true)
+                val preparingSeen = AtomicReference<String?>(null)
+                // Opportunistic read of the *real* pre/post-binder window. Never stall its writer.
+                val watcher = thread(isDaemon = true) {
+                    while (watching.get() && preparingSeen.get() == null) {
+                        val p = prefs.all
+                        models.firstOrNull { p[it.name] == -2L }?.let {
+                            preparingSeen.set(runCatching { probe.sample(it, p).report("live-preparing") }
+                                .getOrElse { e -> "SPACE live-preparing read failed: " + e.javaClass.simpleName })
+                        }
+                        SystemClock.sleep(2)
+                    }
+                }
+                try { start() } finally { watching.set(false); watcher.join(3000) }
+                check(!watcher.isAlive)
+                log(preparingSeen.get() ?: "SPACE live PREPARING window not observed; controlled fixture is separate.")
+                idle("speech headers actually withheld with both real positive IDs") {
+                    id(0) > 0 && id(1) > 0 && f.served("speech") > 0
+                }
+                val first = id(0); val later = id(1)
+                val early = probe.sample(models[0])
+                log(early.report("before-speech-headers"))
+                assertEquals(0, f.flushedThrough("speech"))
+                assertEquals(first, early.row?.id)
+                assertTrue(early.finding().startsWith("HOLD_"))
+                if (early.row?.total != models[0].bytes)
+                    assertFalse("an unknown total cannot be counted as ready", early.finding() == "TERMINAL_VIEWS_AGREE")
+                f.releaseHeaders("speech")
+                idle("peer flushed exact held prefix; Android reports partial speech and full VAD", 35_000) {
+                    val s = coldRow(first); val v = coldRow(later)
+                    f.flushedThrough("speech") == 589_824 &&
+                        s != null && s.first == DownloadManager.STATUS_RUNNING && s.second in 1L until models[0].bytes &&
+                        v == (DownloadManager.STATUS_SUCCESSFUL to 4_194_304L)
+                }
+                val beforePrefs = prefs.all; val beforeIds = probe.rows().map { it.id }.toSet()
+                val a = probe.sample(models[0]); val b = probe.sample(models[1])
+                val aa = probe.sample(models[0]); val bb = probe.sample(models[1])
+                listOf(a to "running-a", b to "completed-a", aa to "running-b", bb to "completed-b")
+                    .forEach { (v, label) -> log(v.report(label)) }
+                log("SPACE peer speech flushedThrough=" + f.flushedThrough("speech") +
+                    "; repeated row/path/provider observations stable: speech=" + (a.evidence() == aa.evidence()) +
+                    " vad=" + (b.evidence() == bb.evidence()) + "; free space is not a byte attribution")
+                for (sample in listOf(a, aa)) {
+                    assertEquals(first, sample.row?.id); assertEquals(models[0].url, sample.row?.url)
+                    assertEquals(first, sample.journal.id); assertEquals(DownloadManager.STATUS_RUNNING, sample.row?.status)
+                    assertTrue(sample.finding().startsWith("HOLD_"))
+                }
+                for (sample in listOf(b, bb)) {
+                    assertEquals(later, sample.row?.id); assertEquals(models[1].url, sample.row?.url)
+                    assertEquals(later, sample.journal.id); assertEquals(4_194_304L, sample.row?.count)
+                    if (sample.join != "UUID" || sample.row?.total != 4_194_304L)
+                        assertTrue(sample.finding().startsWith("HOLD_"))
+                    assertEquals(DownloadManager.STATUS_SUCCESSFUL, sample.row?.status)
+                }
+                assertTrue(other in aa.ownedIds && other != first && other != later)
+                assertEquals(beforeIds, probe.rows().map { it.id }.toSet())
+                val oldSpeech = requireNotNull(a.expected); val oldVad = requireNotNull(b.expected)
+                assertFalse(File(dir, models[1].name).exists())
+                assertEquals(beforePrefs, prefs.all)
+                val gets = f.served("vad")
+                stop(); awaitStopped(first, later)
+                val after = probe.rows().map { it.id }.toSet()
+                assertTrue(other in after && first !in after && later !in after)
+                assertTrue(models.none { m -> listOf(m.name, "stage:"+m.name, "replace:"+m.name,
+                    "request-source:"+m.name).any(prefs::contains) })
+                assertFalse(oldSpeech.exists()); assertFalse(oldVad.exists())
+                assertFalse(File(dir, models[0].name).exists())
+                val installed = File(dir, models[1].name)
+                assertArrayEquals(payload(1), installed.readBytes()); assertEquals(gets, f.served("vad"))
+                log("SPACE after Stop removed selected IDs " + first + "/" + later + ", still owns neutral=" +
+                    (other in after) + "; oldSpeech=" + probe.local(oldSpeech) + " oldVad=" + probe.local(oldVad) +
+                    " publishedVAD=" + probe.local(installed) + " originalVadPath=" + b.path +
+                    ", GETs speech/vad/other=" + listOf(f.served("speech"), f.served("vad"), f.served("other")) +
+                    " " + probe.volume())
+            } finally { dm.remove(other) }
+        } }
+    }
+
+    /** A real same-URL row is NOT proof that a different prepared generation reached Android.
+     * This private seeded journal is not presented as a captured interrupted production enqueue. */
+    @Test fun preparedJournalRefusesAnUnrelatedSameSourceRow() {
+        requireFixture()
+        Fixture().use { f ->
+            val m = models.first()
+            val probe = AndroidRowSpaceProbe(ctx, dir)
+            val token = java.util.UUID.randomUUID().toString()
+            val another = java.util.UUID.randomUUID().toString()
+            val d = File(dir, m.name + "." + another + ".part")
+            val foreign = dm.enqueue(DownloadManager.Request(Uri.parse(m.url))
+                .setDescription("Download continues if you leave the app. Ref: " + another)
+                .setDestinationUri(Uri.fromFile(d)))
+            try {
+                idle("same-source wrong-generation provider row actually moving") { (row(foreign) ?: 0L) > 0L }
+                check(prefs.edit().putLong(m.name, -2L).putString("stage:" + m.name, token)
+                    .putString("request-source:" + m.name, m.url).commit())
+                val journal = prefs.all
+                val before = probe.rows().map { it.id }.toSet(); val gets = f.served("speech")
+                repeat(2) {
+                    val snap = probe.sample(m)
+                    log(snap.report("seeded-unresolved-" + it) + " wrongGenerationRow=" + foreign)
+                    assertTrue(foreign in snap.ownedIds); assertEquals(1, snap.sameSource)
+                    assertEquals(0, snap.generationMatches); assertNull(snap.row)
+                    assertEquals("HOLD_PREPARING_NO_EXACT_ROW", snap.finding())
+                    assertFalse(requireNotNull(snap.expected).exists())
+                }
+                assertEquals(journal, prefs.all); assertEquals(before, probe.rows().map { it.id }.toSet())
+                assertEquals(gets, f.served("speech")); assertEquals(0, f.served("vad"))
+                assertNotNull(row(foreign))
+            } finally {
+                dm.remove(foreign)
+                check(prefs.edit().remove(m.name).remove("stage:" + m.name).remove("request-source:" + m.name).commit())
+            }
+        }
+    }
+
     @Test fun capacityRefusalAndExplicitRetry() {
         launch().use { Fixture().use { f ->
             val free=File(dir,"qa-capacity")
@@ -673,6 +802,13 @@ class ModelDownloadControlJourneyTest {
             try {
                 assertTrue(prefs.edit().putLong(models[0].name, transfer).commit())
                 idle("legacy transfer already running before Activity launch") { (row(transfer) ?: 0L) > 0 }
+                if (InstrumentationRegistry.getArguments().getString("rowSpace") == "inspect") {
+                    val view = AndroidRowSpaceProbe(ctx, dir).sample(models[0])
+                    log(view.report("legacy-fixed"))
+                    assertEquals(transfer, view.row?.id); assertNull(view.journal.source); assertNull(view.journal.token)
+                    assertTrue(view.finding().startsWith("HOLD_"))
+                    if (view.join == "FIXED") assertEquals(Uri.fromFile(partial).toString(), view.row?.localUri)
+                }
                 launch().use {
                     live(); tap("Pipeline"); live()
                     stop()
@@ -1041,6 +1177,11 @@ class ModelDownloadControlJourneyTest {
         private val running = AtomicBoolean(true)
         private val levels = ConcurrentHashMap<String, AtomicInteger>()
         private val counts = ConcurrentHashMap<String, AtomicInteger>()
+        private val heldHeaders = ConcurrentHashMap.newKeySet<String>()
+        private val sentEnd = ConcurrentHashMap<String, AtomicInteger>()
+        fun holdHeaders(key: String) { heldHeaders.add(key) }
+        fun releaseHeaders(key: String) { heldHeaders.remove(key) }
+        fun flushedThrough(key: String) = sentEnd[key]?.get() ?: 0
         private val peers = ConcurrentHashMap.newKeySet<Socket>()
         private val server = ServerSocket().apply {
             reuseAddress = true; bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"),37371))
@@ -1074,6 +1215,8 @@ class ModelDownloadControlJourneyTest {
                 if (separator > 0) headers[header.substring(0,separator).lowercase()] = header.substring(separator+1).trim()
             }
             counts.computeIfAbsent(key) { AtomicInteger() }.incrementAndGet()
+            while (running.get() && key in heldHeaders) SystemClock.sleep(15)
+            if (!running.get()) return
             val n = levels.computeIfAbsent(key) { AtomicInteger(9) }
             val out = s.getOutputStream()
             if (failSpeech && key == "speech") {
@@ -1104,6 +1247,7 @@ class ModelDownloadControlJourneyTest {
                 if (!running.get()) return
                 val skip = if (i == offset / data.size) offset % data.size else 0
                 out.write(data,skip,data.size-skip); out.flush()
+                sentEnd.computeIfAbsent(key) { AtomicInteger() }.updateAndGet { maxOf(it, (i+1)*data.size) }
                 // Leave enough time for DownloadProvider's persisted byte counter, not just TCP completion.
                 if (n.get() < 64) SystemClock.sleep(450)
             }
