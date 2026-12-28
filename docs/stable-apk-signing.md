@@ -1,19 +1,31 @@
 # Stable Android APK updates
 
-Android accepts an update when the application ID, signing certificate, and
-version are compatible. The stable workflow keeps `com.studiosubtitle`, requires
-one persistent key, verifies the actual APK signer, and rejects a versionCode
-that does not exceed the configured last distributed versionCode. The GitHub
-artifact is not automatically published.
+**Install-over on the Galaxy S24 Ultra is unverified.** Keep the existing app and its private data. Do not uninstall, clear data or try intermediate builds to test compatibility. A backup cannot make a differently signed APK an update.
 
-Existing debug-signed builds are not guaranteed to share a certificate. If your
-installed APK has a different certificate, Android will reject the first
-stable APK as an update. Do not uninstall the old APK just to try a build. Export important SRT and WAV files first. Full project backup is not available, and model export only works in builds that already have that feature. Uninstall can delete private app data. After the
-first stable install, keep the same key and increment versionCode for each
-new stable release. The normal **debug QA** workflow is for testing only; do
-not distribute its artifact as a stable release.
+The [unsigned ARM64 package](qa/cumulative-spoken-files-release.md) was `com.studiosubtitle`, **0.1.13 (versionCode 14)**. It was not installed or distributed. [Main at `7c952f1`](https://github.com/immoazzem/Studio-Subtitle/tree/7c952f1f248e56ab6bff3c22918185b3ca5f7213) and [QA product `7d43bd66`](https://github.com/immoazzem/Studio-Subtitle/tree/7d43bd66fe9ba182a44d40bfc32ab6456ca79c71) carry that same version; neither identifies the features or signer on an existing phone.
 
-## First owner setup
+## What can be recovered
+
+| Item | On a build with the control |
+| --- | --- |
+| Subtitle text | **Export → Save project backup** writes a new `.ssproject` for a project with editable cues. It keeps original Japanese SRT bytes when present, edited Japanese and any saved English, with exact cue IDs, order, millisecond boundaries and English revision. **Restore project backup** creates a new subtitle-only project without overwriting existing projects or needing the source media. The file is not encrypted. [Format and limits](PORTABLE-SUBTITLE-PROJECT.md). |
+| Audio and video | Keep the original media separately; use **Export → Save recovered WAV** for extracted audio. The project archive includes neither, and it omits models, settings and job history. |
+| Model weights | **Pipeline → Model backups** is separate. On the QA branch, Studio reopens the destination and verifies its size and digest before confirming the backup. No subtitles or audio are included. |
+
+The main snapshot above lacks the project archive and the newer model-backup readback. **On an older installation, use only the controls actually present.** Individual Japanese/raw/English SRT and WAV exports, where available, are not a whole-project backup. If needed data cannot be exported, keep the installation intact.
+
+Two separate Android Files tests passed on **API 35 x86_64**, not an S24: [project archive](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51811749013/job/160178126814) (restored twice after a clean test install; [prior intermittent failures](QA-PORTABLE-SUBTITLE-PROJECT.md)) and [model backup](https://github.com/immoazzem/Studio-Subtitle/actions/runs/51800996474/job/160143952304) (7,877-byte synthetic weight, byte-for-byte restore). Neither tested an in-place update.
+
+## Read-only acceptance checklist
+
+1. **Installed identity:** With already-authorized ADB, run `adb shell pm path com.studiosubtitle`. Use `adb pull` on the reported `base.apk` path (without `package:`) to copy it locally. [`apkanalyzer apk summary <apk>`](https://developer.android.com/tools/apkanalyzer) gives package, versionCode and versionName; [`apksigner verify --verbose --print-certs <apk>`](https://developer.android.com/tools/apksigner) gives the public signer certificate SHA-256, **not** the APK file hash. No upload, key or password is needed.
+2. **Signed candidate:** Check the same fields. Require the same package and signer, and a versionCode above both installed and highest distributed codes. A different signer requires separately verified [Android signing lineage](https://source.android.com/docs/security/features/apksigning/v3) valid for this upgrade on the target device. The single-key workflow does not produce or qualify rotation. Unknown or mismatched evidence means **hold**.
+3. **Existing data:** Note project count, a known project’s raw/edited/English tracks where present (IDs, order, times), recovered audio and installed models. Keep that baseline private. A successful backup is not proof the installation will retain it.
+4. **Handset evidence:** Acceptance needs a record from one owner-authorized in-place update showing that baseline survived, plus a transcription and readable subtitle export on the S24 using a shipped preset and its genuine weights. The [trained Tiny run](qa/trained-tiny-files.md) used a debug-only preset on API 35 x86_64, not a shipped model on ARM64. No intermediate or side-by-side install is needed for this read-only check.
+
+## Owner setup for a separately approved stable release
+
+The manual stable workflow verifies the actual APK signer and requires a versionCode above the configured last distributed code. Its artifact is not automatically published. Debug QA artifacts are not stable releases.
 
 1. Create or designate your own long-lived PKCS#12 Android signing keystore.
    Keep at least one encrypted offline backup of the key and credentials.
