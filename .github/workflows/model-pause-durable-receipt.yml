@@ -1,0 +1,40 @@
+name: Host durable model-Pause checkpoint (QA only)
+on:
+  push:
+    branches: [qa/model-pause-durable-receipt]
+    paths: ['tools/model-pause-receipt-qa/**', '.github/workflows/model-pause-durable-receipt.yml']
+permissions: {contents: read}
+jobs:
+  host:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - name: Verify Android tree, prior HTTP gate, real capture and cold JVM recovery
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = 3883339506b596291a84c92feee2ce4aff285346
+          export STUDIO_PAUSE_CLASSES="$RUNNER_TEMP/pause-classes"
+          mkdir "$STUDIO_PAUSE_CLASSES"
+          javac --release 17 -d "$STUDIO_PAUSE_CLASSES" tools/model-resume-gate-qa/*.java tools/model-pause-receipt-qa/*.java
+          java -Xmx32m -cp "$STUDIO_PAUSE_CLASSES" CheckpointGateTest
+          python3 tools/model-pause-receipt-qa/test_pause.py
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Existing app host regressions (no Android runtime or artifact)
+        run: |
+          set -euo pipefail
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          xmls = [ET.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert xmls, 'No host results'
+          counts = {k: sum(int(s.get(k, 0)) for s in xmls) for k in ('tests', 'failures', 'errors', 'skipped')}
+          print('Existing Android app host suite:', counts)
+          assert counts['tests'] > counts['skipped'] and counts['errors'] == counts['failures'] == 0
+          PY
