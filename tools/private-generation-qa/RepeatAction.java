@@ -21,7 +21,9 @@ final class RepeatAction {
     boolean enabled(){return prefs.getBoolean("qa_repeat_controls",false);}
     private static void need(boolean b,String msg)throws IOException{if(!b)throw new IOException(msg);}
     static String label(int i){return i>=0&&i<LABELS.length?LABELS[i]:"Repeat proof complete";}
-    synchronized void tap(int step)throws IOException{
+    RepeatTrace beginTrace(int step){return RepeatTrace.open(ctx.getFilesDir().toPath(),Process.myPid(),step);}
+    synchronized void tap(int step,RepeatTrace trace)throws IOException{
+        trace.phase("WORKER_ENTER");
         need(enabled()&&step==expected&&step<LABELS.length,"no current explicit repeat action");
         need(Application.getProcessName().equals(ctx.getApplicationInfo().processName)&&prefs.getBoolean("selected",false),"wrong fixture process");
         OwnedFixtureWorker.requireSupported(Build.VERSION.SDK_INT);
@@ -30,7 +32,7 @@ final class RepeatAction {
         int n=step<5?2:3;
         final String[] result={null};
         try{
-            OwnedFixturePublication.repeat(ctx.getNoBackupFilesDir().toPath(),g,q->{
+            OwnedFixturePublication.repeat(ctx.getNoBackupFilesDir().toPath(),g,trace,q->{
                 RepeatFixture.Budget b=q.budget(n);
                 String state,digest="-";int k=step%5;
                 if(step==10){
@@ -43,7 +45,7 @@ final class RepeatAction {
                     catch(IOException refused){need("capacity hold before registration".equals(refused.getMessage()),"not exact capacity refusal");}
                     state="LOW";
                 }else if(k==1){
-                    need(held==null,"unreleased reader");held=q.publish(n,b.minimum);
+                    need(held==null,"unreleased reader");trace.cap("CALL",b.minimum,b.usable,b.retained,b.needed,b.unit);held=q.publish(n,b.minimum);
                     need("SETTLED".equals(q.inspect(n)),"not settled");state="SETTLED";digest=q.verify(n);
                 }else if(k==2){
                     need(held!=null,"no real reader for contention");
@@ -68,6 +70,6 @@ final class RepeatAction {
         FileOutputStream stream=report.startWrite();
         try{stream.write(result[0].getBytes(StandardCharsets.US_ASCII));report.finishWrite(stream);}
         catch(IOException e){report.failWrite(stream);throw e;}
-        expected++;
+        trace.phase("RESULT_SYNCED");expected++;
     }
 }

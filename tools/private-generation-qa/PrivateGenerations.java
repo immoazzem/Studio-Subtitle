@@ -378,19 +378,19 @@ final class PrivateGenerations {
             need(allowExistingBase,"fresh registration cannot reuse an existing base");
             locked(()->{need(observe(null).state==State.BASE,"not virgin predecessor");source.recheck();return null;});return;
         }
-        Path parent=dir.getParent();directory(parent);room(parent,ceiling,oldPin.size);source.recheck();
-        Files.createDirectory(dir,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));syncDir(parent);
+        phase("BASE_PARENT_BEGIN");Path parent=dir.getParent();directory(parent);room(parent,ceiling,oldPin.size);source.recheck();phase("BASE_PARENT_VERIFIED");
+        phase("BASE_DIR_CREATE");Files.createDirectory(dir,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));syncDir(parent);phase("BASE_DIR_SYNCED");
         try(FileChannel ch=fresh(dir.resolve(WRITER))){ch.force(true);}
         try(FileChannel ch=fresh(dir.resolve(READERS))){ch.force(true);}syncDir(dir);
-        locked(()->{
+        phase("BASE_LOCKS_SYNCED");locked(()->{
             need(names().equals(new HashSet<>(Arrays.asList(WRITER,READERS))),"not explicitly created empty store");
-            Ref first=new Ref(UUID.randomUUID(),oldPin);object(first,source);
-            immutableText(dir.resolve(CREATION),creation(first));
+            phase("BASE_OBJECT_BEGIN");Ref first=new Ref(UUID.randomUUID(),oldPin);object(first,source);phase("BASE_OBJECT_VERIFIED");
+            phase("BASE_CREATION_BEGIN");immutableText(dir.resolve(CREATION),creation(first));phase("BASE_CREATION_WRITTEN");
             immutableText(dir.resolve("base.owner"),BASE+first.line());
             immutableText(dir.resolve("bootstrap.next"),ACTIVE+first.line());syncDir(dir);
-            source.recheck();room(dir,ceiling,0);
+            phase("BASE_POINTER_STAGED");source.recheck();room(dir,ceiling,0);
             Files.move(dir.resolve("bootstrap.next"),dir.resolve("active"),ATOMIC_MOVE);syncDir(dir);
-            need(observe(null).state==State.BASE,"base commit unverified");return null;
+            phase("BASE_POINTER_SWITCHED");need(observe(null).state==State.BASE,"base commit unverified");return null;
         });
     }
     State inspect(UUID job)throws IOException{return locked(()->observe(Objects.requireNonNull(job)).state);}

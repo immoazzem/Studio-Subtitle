@@ -62,7 +62,7 @@ def readback_inventory():
     return {name: j.record(j.DIR+"/"+name) for name in j.entries(j.DIR)}
 
 
-def reader_case(case, boundaries, seen, *, kill=False, condition=None, failure=None):
+def reader_case(case, boundaries, seen, *, kill=False, condition=None, failure=None, alternatives=None):
     """Require a unique real UI PID, matching witness file and precise driver
     acknowledgment at every stage, with process still alive at observation."""
     command = j.pipeline.command(case)
@@ -77,6 +77,24 @@ def reader_case(case, boundaries, seen, *, kill=False, condition=None, failure=N
                     raise AssertionError("reader test exited before live boundary "+name+": "+proc.communicate(timeout=5)[0])
                 r = j.adb("cat", "files/qa-reader-barrier-"+name, check=False, timeout=4)
                 if r.returncode != 0:
+                    alt=(alternatives or {}).get(name)
+                    if alt:
+                        alternate,inspect=alt
+                        row=j.adb("cat","files/qa-reader-barrier-"+alternate,check=False,timeout=4)
+                        if row.returncode==0:
+                            observed=row.stdout.strip()
+                            assert re.fullmatch(r"[1-9][0-9]*",observed) and observed==pid and observed not in seen
+                            assert j.cold.package_pids()==[observed] and proc.poll() is None
+                            try:
+                                inspect(observed)
+                                assert j.cold.package_pids()==[observed] and proc.poll() is None
+                                print("INDEPENDENT LIVE FAILURE BOUNDARY",alternate,"pid",observed,flush=True)
+                            finally:
+                                release="files/qa-reader-release-"+alternate
+                                j.absent(release);j.adb("touch",release,timeout=5)
+                            # Preserve the original failing assertion, not a green diagnostic.
+                            actual=proc.communicate(timeout=30)[0]
+                            raise AssertionError("instrumentation refused or timed out after live readback "+alternate+": "+actual)
                     return None
                 candidate = r.stdout.strip()
                 if not re.fullmatch(r"[1-9][0-9]*", candidate):

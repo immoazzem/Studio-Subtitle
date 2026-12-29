@@ -26,7 +26,11 @@ final class RepeatHost {
         Path root=Path.of(args[0]);UUID job=UUID.fromString(args[1]);int n=Integer.parseInt(args[2]);String op=args[3],mode=args[5];
         PrivateGenerations base=HostAuthority.store(root.resolve("store"),GenerationHost.OLD,GenerationHost.NEW,mode,x->{});
         RepeatFixture q=new RepeatFixture(root,job,base,GenerationHost.NEW,HostAuthority::change,HostAuthority::stable,new LegacyHost.Linux(),
-            new Disk(){public long free(Path p)throws IOException{return mode.equals("low-free")?1:super.free(p);}},List.of(root.resolve("store"),root.resolve("legacy"),root.resolve("external.owner"),root.resolve("terminal.proof")));
+            new Disk(){public RepeatFixture.Item item(Path p)throws IOException{
+                RepeatFixture.Item a=super.item(p);return mode.equals("trace-cost")?new RepeatFixture.Item(a.dev,a.ino,a.bytes,a.alloc+4096,a.dir):a;
+            }public long free(Path p)throws IOException{return mode.equals("low-free")?1:super.free(p);}},List.of(root.resolve("store"),root.resolve("legacy"),root.resolve("external.owner"),root.resolve("terminal.proof")));
+        if(mode.equals("trace-cost")||mode.equals("trace-foreign"))q.trace=RepeatTrace.open(root,ProcessHandle.current().pid(),1);
+        q.trace.phase("CLICK");
         try(FileChannel mutex=FileChannel.open(root.resolve("repeat-admission.lock"),StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);FileLock lock=mutex.tryLock()){
             if(lock==null)throw new IOException("external admission busy");
             if(op.equals("fixture-base")){
@@ -44,6 +48,6 @@ final class RepeatHost {
             }else if(op.equals("retire")){q.retire(n);System.out.println(q.inspect(n));System.out.println("ACTIVE "+q.verify(n));}
             else if(op.equals("inspect")){System.out.println(q.inspect(n));System.out.println("ACTIVE "+q.verify(n));}
             else throw new IllegalArgumentException();
-        }catch(IOException e){System.out.println("HOLD "+e.getMessage());System.exit(9);}
+        }catch(IOException e){q.trace.failed(e);q.trace.close();System.out.println("HOLD "+e.getMessage());System.exit(9);}finally{q.trace.close();}
     }
 }

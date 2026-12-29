@@ -3,7 +3,7 @@ import re,sys
 from zipfile import ZipFile
 import linkfree_preflight as prior
 from repeat_prepare import REF
-BASE="59f4f80ad2c2164d3c3f4d8c8bb8fd357f827a1e"
+BASE="1b7fd7be24bbc0a8fae7b6107b00f0e545d4be83"
 def source():
     prior.BASE=BASE;prior.REF=REF;prior.source()
 def apk(app,test):
@@ -11,7 +11,7 @@ def apk(app,test):
     with ZipFile(app) as z:
         dex=[n for n in z.namelist() if re.fullmatch(r"classes(?:[0-9]+)?\.dex",n)]
         definitions=prior.previous.previous.old.dex_definitions(z,dex)
-        assert all(("Lcom/studiosubtitle/"+k+";").encode() in definitions for k in ("RepeatAction","RepeatFixture","RepeatAndroidSpace"))
+        assert all(("Lcom/studiosubtitle/"+k+";").encode() in definitions for k in ("RepeatAction","RepeatFixture","RepeatTrace","RepeatAndroidSpace"))
         raw=b"".join(z.read(n) for n in dex)
         assert all(k.encode() in raw for k in ("Check low budget 2","Publish fixture 2","Retire fixture 3","Check round limit"))
     with ZipFile(test) as z:

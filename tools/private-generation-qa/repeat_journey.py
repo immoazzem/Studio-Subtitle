@@ -90,6 +90,7 @@ def diagnostic(case,e):
     for l in out.stdout.splitlines()[-12:]:
         if "QaRepeatAction" in l:print(l[:250],flush=True)
 def main():
+    import repeat_witness as witness
     source()
     devices=subprocess.check_output(["adb","devices"],text=True,timeout=10)
     assert devices.strip().splitlines()[1:]==["emulator-5554\tdevice"]
@@ -125,10 +126,28 @@ def main():
             print("FOUNDATION",job,"current",len(active[1].body),"terminal-SQL-bytes",len(db.blob),
                   "root-binding",contexts[1].decode(),"allocated",sum_alloc(cost[0]),flush=True)
         r.reader_case("repeatOriginalQualifiedRetirement",[("repeat-foundation-settled",begin),("repeat-foundation-retired",end)],seen,failure=diagnostic)
+        captured=set();last_step=[-1]
+        def capture(i,pid=None):
+            if i not in captured:
+                captured.add(i)
+                witness.capture(i,pid,job,cost[0],done[1],original_owner,legacy,db,peer,latest[0],contexts)
+        def diagnostic_live(case,e):
+            try:
+                idx=last_step[0]+1
+                if idx not in captured and 1<=idx<=10:capture(idx)
+            finally:diagnostic(case,e)
         def step(i,pid):
+            last_step[0]=i
             n=2 if i<5 else 3;state=LABELS[i];path=SIDE+str(n)
             if state=="SETTLED":rounds.append(n)
-            now=inventory(job,rounds);latest[0]=j.record(OUT,cap=512)
+            now=inventory(job,rounds)
+            if state=="SETTLED":
+                # Even a passing trace is not proof that quota was ample at the tail.
+                # The pending pointer can disappear at commit; this capture is explicitly post-settlement.
+                capture(i,pid)
+                tr=witness.parse_trace(j.record("files/qa-repeat-publish-"+str(i),cap=49152).body)
+                assert str(tr.pid)==pid and tr.step==i and not tr.failed and "PUB_COMMITTED" in tr.phases and "RESULT_SYNCED" in tr.phases
+            latest[0]=j.record(OUT,cap=512)
             check_report(latest[0].body,pid,i,cost[0],now)
             assert snapshot(j.DIR)==done[1]
             if n==3:assert snapshot(SIDE+"2")==done[2]
@@ -156,7 +175,8 @@ def main():
             elif state=="LIMIT":
                 j.absent(SIDE+"4");assert snapshot(SIDE+"3")==done[3]
             cost[0]=now
-        r.reader_case("repeatTwoRegisteredUpdates",[("repeat-step-"+str(i),lambda p,x=i:step(x,p)) for i in range(11)],seen,failure=diagnostic)
+        r.reader_case("repeatTwoRegisteredUpdates",[("repeat-step-"+str(i),lambda p,x=i:step(x,p)) for i in range(11)],seen,
+            failure=diagnostic_live,alternatives={"repeat-step-"+str(i):("repeat-failed-"+str(i),lambda p,x=i:capture(x,p)) for i in (1,6)})
         def cold(pid):
             assert j.record(OUT,cap=512)==latest[0],"cold open wrote repeat action receipt"
             assert inventory(job,(2,3))==cost[0] and snapshot(j.DIR)==done[1]

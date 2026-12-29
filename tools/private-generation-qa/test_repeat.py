@@ -24,7 +24,7 @@ class RepeatControls(GenerationTest):
     def setUpClass(cls):
         super().setUpClass()
         if (HERE/"RepeatHost.java").is_file():
-            args=["LegacyInput.java","LegacyHost.java","RepeatFixture.java","RepeatHost.java"]
+            args=["LegacyInput.java","LegacyHost.java","RepeatFixture.java","RepeatTrace.java","RepeatHost.java"]
             subprocess.run([*compiler(),"-source","17","-target","17","-Xlint:all,-options,-try","-Werror",
               "-classpath",cls.out.name,"-d",cls.out.name,*[str(HERE/x) for x in args]],check=True)
     def setUp(self):

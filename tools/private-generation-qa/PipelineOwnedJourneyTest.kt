@@ -683,6 +683,37 @@ class PipelineOwnedJourneyTest {
         readerBarrier("repeat-foundation-retired")
     }
 
+    // Exactly one positive accessibility ACTION_CLICK; no retry or second publish on failure.
+    // A failing case holds the same instrumentation process solely for outside readback.
+    private fun witnessedRepeatPress(i: Int, label: String, next: String, out: File, state: String) {
+        val witness=File(ctx.filesDir,"qa-repeat-ui-$i")
+        var clicked="NOT_CLICKED"
+        fun recordUi(outcome: String) {
+            val root=ins.uiAutomation.rootInActiveWindow
+            val flags=listOf(find(root,label)!=null,find(root,label,true)!=null,
+                find(root,next)!=null,find(root,next,true)!=null).joinToString(" ")
+            witness.outputStream().use {
+                it.write(("${Process.myPid()} $i $outcome $clicked $flags\n").toByteArray(Charsets.US_ASCII))
+                it.fd.sync()
+            }
+        }
+        try {
+            waitFor("actionable " + label) { find(ins.uiAutomation.rootInActiveWindow,label,true)!=null }
+            val accepted=find(ins.uiAutomation.rootInActiveWindow,label,true)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true
+            clicked=if(accepted) "CLICK_ACCEPTED" else "CLICK_REJECTED"
+            recordUi("DISPATCH")
+            assertTrue("single positive accessibility click rejected",accepted)
+            waitFor("explicit repeat step $i " + state,45_000) {
+                out.isFile && out.readText().startsWith("${Process.myPid()} $i $state ")
+            }
+            recordUi("RECEIPT")
+        } catch(e: AssertionError) {
+            recordUi("FAILED")
+            readerBarrier("repeat-failed-$i")
+            throw e
+        }
+    }
+
     @Test fun repeatTwoRegisteredUpdates() {
         setup(); ensureFreshPid()
         assertTrue(pref.edit().putBoolean("qa_repeat_controls",true).commit())
@@ -692,9 +723,13 @@ class PipelineOwnedJourneyTest {
         val states=listOf("LOW","SETTLED","BUSY","CLOSED","RETIRED","LOW","SETTLED","BUSY","CLOSED","RETIRED","LIMIT")
         val out=File(ctx.filesDir,"qa-repeat-result")
         for ((i,label) in labels.withIndex()) {
-            tap(label)
-            waitFor("explicit repeat step $i " + states[i], 45_000) {
-                out.isFile && out.readText().startsWith("${Process.myPid()} $i ${states[i]} ")
+            if(i==1 || i==6) {
+                witnessedRepeatPress(i,label,labels[i+1],out,states[i])
+            } else {
+                tap(label)
+                waitFor("explicit repeat step $i " + states[i],45_000) {
+                    out.isFile && out.readText().startsWith("${Process.myPid()} $i ${states[i]} ")
+                }
             }
             assertLegacyUntouched()
             readerBarrier("repeat-step-$i")

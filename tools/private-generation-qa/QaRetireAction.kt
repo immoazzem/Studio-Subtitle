@@ -40,16 +40,21 @@ internal class QaRetireAction(private val ctx: Context, private val prefs: Share
     @Synchronized
     fun repeatTap() {
         val i = repeatIndex.value
-        if (busy.value || i >= RepeatAction.LABELS.size) return
+        val trace = repeated.beginTrace(i)
+        trace.phase("UI_CALLBACK")
+        if (busy.value || i >= RepeatAction.LABELS.size) {
+            trace.phase("UI_IGNORED"); trace.close(); return
+        }
         busy.value = true
         scope.launch {
             try {
-                repeated.tap(i)
+                repeated.tap(i, trace)
                 repeatIndex.value = i + 1
+                trace.phase("UI_ADVANCED")
             } catch (e: Exception) {
-                Log.i("QaRepeatAction", "REFUSED step=" + i + " type=" + e.javaClass.simpleName +
-                    " reason=" + (e.message ?: "").take(120))
-            } finally { busy.value = false }
+                trace.failed(e)
+                Log.i("QaRepeatAction", "REFUSED step=" + i + " reason=" + RepeatTrace.reason(e))
+            } finally { trace.close(); busy.value = false }
         }
     }
 

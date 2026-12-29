@@ -272,19 +272,22 @@ final class OwnedFixturePublication {
     /** This callback is reached only by an explicit disposable Pipeline action; the
      * original archived transfer keeps the original admission and job writer fences. */
     static void repeat(Path root,UUID g,RepeatOperation action)throws IOException{
-        Path admission=root.resolve("studio-model-admission-v1.lock");
+        repeat(root,g,RepeatTrace.NONE,action);
+    }
+    static void repeat(Path root,UUID g,RepeatTrace trace,RepeatOperation action)throws IOException{
+        trace.phase("ADMISSION_BEGIN");Path admission=root.resolve("studio-model-admission-v1.lock");
         BasicFileAttributes a=Files.readAttributes(admission,BasicFileAttributes.class,NOFOLLOW_LINKS);
         require(a.isRegularFile()&&a.size()==0,"missing original admission mutex");
         new ExclusiveTransferSlot(root).legacy(()->{
-            require(!exists(owner(root)),"original transfer not archived");
-            Path receipt=archive(root,g);markerPin(receipt,g);
+            trace.phase("ADMISSION_LOCKED");require(!exists(owner(root)),"original transfer not archived");
+            Path receipt=archive(root,g);markerPin(receipt,g);trace.phase("ORIGINAL_OWNER_VERIFIED");
             try(BoundModelJob j=new BoundModelJob(root,g,OwnedFixtureWorker.SPEC)){
                 OwnedFixtureChunks.closed(j,g,OwnedFixtureWorker.SPEC,true);
-                PrivateGenerations base=store(root);String before=base.retiredBinding(g);
+                trace.phase("ORIGINAL_SQL_VERIFIED");PrivateGenerations base=store(root);String before=base.retiredBinding(g);trace.phase("ORIGINAL_RETIRED_VERIFIED");
                 RepeatFixture q=new RepeatFixture(root,g,base,new PrivateGenerations.Pin(SIZE,NEW),
                     OwnedFixturePublication::creationStamp,QualifiedCreation::stable,new LegacyAndroid(),new RepeatAndroidSpace(),
                     Arrays.asList(root.resolve(DIR),root.resolve(LEGACY_DIR),receipt,j.dir,admission));
-                action.run(q);
+                q.trace=trace;action.run(q);
                 require(before.equals(base.retiredBinding(g)),"original retired context changed");
                 OwnedFixtureChunks.closed(j,g,OwnedFixtureWorker.SPEC,true);
             }
