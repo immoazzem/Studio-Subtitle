@@ -18,6 +18,31 @@ import static java.nio.file.StandardOpenOption.*;
  * to "make room" for a rename. Same-UID malicious writers and power cuts are not tested. */
 final class OwnedFixturePublication {
     enum State { CLEAN, STAGED, PUBLISHED, SETTLED }
+    // Diagnostic only: a fixed operation vocabulary, bounded exception class names and
+    // no paths, messages, source data, stack traces or authorization inputs.
+    enum Step { ENTRY, DISPATCH_REJECT_PHASE, DISPATCH_REJECT_GENERATION, OWNER_HINT, LEASE,
+        REOPEN_SQL, CHECK_ID, OWNER_PIN, SLOT_STATE, OLD_PIN, CREATE, STREAM, FORCE, CLOSE_CANDIDATE,
+        READBACK, LINK, DIR_SYNC, STAGED_VERIFY, PRE_RENAME_WAIT, WAIT_ARMED, WAIT_NOT_ARMED,
+        PRE_RENAME_VERIFY, RENAME, FINAL_SYNC, FINAL_VERIFY, LEASE_CLOSE, COMPLETE }
+    static final class Trace {
+        private final java.util.function.Consumer<String> sink;
+        private Step current=Step.ENTRY;
+        private boolean refused;
+        Trace(java.util.function.Consumer<String> sink){this.sink=sink;}
+        private void emit(String fixed){try{sink.accept(fixed);}catch(RuntimeException ignored){/* not authority */}}
+        void at(Step step){current=step;emit("PHASE="+step.name());}
+        private static String kind(Throwable e){
+            String s=e.getClass().getSimpleName();
+            return s.matches("[A-Za-z][A-Za-z0-9_]{0,62}")?s:"Other";
+        }
+        void refusal(Throwable e){
+            if(refused)return;
+            refused=true;
+            Throwable root=e;
+            for(int i=0;i<4&&root.getCause()!=null&&root.getCause()!=root;i++)root=root.getCause();
+            emit("REFUSE="+current.name()+" TYPE="+kind(e)+" ROOT="+kind(root));
+        }
+    }
     interface Source { void write(OutputStream output) throws IOException; }
     interface Check { void run() throws IOException; }
     private static final int SIZE=24607;
@@ -84,26 +109,38 @@ final class OwnedFixturePublication {
         require(a!=null&&a.isRegularFile(),"nonregular generation witness");
     }
     static void publish(BoundModelJob job,UUID g,Source source,Check beforeRename)throws IOException{
+        publish(job,g,source,beforeRename,new Trace(line->{}));
+    }
+    static void publish(BoundModelJob job,UUID g,Source source,Check beforeRename,Trace trace)throws IOException{
+        try{publishChecked(job,g,source,beforeRename,trace);}
+        catch(IOException|RuntimeException e){trace.refusal(e);throw e;}
+    }
+    private static void publishChecked(BoundModelJob job,UUID g,Source source,Check beforeRename,Trace trace)throws IOException{
         Path root=job.dir.getParent(),d=root.resolve(DIR),c=d.resolve(candidate(g)),a=d.resolve(anchor(g));
+        trace.at(Step.CHECK_ID);
         require(job.dir.equals(BoundModelJob.location(root,g))&&job.spec.total==SIZE&&NEW.equals(job.spec.pin),"wrong publication generation");
-        markerPin(owner(root),g);
-        State current=state(root,g);
+        trace.at(Step.OWNER_PIN);markerPin(owner(root),g);
+        trace.at(Step.SLOT_STATE);State current=state(root,g);
         if(current==State.CLEAN){
             // Refuse an unseeded or unknown destination; never create/replace it by guesswork.
-            pin(d.resolve(DEST),SIZE,OLD);
+            trace.at(Step.OLD_PIN);pin(d.resolve(DEST),SIZE,OLD);
             Set<OpenOption> flags=new HashSet<>(Arrays.asList(CREATE_NEW,WRITE,NOFOLLOW_LINKS));
+            trace.at(Step.CREATE);
             try(FileChannel out=FileChannel.open(c,flags,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))){
-                source.write(Channels.newOutputStream(out));out.force(true);
+                trace.at(Step.STREAM);source.write(Channels.newOutputStream(out));
+                trace.at(Step.FORCE);out.force(true);trace.at(Step.CLOSE_CANDIDATE);
             }
-            pin(c,SIZE,NEW);Files.createLink(a,c);BoundModelJob.syncDir(d);
+            trace.at(Step.READBACK);pin(c,SIZE,NEW);
+            trace.at(Step.LINK);Files.createLink(a,c);
+            trace.at(Step.DIR_SYNC);BoundModelJob.syncDir(d);
         }else require(current==State.STAGED,"publication already performed");
-        require(state(root,g)==State.STAGED,"unverified publication candidate");
-        beforeRename.run(); // optional bounded diagnostic wait; has no authority to approve bytes
+        trace.at(Step.STAGED_VERIFY);require(state(root,g)==State.STAGED,"unverified publication candidate");
+        trace.at(Step.PRE_RENAME_WAIT);beforeRename.run(); // optional bounded diagnostic wait; has no authority to approve bytes
         // Reopen the complete representation after any wait. The generation lease remains held.
-        markerPin(owner(root),g);require(state(root,g)==State.STAGED,"candidate or predecessor changed");
-        Files.move(c,d.resolve(DEST),ATOMIC_MOVE,REPLACE_EXISTING);
-        BoundModelJob.syncDir(d);
-        require(state(root,g)==State.PUBLISHED,"finalized destination not independently verified");
+        trace.at(Step.PRE_RENAME_VERIFY);markerPin(owner(root),g);require(state(root,g)==State.STAGED,"candidate or predecessor changed");
+        trace.at(Step.RENAME);Files.move(c,d.resolve(DEST),ATOMIC_MOVE,REPLACE_EXISTING);
+        trace.at(Step.FINAL_SYNC);BoundModelJob.syncDir(d);
+        trace.at(Step.FINAL_VERIFY);require(state(root,g)==State.PUBLISHED,"finalized destination not independently verified");
     }
     /** Caller holds BOTH admission + exact generation writer leases and has just reopened and
      * pinned the full SQLite receipt. One rename releases the owner AND leaves its exact

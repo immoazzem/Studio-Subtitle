@@ -376,17 +376,51 @@ class PipelineOwnedJourneyTest {
         text("Publish QA fixture")
     }
 
+    // Accessibility observation, not controller state. Log *only* these known UI labels,
+    // from one active window, before the test runner tears down its Activity/process.
+    private fun publicationUiEvidence() {
+        val root = ins.uiAutomation.rootInActiveWindow
+        val labels = listOf("VERIFIED" to "Verified QA model", "PUBLISHING" to "Publishing QA fixture",
+            "HELD" to "QA transfer held", "WAIT" to "QA candidate waiting before rename",
+            "STAGED" to "QA candidate staged", "PUBLISHED" to "QA fixture published; owner held",
+            "SETTLED" to "QA fixture settled", "PUBLISH" to "Publish QA fixture", "SETTLE" to "Settle QA fixture")
+        val seen = labels.filter { find(root, it.second) != null }.joinToString(",") { it.first }
+        android.util.Log.i("OwnedPubUI", "UI=" + seen.ifEmpty { "NONE" })
+    }
+
+    @Test fun publicationDiagnosticControlledRefusal() {
+        publicationCold()
+        publicationState("Verified QA model", "Publish QA fixture")
+        // Inject an already-existing, unanchored ONE-byte candidate *after* the legitimate
+        // cold Verified panel. An actual button click must hold, not overwrite/adopt it.
+        java.nio.channels.FileChannel.open(publicationStage().toPath(),
+            java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE,
+            java.nio.file.LinkOption.NOFOLLOW_LINKS).use { channel ->
+            assertEquals(1, channel.write(java.nio.ByteBuffer.wrap(byteArrayOf(42))))
+            channel.force(true)
+        }
+        try {
+            tap("Publish QA fixture")
+            publicationState("QA transfer held")
+            assertArrayEquals(oldPublicationBytes, publicationTarget.readBytes())
+            assertArrayEquals(byteArrayOf(42), publicationStage().readBytes())
+            assertTrue(ownerMarker.isFile)
+        } finally { publicationUiEvidence() }
+    }
+
     @Test fun publicationWaitForRenameKill() {
         setup(); ensureFreshPid()
         assertTrue(pref.edit().putBoolean("holdBeforeRename", true).commit())
         launcher()
         publicationState("Verified QA model", "Publish QA fixture")
         assertArrayEquals(oldPublicationBytes, publicationTarget.readBytes())
-        tap("Publish QA fixture")
-        publicationState("QA candidate waiting before rename")
-        assertArrayEquals(oldPublicationBytes, publicationTarget.readBytes())
-        assertTrue(ownerMarker.isFile)
-        assertTrue(publicationStage().isFile)
+        try {
+            tap("Publish QA fixture")
+            publicationState("QA candidate waiting before rename")
+            assertArrayEquals(oldPublicationBytes, publicationTarget.readBytes())
+            assertTrue(ownerMarker.isFile)
+            assertTrue(publicationStage().isFile)
+        } finally { publicationUiEvidence() }
         writeAck(publicationGeneration())
         awaitKill()
     }

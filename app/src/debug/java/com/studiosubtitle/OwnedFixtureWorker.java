@@ -61,11 +61,13 @@ final class OwnedFixtureWorker {
             return new Saved(n,p);
         }
     }
-    void publish(UUID g,OwnedFixturePublication.Check barrier)throws IOException{
+    void publish(UUID g,OwnedFixturePublication.Trace trace,OwnedFixturePublication.Check barrier)throws IOException{
+        trace.at(OwnedFixturePublication.Step.LEASE);
         requireSupported(android.os.Build.VERSION.SDK_INT);
         try(BoundModelJob j=admission.open(g,SPEC)){
-            OwnedFixtureChunks.closed(j,g,SPEC,true);
-            OwnedFixturePublication.publish(j,g,out->OwnedFixtureChunks.copyTerminal(j,g,SPEC,out),barrier);
+            trace.at(OwnedFixturePublication.Step.REOPEN_SQL);OwnedFixtureChunks.closed(j,g,SPEC,true);
+            OwnedFixturePublication.publish(j,g,out->OwnedFixtureChunks.copyTerminal(j,g,SPEC,out),barrier,trace);
+            trace.at(OwnedFixturePublication.Step.LEASE_CLOSE);
         }
     }
     void settle(UUID g)throws IOException{

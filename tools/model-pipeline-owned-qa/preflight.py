@@ -34,6 +34,8 @@ PUBLICATION_LABELS=[
     b'holdBeforeRename',b'Publish QA fixture',b'Settle QA fixture',
     b'QA fixture published; owner held',b'QA fixture settled',b'QA candidate staged',
 ]
+TRACE_DESC=b'Lcom/studiosubtitle/OwnedFixturePublication$Trace;'
+TRACE_LABELS=[TRACE_DESC,b'OwnedPubDiag',b'CLOSE_CANDIDATE',b'REOPEN_SQL']
 RELEASE_FACTORY_SHA = 'ffcae93197b5f41dd10b8c890a1f7d18e99bd4201213cf29e29ac0914691bed1'
 
 
@@ -118,21 +120,27 @@ def dex_guard(path,variant):
         require(dex and FACTORY_DESC in definitions, f'{variant}: missing actual factory class')
         owned_defs = [n+b';' in definitions for n in DEBUG_ONLY]
         if variant=='release':
-            require(not any(owned_defs) and PUBLICATION_DESC not in definitions and not any(needle in dex for needle in DEBUG_ONLY+DEBUG_LABELS+PUBLICATION_LABELS+[PUBLICATION_DESC,BODY_DESC,PIN,FIXTURE_URL,DEAD_URL]), 'Fixture classes, publication data or local fixture pins in actual release DEX')
+            require(not any(owned_defs) and PUBLICATION_DESC not in definitions and not any(needle in dex for needle in DEBUG_ONLY+DEBUG_LABELS+PUBLICATION_LABELS+TRACE_LABELS+[PUBLICATION_DESC,BODY_DESC,PIN,FIXTURE_URL,DEAD_URL]), 'Fixture classes, publication data or local fixture pins in actual release DEX')
         elif variant=='debug':
             require(all(owned_defs) and FIXTURE_URL in dex and PIN in dex and DEAD_URL not in dex,
                     'Ordinary debug APK lacks owned classes/pin or has disposable legacy pin')
-        elif variant in ('baseline','candidate'):
+        elif variant in ('baseline','candidate','no-trace'):
             require(all(owned_defs) and FIXTURE_URL in dex and PIN in dex and DEAD_URL in dex,
                     'Candidate missing debug classes/local pins')
-        require((BODY_DESC in definitions)==(variant in ('debug','baseline','candidate')),
+        require((BODY_DESC in definitions)==(variant in ('debug','baseline','candidate','no-trace')),
                 'Unexpected candidate-only body class disposition')
-        if variant in ('candidate','debug'):
+        if variant in ('candidate','debug','no-trace'):
             require(PUBLICATION_DESC in definitions and all(n in dex for n in PUBLICATION_LABELS),
                     'Publication implementation/controls missing from actual debug DEX')
         elif variant=='baseline':
             require(PUBLICATION_DESC not in definitions and not any(n in dex for n in PUBLICATION_LABELS+[PUBLICATION_DESC]),
                     'Publication code leaked into genuine prior APK')
+        if variant in ('candidate','debug'):
+            require(TRACE_DESC in definitions and all(n in dex for n in TRACE_LABELS),
+                    'Diagnostic class or phase vocabulary missing from actual debug DEX')
+        else:
+            require(TRACE_DESC not in definitions and not any(n in dex for n in TRACE_LABELS),
+                    'Diagnostic leaked into exact old publisher or ordinary release')
         if variant in ('release','debug'):
             require('res/xml/qa_pipeline_owned_network.xml' not in names, 'Disposable cleartext policy leaked into ordinary APK')
             for url in all_model_needles(ROOT):
@@ -146,7 +154,7 @@ def dex_guard(path,variant):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('mode',choices=['source','release','debug','baseline','candidate'])
+    parser.add_argument('mode',choices=['source','release','debug','baseline','candidate','no-trace'])
     parser.add_argument('apk',type=Path,nargs='?')
     args=parser.parse_args()
     if args.mode=='source': source_guard(ROOT)

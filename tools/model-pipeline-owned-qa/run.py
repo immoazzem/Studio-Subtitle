@@ -91,7 +91,7 @@ def old_red_while_live(peer):
 
 
 def preflight():
-    assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("GITHUB_REF")=="refs/heads/qa/pipeline-atomic-fixture-publication"
+    assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("GITHUB_REF")=="refs/heads/qa/pipeline-publish-phase-witness"
     devices = subprocess.check_output(["adb","devices"], text=True, timeout=10)
     assert len(re.findall(r"^emulator-\d+\s+device$",devices,re.M))==1
     assert len([x for x in devices.splitlines()[1:] if x.strip()])==1

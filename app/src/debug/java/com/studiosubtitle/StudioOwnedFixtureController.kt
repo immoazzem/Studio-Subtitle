@@ -1,5 +1,6 @@
 package com.studiosubtitle
 
+import com.studiosubtitle.OwnedFixturePublication.Step
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.CoroutineScope
@@ -175,18 +176,24 @@ internal class StudioOwnedFixtureController(
     private fun published() = set(Phase.PUBLISHED, "QA fixture published; owner held", total)
     private fun settled() = set(Phase.SETTLED, "QA fixture settled", total)
     fun publishFixture() {
+        val trace = OwnedFixturePublication.Trace { android.util.Log.i("OwnedPubDiag", it) }
+        trace.at(Step.ENTRY)
         val id = synchronized(lock) {
-            if (phase != Phase.VERIFIED && phase != Phase.STAGED) return
-            val g = generation ?: return
+            if (phase != Phase.VERIFIED && phase != Phase.STAGED) {
+                trace.at(Step.DISPATCH_REJECT_PHASE); return
+            }
+            val g = generation ?: run { trace.at(Step.DISPATCH_REJECT_GENERATION); return }
             set(Phase.PUBLISHING, "Publishing QA fixture", total)
             g
         }
         scope.launch {
             try {
+                trace.at(Step.OWNER_HINT)
                 check(ownerHint() == id)
-                worker.publish(id) {
+                worker.publish(id, trace) {
                     // A private diagnostic can delay the commit point, never waive a check.
                     if (prefs.getBoolean("holdBeforeRename", false)) {
+                        trace.at(Step.WAIT_ARMED)
                         synchronized(lock) { set(Phase.PUBLISHING, "QA candidate waiting before rename", total) }
                         val deadline = android.os.SystemClock.elapsedRealtime() + 120_000
                         while (prefs.getBoolean("holdBeforeRename", false)) {
@@ -194,10 +201,11 @@ internal class StudioOwnedFixtureController(
                                 throw java.io.IOException("Unreleased QA pre-rename hold")
                             Thread.sleep(50)
                         }
-                    }
+                    } else trace.at(Step.WAIT_NOT_ARMED)
                 }
+                trace.at(Step.COMPLETE)
                 synchronized(lock) { published() }
-            } catch (_: Exception) { synchronized(lock) { held() } }
+            } catch (e: Exception) { trace.refusal(e); synchronized(lock) { held() } }
         }
     }
     fun settleFixture() {

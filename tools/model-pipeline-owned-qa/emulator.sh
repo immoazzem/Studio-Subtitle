@@ -20,9 +20,9 @@ if [[ "${1:-}" == "--scenario" ]]; then
     forward="$(timeout 10 adb forward --list)"
     if grep -q '37371' <<<"$reverse"; then echo 'Unexpected legacy safety-port reverse'; exit 1; fi
     if grep -q '37371' <<<"$forward"; then echo 'Unexpected legacy safety-port forward'; exit 1; fi
-    timeout 90 adb install "$RUNNER_TEMP/fixture-prior-worker.apk"
+    timeout 90 adb install "$RUNNER_TEMP/fixture-no-trace.apk"
     timeout 90 adb install "$RUNNER_TEMP/fixture-tests.apk"
-    # Real previous app reaches verified SQLite but lacks the actual Publish control.
+    # Real previous publisher receives, verifies and refuses the same planted orphan; its phase trace must be absent.
     timeout 300 python3 -B tools/model-pipeline-owned-qa/publication_journey.py --baseline
     timeout 90 adb install -r "$RUNNER_TEMP/fixture-candidate.apk"
     # The exact same instrumentation APK runs against candidate; never reinstall it.

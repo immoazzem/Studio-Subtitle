@@ -18,8 +18,12 @@ PRIOR_FILES = tuple(Path('app/src/debug/java/com/studiosubtitle')/name for name 
                      'StudioOwnedFixtureFactory.kt')) + (
                          Path('app/src/main/java/com/studiosubtitle/ExclusiveTransferSlot.java'),)
 PRIOR_REMOVE = Path('app/src/debug/java/com/studiosubtitle/OwnedFixturePublication.java')
+NO_TRACE_REV = '11b758b1571cb52264666476f99b19c80f1f85ff'
+NO_TRACE_TREE = '8699434847697d8a301dd31c294510596336ea6f'
+NO_TRACE_FILES = tuple(Path('app/src/debug/java/com/studiosubtitle')/name for name in
+                       ('OwnedFixturePublication.java','OwnedFixtureWorker.java','StudioOwnedFixtureController.kt'))
 REPO = 'immoazzem/Studio-Subtitle'
-REF = 'refs/heads/qa/pipeline-atomic-fixture-publication'
+REF = 'refs/heads/qa/pipeline-publish-phase-witness'
 JOBS = Path('app/src/main/java/com/studiosubtitle/StudioJobs.kt')
 MANIFEST = Path('app/src/debug/AndroidManifest.xml')
 CONFIG = Path('app/src/debug/res/xml/qa_pipeline_owned_network.xml')
@@ -165,10 +169,36 @@ def restore_prior(root, target, revision=PRIOR):
     (target/PRIOR_REMOVE).unlink()
     print('Removed candidate-only publication helper from prior worker build:',PRIOR_REMOVE)
 
+def restore_no_trace(root, target, revision=NO_TRACE_REV):
+    # Build the exact publisher that failed on Android, not a made-up missing action.
+    # Instrumentation is intentionally held identical. The three known disposable
+    # substitutions below mean network policy and blocked model URLs also remain identical.
+    require(git(root,'rev-parse',revision+'^{tree}').decode().strip()==NO_TRACE_TREE,
+            'Previous failing publisher tree mismatch')
+    require((target/MANIFEST).read_text()==DEBUG_MANIFEST and (target/CONFIG).read_text()==NETWORK,
+            'Expected disposable loopback policy')
+    for path in MODEL_SOURCE_COUNTS:
+        require((target/path).read_text()==disabled_source(root,path)[1],
+                'Expected all remote model origins disabled')
+    changed=set(git(root,'diff','--name-only',revision,'HEAD','--',
+                    'app/src/debug','app/src/main','app/src/release').decode().splitlines())
+    require(changed==set(map(str,NO_TRACE_FILES)), 'Previous publisher differs outside three debug trace sources')
+    originals={p:git(root,'show',f'{revision}:{p}') for p in NO_TRACE_FILES}
+    for p in originals:
+        require((target/p).is_file() and not (target/p).is_symlink() and
+                (target/p).read_bytes()==git(root,'show',f'HEAD:{p}'),
+                'Displaced candidate publisher source changed: '+str(p))
+    for p,b in originals.items():
+        (target/p).write_bytes(b)
+        require((target/p).read_bytes()==b, 'Prior no-trace source copy mismatch')
+    print('Exact prior failing publisher restored:',revision,'app fixture differs only by three debug sources; same test APK')
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('destination', type=Path)
-    parser.add_argument('--prior-worker', action='store_true')
+    variants=parser.add_mutually_exclusive_group()
+    variants.add_argument('--prior-worker', action='store_true')
+    variants.add_argument('--prior-publisher', action='store_true')
     args=parser.parse_args()
     guard(os.environ)
     root=Path(__file__).resolve().parents[2]
@@ -180,9 +210,9 @@ def main():
     runner=Path(os.environ['RUNNER_TEMP']).resolve()
     require(target.parent == runner and target.name == 'studio-pipeline-disposable',
             'Expected named disposable runner directory')
-    if args.prior_worker:
+    if args.prior_worker or args.prior_publisher:
         require(target.is_dir() and not args.destination.is_symlink(),'Missing disposable checkout')
-        restore_prior(root,target)
+        (restore_no_trace if args.prior_publisher else restore_prior)(root,target)
         return
     require(not target.exists(),'Expected fresh disposable runner directory')
     target.mkdir()

@@ -20,13 +20,13 @@ class PreparationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.temp = Path(self.tmp.name)
         self.event = self.temp / 'event.json'
-        self.event.write_text(json.dumps({'repository': {'full_name': 'immoazzem/Studio-Subtitle', 'private': False, 'visibility': 'public'}, 'ref': 'refs/heads/qa/pipeline-atomic-fixture-publication'}))
-        self.env = {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REPOSITORY': 'immoazzem/Studio-Subtitle', 'GITHUB_REF': 'refs/heads/qa/pipeline-atomic-fixture-publication', 'GITHUB_EVENT_PATH': str(self.event), 'GITHUB_SERVER_URL': 'https://github.com'}
+        self.event.write_text(json.dumps({'repository': {'full_name': 'immoazzem/Studio-Subtitle', 'private': False, 'visibility': 'public'}, 'ref': 'refs/heads/qa/pipeline-publish-phase-witness'}))
+        self.env = {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REPOSITORY': 'immoazzem/Studio-Subtitle', 'GITHUB_REF': 'refs/heads/qa/pipeline-publish-phase-witness', 'GITHUB_EVENT_PATH': str(self.event), 'GITHUB_SERVER_URL': 'https://github.com'}
         self.src = subprocess.check_output(['git','show',f'{BASE}:{JOBS}'], cwd=ROOT).decode()
 
     def test_guard_only_exact_public_repo_branch(self):
         prepare.guard(self.env)
-        for k, val in [('GITHUB_ACTIONS','false'), ('GITHUB_EVENT_NAME','pull_request'), ('GITHUB_REPOSITORY','other/Studio-Subtitle'), ('GITHUB_REF','refs/heads/main'), ('GITHUB_REF','refs/heads/qa/pipeline-owned-fixture'), ('GITHUB_REF','refs/tags/qa/pipeline-atomic-fixture-publication'), ('GITHUB_REF','refs/heads/qa/pipeline-atomic-fixture-publication-near'), ('GITHUB_SERVER_URL','https://example.com')]:
+        for k, val in [('GITHUB_ACTIONS','false'), ('GITHUB_EVENT_NAME','pull_request'), ('GITHUB_REPOSITORY','other/Studio-Subtitle'), ('GITHUB_REF','refs/heads/main'), ('GITHUB_REF','refs/heads/qa/pipeline-owned-fixture'), ('GITHUB_REF','refs/tags/qa/pipeline-publish-phase-witness'), ('GITHUB_REF','refs/heads/qa/pipeline-publish-phase-witness-near'), ('GITHUB_SERVER_URL','https://example.com')]:
             with self.subTest(k=k,val=val), self.assertRaises(ValueError):
                 prepare.guard(self.env | {k:val})
         for repo in [{'full_name':'immoazzem/Studio-Subtitle', 'private':True, 'visibility':'private'}, {'full_name':'immoazzem/Studio-Subtitle'}, {'full_name':'other/Studio-Subtitle','private':False,'visibility':'public'}]:
@@ -111,6 +111,26 @@ class PreparationTests(unittest.TestCase):
                          {str(p) for p in (*prepare.PRIOR_FILES,prepare.PRIOR_REMOVE)})
         for path in prepare.PRIOR_FILES:
             self.assertEqual((self.temp/path).read_bytes(),prepare.git(ROOT,'show',f'{prepare.PRIOR}:{path}'))
+
+    def test_exact_failing_publisher_no_trace_restore(self):
+        # Both builds share identical disposable catalog/policy and instrumentation.
+        for path in (*prepare.MODEL_SOURCE_COUNTS,*prepare.NO_TRACE_FILES):
+            (self.temp/path).parent.mkdir(parents=True,exist_ok=True)
+            (self.temp/path).write_bytes(prepare.git(ROOT,'show',f'HEAD:{path}'))
+        prepare.rewrite(self.temp,self.src); prepare.disable_extra_origins(ROOT,self.temp)
+        before=self.tree()
+        with self.assertRaises(ValueError): prepare.restore_no_trace(ROOT,self.temp,prepare.PRIOR)
+        self.assertEqual(self.tree(),before)
+        held=self.temp/prepare.NO_TRACE_FILES[0];held.write_bytes(b'foreign')
+        with self.assertRaises(ValueError): prepare.restore_no_trace(ROOT,self.temp)
+        self.assertEqual(held.read_bytes(),b'foreign')
+        held.write_bytes(before[str(prepare.NO_TRACE_FILES[0])])
+        prepare.restore_no_trace(ROOT,self.temp)
+        after=self.tree()
+        self.assertEqual({p for p in set(before)|set(after) if before.get(p)!=after.get(p)},
+                         set(map(str,prepare.NO_TRACE_FILES)))
+        for path in prepare.NO_TRACE_FILES:
+            self.assertEqual((self.temp/path).read_bytes(),prepare.git(ROOT,'show',f'{prepare.NO_TRACE_REV}:{path}'))
 
     def test_preexisting_policy_rejected_without_mutation(self):
         (self.temp/JOBS).parent.mkdir(parents=True)

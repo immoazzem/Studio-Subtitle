@@ -1,7 +1,7 @@
 name: Debug Pipeline owned isolated fixture (no published artifacts)
 on:
   push:
-    branches: ['qa/pipeline-atomic-fixture-publication']
+    branches: ['qa/pipeline-publish-phase-witness']
     paths:
       - 'app/**'
       - 'tools/model-pipeline-owned-qa/**'
@@ -10,8 +10,8 @@ permissions:
   contents: read
 jobs:
   android:
-    name: API 35 x86_64 · real Pipeline · explicit publication, pre-rename process death and settlement
-    if: github.event_name == 'push' && github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/pipeline-atomic-fixture-publication'
+    name: API 35 x86_64 · real Pipeline · publication phase and pre-teardown witness
+    if: github.event_name == 'push' && github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/pipeline-publish-phase-witness'
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -29,6 +29,7 @@ jobs:
           python3 -B tools/model-pipeline-owned-qa/test_supervise.py
           python3 -B tools/model-pipeline-owned-qa/wiring_test.py
           python3 -B tools/model-pipeline-owned-qa/test_controller.py
+          python3 -B tools/model-pipeline-owned-qa/test_publication_witness.py
           bash tools/model-pipeline-owned-qa/backend-host.sh
           bash tools/model-pipeline-owned-qa/publication-host.sh
       - name: Ordinary release and debug builds, host suite and lint, no model substitutions
@@ -45,7 +46,7 @@ jobs:
               assert docs
               print('Unmodified catalog',variant,{k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')})
           PY
-      - name: Build disposable candidate and genuine previous no-publication baseline
+      - name: Build disposable candidate and exact previously failing, untraced publisher
         run: |
           set -euo pipefail
           python3 -B tools/model-pipeline-owned-qa/prepare.py "$RUNNER_TEMP/studio-pipeline-disposable"
@@ -54,11 +55,11 @@ jobs:
           python3 -B "$GITHUB_WORKSPACE/tools/model-pipeline-owned-qa/preflight.py" candidate app/build/outputs/apk/debug/app-debug.apk
           cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/fixture-candidate.apk"
           cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$RUNNER_TEMP/fixture-tests.apk"
-          python3 -B "$GITHUB_WORKSPACE/tools/model-pipeline-owned-qa/prepare.py" "$RUNNER_TEMP/studio-pipeline-disposable" --prior-worker
+          python3 -B "$GITHUB_WORKSPACE/tools/model-pipeline-owned-qa/prepare.py" "$RUNNER_TEMP/studio-pipeline-disposable" --prior-publisher
           bash gradlew --no-daemon -PskipNative -PfidelityQaEmulator :app:assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/fixture-prior-worker.apk"
-          python3 -B "$GITHUB_WORKSPACE/tools/model-pipeline-owned-qa/preflight.py" baseline "$RUNNER_TEMP/fixture-prior-worker.apk"
-          if cmp -s "$RUNNER_TEMP/fixture-prior-worker.apk" "$RUNNER_TEMP/fixture-candidate.apk"; then echo 'Prior worker baseline is identical to candidate'; exit 1; fi
-          sha256sum "$RUNNER_TEMP/fixture-candidate.apk" "$RUNNER_TEMP/fixture-prior-worker.apk" "$RUNNER_TEMP/fixture-tests.apk"
-      - name: Fresh emulator and genuine red-to-green Pipeline journey
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/fixture-no-trace.apk"
+          python3 -B "$GITHUB_WORKSPACE/tools/model-pipeline-owned-qa/preflight.py" no-trace "$RUNNER_TEMP/fixture-no-trace.apk"
+          if cmp -s "$RUNNER_TEMP/fixture-no-trace.apk" "$RUNNER_TEMP/fixture-candidate.apk"; then echo 'Prior publisher control is identical to candidate'; exit 1; fi
+          sha256sum "$RUNNER_TEMP/fixture-candidate.apk" "$RUNNER_TEMP/fixture-no-trace.apk" "$RUNNER_TEMP/fixture-tests.apk"
+      - name: Same-emulator diagnostic red/green control; unmodified real Publish outcome
         run: bash tools/model-pipeline-owned-qa/emulator.sh
