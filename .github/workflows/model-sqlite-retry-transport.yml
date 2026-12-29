@@ -22,6 +22,7 @@ jobs:
           set -euo pipefail
           git diff --exit-code c6eca8c8e79561adf0460247a5ae5b7f8943e62d HEAD -- app
           test "$(git rev-parse HEAD:app)" = d1bf52695c35f190069018f14bf2548414bfe17a
+          python3 -B tools/model-sqlite-scale-qa/preflight_refs.py
           python3 -B tools/model-readback-observer-qa/selftest.py
           python3 -B tools/model-sqlite-interrupt-qa/selftest.py
           python3 -B tools/model-sqlite-retry-transport-qa/selftest.py -v
