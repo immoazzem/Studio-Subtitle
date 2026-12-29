@@ -118,7 +118,7 @@ public class DiscardJourney extends ScaleJourney {
             refused(()->discard(other(),false));refused(()->discard(other(),true));refused(()->discard(g,true));
             assertFalse(Files.exists(intent(g),NOFOLLOW_LINKS));
             Path unexpected=dir(g).resolve("unexpected-qa-entry");
-            Files.createSymbolicLink(unexpected,dir(other).resolve("independent.sentinel"));
+            Files.createSymbolicLink(unexpected,dir(other()).resolve("independent.sentinel"));
             try{
                 refused(()->discard(g,false));assertTrue(Files.isSymbolicLink(unexpected));
                 assertCandidate(g);assertRetry(g);sameMarker(before);
