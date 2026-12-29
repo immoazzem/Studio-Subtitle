@@ -35,17 +35,29 @@ def decode_stats(raw,paths):
     assert len({v.dev for v in out.values()})==1,"more than one volume"
     return out
 def stats(paths):
-    assert 0<len(paths)<=64
+    assert 0<len(paths)<=72
     for p in paths: assert re.fullmatch(r"no_backup/[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)?",p)
     return decode_stats(j.adb("stat","-c","%f:%d:%i:%s:%b:%h",*paths,timeout=12).stdout,paths)
 def inventory(job,rounds):
-    dirs=[j.DIR,j.LEGACY,"no_backup/studio-model-job-"+job]+[SIDE+str(n) for n in rounds]
+    dirs=[j.DIR,j.LEGACY,"no_backup/studio-model-job-"+job]+["no_backup/studio-quote-sample-"+str(n) for n in (2,3)]+[SIDE+str(n) for n in rounds]
     paths=["no_backup/studio-model-admission-v1.lock","no_backup/studio-private-settled-"+job]
     for d in dirs:
         paths.append(d);paths.extend(d+"/"+name for name in sorted(j.entries(d)))
     return stats(paths)
 def sum_alloc(d):return sum(x.allocated for x in d.values())
 def round_up(size,unit):return ((size+unit-1)//unit)*unit
+def quote_growth(rows,n):
+    # Reconstruct the stage charge from actual external stat rows; never use the publisher sum.
+    from repeat_shape_oracle import layout
+    d="no_backup/studio-quote-sample-"+str(n)
+    names=layout(n)
+    assert d in rows and rows[d].size==4096 and stat.S_ISDIR(rows[d].mode)
+    assert {p[len(d)+1:] for p in rows if p.startswith(d+"/")}==set(names)
+    for k,size in names.items():
+        a=rows[d+"/"+k];assert a.size==size and stat.S_ISREG(a.mode) and a.links==1
+    u=rows[d+"/writer.lock"].allocated
+    assert u in (0,4096) and all(v.allocated==round_up(v.size,4096)+u for v in rows.values())
+    return rows[d].allocated+sum(rows[d+"/"+k].allocated for k in names)
 def check_report(raw,pid,i,prev,now):
     m=re.fullmatch(rb"([1-9]\d*) (\d+) (LOW|SETTLED|BUSY|CLOSED|RETIRED|LIMIT) ([23]) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (-|[a-f0-9]{64})\n",raw)
     assert m
@@ -54,8 +66,8 @@ def check_report(raw,pid,i,prev,now):
     pre,needed,minimum,free,unit,post=map(int,m.groups()[4:10])
     assert unit>=512 and unit<=65536 and unit&(unit-1)==0
     assert (pre,post)==(sum_alloc(prev),sum_alloc(now)),"claimed vs actual allocated sectors"
-    assert needed==(32<<20)+(64<<10)+round_up(SIZES[n-1],unit)+round_up(SIZES[n],unit)
-    assert minimum==pre+needed and free>=needed
+    assert unit==4096 and needed==(32<<20)+quote_growth(prev,n)
+    assert minimum==pre+needed and free>=needed+(64<<10)
     digest=b"-" if state=="LOW" else PINS[n-1 if state in ("BUSY","CLOSED") else n].encode()
     assert m[11]==digest,"read handle returned wrong fixture"
     if state in ("LOW","BUSY","CLOSED","LIMIT"):assert prev==now,"read/refusal changed allocation/inodes"
@@ -147,6 +159,7 @@ def main():
                 capture(i,pid)
                 tr=witness.parse_trace(j.record("files/qa-repeat-publish-"+str(i),cap=49152).body)
                 assert str(tr.pid)==pid and tr.step==i and not tr.failed and "PUB_COMMITTED" in tr.phases and "RESULT_SYNCED" in tr.phases
+                assert "RECHECK_GATE_PASSED" in tr.phases and tr.rows["TAIL"]==tr.rows["RECHECK"] and tr.caps["TAIL"][2:]==tr.caps["RECHECK"][2:]
             latest[0]=j.record(OUT,cap=512)
             check_report(latest[0].body,pid,i,cost[0],now)
             assert snapshot(j.DIR)==done[1]
@@ -175,8 +188,39 @@ def main():
             elif state=="LIMIT":
                 j.absent(SIDE+"4");assert snapshot(SIDE+"3")==done[3]
             cost[0]=now
-        r.reader_case("repeatTwoRegisteredUpdates",[("repeat-step-"+str(i),lambda p,x=i:step(x,p)) for i in range(11)],seen,
-            failure=diagnostic_live,alternatives={"repeat-step-"+str(i):("repeat-failed-"+str(i),lambda p,x=i:capture(x,p)) for i in (1,6)})
+        def staged(i,pid):
+            n=2 if i==1 else 3
+            import repeat_witness as w
+            prev=cost[0];actual=inventory(job,[*rounds,n]);d=SIDE+str(n)
+            trace=w.parse_trace(j.record("files/qa-repeat-publish-"+str(i),cap=49152).body)
+            assert str(trace.pid)==pid and trace.step==i and not trace.failed
+            assert "TAIL_GATE_PASSED" in trace.phases and "PUB_SWITCH_BEGIN" not in trace.phases
+            assert trace.rows.get("QUOTE")==w.norm(prev) and trace.rows.get("TAIL")==w.norm(actual)
+            assert all(actual.get(k)==v for k,v in prev.items()) and len(actual)==len(prev)+12
+            grow=quote_growth(prev,n);q,free,pre,need,unit=trace.caps["QUOTE"];q2,tail,used,floor,_=trace.caps["TAIL"]
+            assert q==q2==sum_alloc(prev)+(32<<20)+grow and unit==4096 and pre==sum_alloc(prev)
+            assert used==sum_alloc(actual)==pre+grow and floor==(32<<20) and need==floor+grow and free>=need+(64<<10) and tail>=floor+(64<<10)
+            records=snapshot(d);data={k:v.body for k,v in records.items()}
+            assert w.side_shape(data,n)==("PREDECESSOR","EXACT","EXACT","EXACT","OPERATION")
+            old=data["base.owner"].split(b"\n",1)[1]
+            new=data["pointer.next"].split(b"\n",1)[1]
+            assert records[j.path_for(old)].identity[1:3]!=active[n-1].identity[1:3]
+            ctx=side_context(job,n,contexts[n-1]);j.verify_creation(records,old,True,directory=d)
+            j.verify_issuance(JOBS[n],new,records["retire.issuance"],records[j.path_for(new)],records["retire.ready"],"retire.ready",context=ctx,directory=d)
+            assert snapshot(j.DIR)==done[1]
+            if n==3:assert snapshot(SIDE+"2")==done[2]
+            unchanged() # byte-level SQLite, legacy, archived owner, sentinels, wire count
+            print("INDEPENDENT STAGE",n,"PID",pid,"before",len(prev),pre,"staged",len(actual),used,"growth",grow,"quota",q,
+                  "sample2",quote_growth(prev,2),"sample3",quote_growth(prev,3),"available",free,tail,"exact per-inode agreement",flush=True)
+        sequence=[];alternatives={}
+        for i in range(11):
+            if i in (1,6):
+                marker="repeat-staged-"+str(i)
+                sequence.append((marker,lambda p,x=i:staged(x,p)))
+                alternatives[marker]=("repeat-failed-"+str(i),lambda p,x=i:capture(x,p))
+                alternatives["repeat-step-"+str(i)]=alternatives[marker]
+            sequence.append(("repeat-step-"+str(i),lambda p,x=i:step(x,p)))
+        r.reader_case("repeatTwoRegisteredUpdates",sequence,seen,failure=diagnostic_live,alternatives=alternatives)
         def cold(pid):
             assert j.record(OUT,cap=512)==latest[0],"cold open wrote repeat action receipt"
             assert inventory(job,(2,3))==cost[0] and snapshot(j.DIR)==done[1]

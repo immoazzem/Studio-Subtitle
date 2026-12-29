@@ -3,14 +3,11 @@ import unittest
 from test_repeat import RepeatControls, side, snapshot
 
 class Witness(RepeatControls):
-    def control(self,mode,nudge):
+    def control(self,mode):
         self.first()
         base=snapshot(self.store)
         anchors=[snapshot(f) for f in self.mainpaths()[1:4]]
-        # This adapter applies a previously measured extra 4096 attributed bytes per inode.
-        # Compute the quota independently; the transaction does not estimate our calibration.
-        count=sum(1+(len(list(p.iterdir())) if p.is_dir() else 0) for p in self.mainpaths() if p.exists())
-        quota=self.minimum(2)+nudge*count
+        quota=self.minimum(2)
         if mode=="trace-foreign":side(self.root,2).mkdir()
         result=self.rep("publish",2,quota,mode=mode,ok=False)
         trace=self.root/"qa-repeat-publish-1"
@@ -21,24 +18,24 @@ class Witness(RepeatControls):
         self.assertEqual(base,snapshot(self.store))
         self.assertEqual(anchors,[snapshot(f) for f in self.mainpaths()[1:4]])
         return w,parsed,result.stdout,quota
-    def test_calibrated_shortfall_identifies_tail_not_an_early_refusal(self):
-        w,tr,result,quota=self.control("trace-cost",4096)
+    def test_late_usable_space_drop_identifies_tail_not_an_early_refusal(self):
+        w,tr,result,quota=self.control("free-at-tail")
         self.assertIn("capacity changed",result)
         self.assertEqual(tr.failed,"CAPACITY_CHANGED")
         self.assertIn("PUB_STAGE_VERIFIED",tr.phases)
         self.assertNotIn("PUB_SWITCH_MOVED",tr.phases)
         self.assertEqual(tr.caps["TAIL"][0],quota)
         paths=[p for p in self.mainpaths() if p.exists()]
-        rows={str(x.relative_to(self.root)):(x.stat().st_dev,x.stat().st_ino,x.stat().st_size,x.stat().st_blocks*512+4096)
+        rows={str(x.relative_to(self.root)):(x.stat().st_dev,x.stat().st_ino,x.stat().st_size,x.stat().st_blocks*512)
               for p in paths for x in [p,*(p.iterdir() if p.is_dir() else ())]}
         initial={k:v for k,v in rows.items() if not k.startswith("studio-repeat-qa-v1-2")}
-        self.assertEqual(w.conclusion(tr,initial,rows),"ATTRIBUTED_QUOTA_SHORT_AT_TAIL")
+        self.assertEqual(w.conclusion(tr,initial,rows),"VOLUME_FREE_SHORT_AT_TAIL")
         staged=sum(v[3] for k,v in rows.items() if k not in initial)
         allowance=tr.caps["QUOTE"][3]-(32<<20)
         self.assertEqual(tr.caps["TAIL"][2]+(32<<20)-quota,staged-allowance)
-        self.assertGreater(staged,allowance)
+        self.assertEqual(staged,allowance)
         self.assertEqual(sum(k not in initial for k in rows),12)
-        print("HOST CALIBRATED increment",staged,"allowance",allowance,"shortfall",staged-allowance,flush=True)
+        self.assertEqual(tr.caps["TAIL"][1],1)
         s=side(self.root,2)
         bodies={p.name:p.read_bytes() for p in s.iterdir()}
         self.assertEqual(w.side_shape(bodies,2),("PREDECESSOR","EXACT","EXACT","EXACT","OPERATION"))
@@ -47,8 +44,20 @@ class Witness(RepeatControls):
         self.assertEqual(w.conclusion(tr,initial,broken),"UNVERIFIED")
         bodies["pointer.next"]=b"unknown"
         self.assertEqual(w.side_shape(bodies,2)[3],"DIFFERENT")
+    def test_refusal_after_outside_barrier_reports_final_not_earlier_usable_space(self):
+        w,tr,result,quota=self.control("late-recheck")
+        self.assertIn("capacity changed",result)
+        self.assertIn("TAIL_GATE_PASSED",tr.phases);self.assertIn("RECHECK_GATE_BEGIN",tr.phases)
+        self.assertNotIn("RECHECK_GATE_PASSED",tr.phases);self.assertNotIn("PUB_SWITCH_MOVED",tr.phases)
+        self.assertGreater(tr.caps["TAIL"][1],32<<20);self.assertEqual(tr.caps["RECHECK"][1],1)
+        rows={str(x.relative_to(self.root)):(x.stat().st_dev,x.stat().st_ino,x.stat().st_size,x.stat().st_blocks*512)
+             for p in self.mainpaths() if p.exists() for x in (p,*(p.iterdir() if p.is_dir() else ()))}
+        before={k:v for k,v in rows.items() if not k.startswith("studio-repeat-qa-v1-2")}
+        self.assertEqual(w.conclusion(tr,before,rows),"VOLUME_FREE_SHORT_AT_TAIL")
+        del tr.caps["RECHECK"]
+        self.assertEqual(w.conclusion(tr,before,rows),"UNVERIFIED")
     def test_existing_namespace_never_misattributed_to_capacity_or_adopted(self):
-        w,tr,result,_=self.control("trace-foreign",0)
+        w,tr,result,_=self.control("trace-foreign")
         self.assertIn("never adopt an existing or out-of-order stage",result)
         self.assertNotIn("TAIL",tr.caps)
         self.assertEqual(w.conclusion(tr,{},{}),"REFUSED_EXISTING_STAGE_NOT_CAPACITY")

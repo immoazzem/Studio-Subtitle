@@ -25,11 +25,40 @@ final class RepeatHost {
     public static void main(String[] args)throws Exception{
         Path root=Path.of(args[0]);UUID job=UUID.fromString(args[1]);int n=Integer.parseInt(args[2]);String op=args[3],mode=args[5];
         PrivateGenerations base=HostAuthority.store(root.resolve("store"),GenerationHost.OLD,GenerationHost.NEW,mode,x->{});
-        RepeatFixture q=new RepeatFixture(root,job,base,GenerationHost.NEW,HostAuthority::change,HostAuthority::stable,new LegacyHost.Linux(),
-            new Disk(){public RepeatFixture.Item item(Path p)throws IOException{
-                RepeatFixture.Item a=super.item(p);return mode.equals("trace-cost")?new RepeatFixture.Item(a.dev,a.ino,a.bytes,a.alloc+4096,a.dir):a;
-            }public long free(Path p)throws IOException{return mode.equals("low-free")?1:super.free(p);}},List.of(root.resolve("store"),root.resolve("legacy"),root.resolve("external.owner"),root.resolve("terminal.proof")));
-        if(mode.equals("trace-cost")||mode.equals("trace-foreign"))q.trace=RepeatTrace.open(root,ProcessHandle.current().pid(),1);
+        RepeatFixture q=new RepeatFixture(root,job,base,GenerationHost.NEW,HostAuthority::change,p->{
+                String stamp=HostAuthority.stable(p);
+                return mode.equals("foreign-fs")&&p.getFileName().toString().equals("retired")?stamp.substring(0,stamp.lastIndexOf(' '))+"123":stamp;
+            },new LegacyHost.Linux(),
+            new Disk(){
+                int reads;
+                public RepeatFixture.Item item(Path p)throws IOException{
+                    RepeatFixture.Item a=super.item(p);
+                    long extra=(mode.equals("trace-cost")||mode.equals("cost")||mode.startsWith("available-"))?4096:0;
+                    boolean target=p.equals(root.resolve(RepeatQuote.SAMPLE+"2").resolve("retire.issuance"));
+                    String name=p.getFileName().toString();
+                    if(name.equals("external.owner")&&mode.equals("logical-overflow"))
+                        return new RepeatFixture.Item(a.dev,a.ino,Long.MAX_VALUE,Long.MAX_VALUE,a.dir);
+                    if((name.equals("external.owner")||name.equals("terminal.proof"))&&mode.equals("allocation-overflow"))
+                        return new RepeatFixture.Item(a.dev,a.ino,1L<<62,1L<<62,a.dir);
+                    return new RepeatFixture.Item(a.dev+(target&&mode.equals("foreign-dev")?1:0),a.ino,
+                        a.bytes,
+                        target&&mode.equals("sparse-charge")?0:
+                        Math.addExact(a.alloc,extra+(target&&mode.equals("inconsistent-charge")?4096:0)),a.dir);
+                }
+                public long unit(Path p)throws IOException{return mode.equals("other-unit")?16384:super.unit(p);}
+                public long free(Path p)throws IOException{
+                    reads++;
+                    if(mode.startsWith("available-"))return Long.parseLong(mode.substring(10));
+                    if(mode.equals("low-free")||mode.equals("free-before-create")&&reads>=2||mode.equals("free-at-tail")&&reads>=3||mode.equals("late-recheck")&&reads>=4)return 1;
+                    return super.free(p);
+                }
+            },List.of(root.resolve("store"),root.resolve("legacy"),root.resolve("external.owner"),root.resolve("terminal.proof")));
+        if(mode.startsWith("trace-")||mode.equals("free-at-tail")||mode.equals("late-recheck"))q.trace=RepeatTrace.open(root,ProcessHandle.current().pid(),n==2?1:6);
+        if(mode.equals("late-recheck"))q.outsideStage=()->{};
+        if(mode.equals("hold-stage"))q.outsideStage=()->{
+            System.out.println("STAGED "+ProcessHandle.current().pid());System.out.flush();
+            if(System.in.read()!='G')throw new IOException("test observer not released");
+        };
         q.trace.phase("CLICK");
         try(FileChannel mutex=FileChannel.open(root.resolve("repeat-admission.lock"),StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);FileLock lock=mutex.tryLock()){
             if(lock==null)throw new IOException("external admission busy");
@@ -48,6 +77,6 @@ final class RepeatHost {
             }else if(op.equals("retire")){q.retire(n);System.out.println(q.inspect(n));System.out.println("ACTIVE "+q.verify(n));}
             else if(op.equals("inspect")){System.out.println(q.inspect(n));System.out.println("ACTIVE "+q.verify(n));}
             else throw new IllegalArgumentException();
-        }catch(IOException e){q.trace.failed(e);q.trace.close();System.out.println("HOLD "+e.getMessage());System.exit(9);}finally{q.trace.close();}
+        }catch(IOException e){q.trace.failed(e);q.trace.close();System.out.println("HOLD "+e.getMessage());if(e.getCause() instanceof ArithmeticException)System.out.println("CHECKED_ARITHMETIC");System.exit(9);}finally{q.trace.close();}
     }
 }

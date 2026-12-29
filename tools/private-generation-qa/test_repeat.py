@@ -24,31 +24,32 @@ class RepeatControls(GenerationTest):
     def setUpClass(cls):
         super().setUpClass()
         if (HERE/"RepeatHost.java").is_file():
-            args=["LegacyInput.java","LegacyHost.java","RepeatFixture.java","RepeatTrace.java","RepeatHost.java"]
+            args=["LegacyInput.java","LegacyHost.java","RepeatFixture.java","RepeatQuote.java","RepeatTrace.java","RepeatHost.java"]
             subprocess.run([*compiler(),"-source","17","-target","17","-Xlint:all,-options,-try","-Werror",
               "-classpath",cls.out.name,"-d",cls.out.name,*[str(HERE/x) for x in args]],check=True)
     def setUp(self):
         super().setUp();(self.root/"repeat-admission.lock").touch()
+        from test_inventory_quote import seed
+        seed(self.root)
     def first(self):
         for op in ("base","publish","settle","retire"):self.runop(op)
         self.assertEqual(self.runop("read")[0],"RETIRED")
+    def repcmd(self,op,n,cap,mode):
+        return ["java","-XX:-UsePerfData","--add-opens","java.base/sun.nio.ch=ALL-UNNAMED","--add-opens",
+          "java.base/java.io=ALL-UNNAMED","-Dstudio.qa.creation.probe="+self.probe,
+          "-cp",self.out.name,"com.studiosubtitle.RepeatHost",str(self.root),JOB,str(n),op,str(cap),mode]
     def rep(self,op,n,cap=MAX,mode="",ok=True):
         if not (HERE/"RepeatHost.java").is_file():
             # Baseline: present a fresh request at v1's only actual publish entry.
             return subprocess.run(self.cmd("publish",job=OTHER),text=True,capture_output=True,timeout=30)
-        cmd=["java","-XX:-UsePerfData","--add-opens","java.base/sun.nio.ch=ALL-UNNAMED","--add-opens",
-          "java.base/java.io=ALL-UNNAMED","-Dstudio.qa.creation.probe="+self.probe,
-          "-cp",self.out.name,"com.studiosubtitle.RepeatHost",str(self.root),JOB,str(n),op,str(cap),mode]
+        cmd=self.repcmd(op,n,cap,mode)
         r=subprocess.run(cmd,text=True,capture_output=True,timeout=45)
         self.assertEqual(r.returncode,0 if ok else 9,(r.stdout,r.stderr));return r
     def mainpaths(self):
         return [self.store,self.root/"legacy",self.root/"external.owner",self.root/"terminal.proof",
-                side(self.root,2),side(self.root,3)]
+                side(self.root,2),side(self.root,3),self.root/"studio-quote-sample-2",self.root/"studio-quote-sample-3"]
     def minimum(self,n):
-        unit=os.statvfs(self.root).f_frsize
-        old=len(BODY) if n==2 else CASES[2][0]
-        rounded=lambda k:((k+unit-1)//unit)*unit
-        return allocated(self.mainpaths())+(32<<20)+(64<<10)+rounded(old)+rounded(CASES[n][0])
+        return allocated(self.mainpaths())+(32<<20)+allocated([self.root/f"studio-quote-sample-{n}"])
     def state(self,n):
         path=side(self.root,n)
         def object_(receipt):

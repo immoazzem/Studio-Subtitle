@@ -7,10 +7,10 @@ import repeat_journey as r
 ID=r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
 GEN="g-"+ID+r"\.bin"
 ENTRY=r"(?:"+GEN+r"|writer\.lock|readers\.lock|base\.(?:owner|creation)|active|operation|settled|retire\.(?:ready|intent|issuance)|retired|(?:pointer|bootstrap)\.next|legacy\.(?:bin|receipt)|chunks\.sqlite)"
-TOP=r"(?:store|legacy|external\.owner|terminal\.proof|studio-(?:private-(?:generations-v1|legacy-v1|settled-"+ID+r")|model-(?:admission-v1\.lock|job-"+ID+r")|repeat-qa-v1-[23]))"
+TOP=r"(?:store|legacy|external\.owner|terminal\.proof|studio-(?:private-(?:generations-v1|legacy-v1|settled-"+ID+r")|model-(?:admission-v1\.lock|job-"+ID+r")|(?:repeat-qa-v1|quote-sample)-[23]))"
 PATH=TOP+"(?:/"+ENTRY+")?"
 NUM=r"(?:0|[1-9][0-9]{0,18})"
-REASON=r"(?:CAPACITY_CHANGED|CAPACITY_BEFORE|EXISTING_STAGE|PARENT_NOT_RETIRED|UNQUALIFIED_IDENTITY|INELIGIBLE_PATH|NATIVE_PROBE_FAILED|NONEXACT_PATH|SOURCE_IDENTITY|ALLOCATION_UNAVAILABLE|QUALIFIED_ORIGIN_MISSING|READER_BUSY|OTHER|NO_MESSAGE)"
+REASON=r"(?:CAPACITY_CHANGED|CAPACITY_BEFORE|EXISTING_STAGE|PARENT_NOT_RETIRED|UNQUALIFIED_IDENTITY|INELIGIBLE_PATH|NATIVE_PROBE_FAILED|NONEXACT_PATH|SOURCE_IDENTITY|ALLOCATION_UNAVAILABLE|QUALIFIED_ORIGIN_MISSING|UNQUALIFIED_ALLOCATION|READER_BUSY|OTHER|NO_MESSAGE)"
 @dataclass
 class Trace:
     pid:int;step:int;round:int
@@ -21,19 +21,19 @@ def req(ok):
 def parse_trace(raw):
     req(0<len(raw)<=49152 and raw.endswith(b"\n"))
     lines=raw.decode("ascii").splitlines()
-    req(0<len(lines)<=240 and all(len(l)<=320 for l in lines))
+    req(0<len(lines)<=360 and all(len(l)<=320 for l in lines))
     m=re.fullmatch(r"RUN ([1-9][0-9]{0,9}) (1|6) ([23])",lines[0])
     req(m and ((m[2],m[3]) in (("1","2"),("6","3"))))
     t=Trace(*map(int,m.groups()))
     for line in lines[1:]:
         m=re.fullmatch(r"PHASE ([A-Z][A-Z0-9_]{0,47})",line)
         if m:t.phases.append(m[1]);continue
-        m=re.fullmatch(r"ITEM (QUOTE|TAIL) ("+PATH+r") ("+NUM+r") ("+NUM+r") ("+NUM+r") ("+NUM+r")",line)
+        m=re.fullmatch(r"ITEM (QUOTE|TAIL|RECHECK) ("+PATH+r") ("+NUM+r") ("+NUM+r") ("+NUM+r") ("+NUM+r")",line)
         if m:
             group=t.rows.setdefault(m[1],{});row=tuple(map(int,m.groups()[2:]))
-            req(m[2] not in group and row[0]>0 and row[1]>0 and row[:2] not in [v[:2] for v in group.values()] and len(group)<64)
+            req(m[2] not in group and row[0]>0 and row[1]>0 and row[:2] not in [v[:2] for v in group.values()] and len(group)<72)
             group[m[2]]=row;continue
-        m=re.fullmatch(r"CAP (CALL|QUOTE|TAIL) ("+NUM+r") ("+NUM+r") (-1|"+NUM+r") ("+NUM+r") ("+NUM+r")",line)
+        m=re.fullmatch(r"CAP (CALL|QUOTE|TAIL|RECHECK) ("+NUM+r") ("+NUM+r") (-1|"+NUM+r") ("+NUM+r") ("+NUM+r")",line)
         if m:
             req(m[1] not in t.caps);t.caps[m[1]]=tuple(map(int,m.groups()[1:]));continue
         m=re.fullmatch(r"OUTCOME REFUSED ("+REASON+r")",line)
@@ -46,13 +46,31 @@ def conclusion(t,before,now):
     if t.failed=="EXISTING_STAGE" and "CHECK_FRESH_NAMESPACE" in t.phases and "QUOTA_ADMITTED" not in t.phases and "TAIL" not in t.caps:
         return "REFUSED_EXISTING_STAGE_NOT_CAPACITY"
     if t.failed!="CAPACITY_CHANGED" or not {"QUOTE","TAIL"}<=t.caps.keys():return "UNVERIFIED"
-    q,f,r0,need,u=t.caps["QUOTE"];q2,free,used,floor,u2=t.caps["TAIL"]
+    q,f,r0,need,u=t.caps["QUOTE"];last="RECHECK" if "RECHECK_GATE_BEGIN" in t.phases else "TAIL"
+    if last not in t.caps:return "UNVERIFIED"
+    q2,free,used,floor,u2=t.caps[last]
+    # Current specimen-backed receipts and archived pre-quote receipts have distinct
+    # independently recognizable shapes. A failed readback never grants success.
+    sample="studio-quote-sample-"+str(t.round)
+    if sample in before:
+        try:
+            from repeat_shape_oracle import layout
+            names=layout(t.round)
+            req({k[len(sample)+1:] for k in before if k.startswith(sample+"/")}==set(names))
+            extra=before[sample+"/writer.lock"][3];req(u==4096 and extra in (0,4096) and before[sample][2]==u)
+            for k,size in names.items():req(before[sample+"/"+k][2]==size)
+            req(all(v[3]==r.round_up(v[2],u)+extra for v in before.values()))
+            allowance=sum(v[3] for k,v in before.items() if k==sample or k.startswith(sample+"/"))
+        except (KeyError,ValueError):return "UNVERIFIED"
+    else:allowance=(64<<10)+r.round_up(r.SIZES[t.round-1],u)+r.round_up(r.SIZES[t.round],u) if u>0 else -1
     if (q!=q2 or f<need or floor!=32<<20 or u2!=0 or u<512 or u>65536 or u&(u-1) or
-            q!=r0+need or need!=floor+(64<<10)+r.round_up(r.SIZES[t.round-1],u)+r.round_up(r.SIZES[t.round],u) or
+            q!=r0+need or need!=floor+allowance or
             r0!=sum(x[3] for x in before.values()) or not before or t.rows.get("QUOTE")!=before):return "UNVERIFIED"
     if "PUB_STAGE_VERIFIED" not in t.phases or "TAIL_GATE_BEGIN" not in t.phases or "PUB_SWITCH_MOVED" in t.phases:return "UNVERIFIED"
     if free<floor and used==-1:return "VOLUME_FREE_SHORT_AT_TAIL"
-    if (free>=floor and used==sum(x[3] for x in now.values()) and used+floor>q and t.rows.get("TAIL")==now and now):
+    if sample in before and free<floor+(64<<10) and used==sum(v[3] for v in now.values()) and t.rows.get(last)==now and now:
+        return "VOLUME_FREE_SHORT_AT_TAIL"
+    if (free>=floor and used==sum(x[3] for x in now.values()) and used+floor>q and t.rows.get(last)==now and now):
         return "ATTRIBUTED_QUOTA_SHORT_AT_TAIL"
     return "UNVERIFIED"
 def side_shape(data,n):
@@ -166,7 +184,7 @@ def capture(i,live,job,prev,foundation,original_owner,legacy,db,peer,prior_recei
             print("INDEPENDENT_CAUSE",verdict,"quote_inventory_matches",tr.rows.get("QUOTE")==before,
                   "tail_inventory_matches",tr.rows.get("TAIL")==now,flush=True)
             if verdict=="ATTRIBUTED_QUOTA_SHORT_AT_TAIL":
-                q,free,retained,floor,_=tr.caps["TAIL"]
+                q,free,retained,floor,_=tr.caps["RECHECK" if "RECHECK_GATE_BEGIN" in tr.phases else "TAIL"]
                 print("MEASURED_SHORTFALL",retained+floor-q,"retained",retained,"quota",q,"real-usable",free,"floor",floor,flush=True)
     try_read("fixed allocation",disk)
     def compare_foundation():

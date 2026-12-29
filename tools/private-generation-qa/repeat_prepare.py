@@ -3,8 +3,8 @@
 from pathlib import Path
 import argparse
 import linkfree_prepare as prior
-REF="refs/heads/qa/private-repeat-stage-witness"
-EXTRA=("RepeatFixture.java","RepeatTrace.java","RepeatAndroidSpace.java","RepeatAction.java")
+REF="refs/heads/qa/private-repeat-inventory-quote"
+EXTRA=("RepeatFixture.java","RepeatQuote.java","RepeatTrace.java","RepeatAndroidSpace.java","RepeatAction.java")
 def main():
     p=argparse.ArgumentParser();p.add_argument("destination",type=Path)
     a=p.parse_args();prior.reader.prior.REF=REF

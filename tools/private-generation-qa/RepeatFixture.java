@@ -13,7 +13,6 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
  * retaining a proof chain; it is intentionally NOT a reusable model store, migration, or GC.
  * All callers hold original external admission throughout each individual mutation. */
 final class RepeatFixture {
-    private static final long FLOOR=32L<<20, META=64L<<10;
     static final String PREFIX="studio-repeat-qa-v1-";
     static final String SECOND="23553e3b9ef61d6ab256b3bdaa417395fe09624b472fef51d8cffcc7ce278eca",
         THIRD="149e571485d20d117dfbede8fcdd9c53e099535fe44a488f1c498eb88ccca0ee";
@@ -26,11 +25,14 @@ final class RepeatFixture {
     interface Space {Item item(Path p)throws IOException;long unit(Path p)throws IOException;long free(Path p)throws IOException;}
     static final class Budget {
         final long retained,needed,minimum,usable,unit;
-        Budget(long retained,long needed,long minimum,long usable,long unit){
-            this.retained=retained;this.needed=needed;this.minimum=minimum;this.usable=usable;this.unit=unit;
+        final RepeatQuote quote;
+        Budget(RepeatQuote quote,long usable){
+            this.quote=quote;this.retained=quote.retained;this.needed=Math.addExact(RepeatQuote.FLOOR,quote.growth);
+            this.minimum=quote.minimum;this.usable=usable;this.unit=quote.unit;
         }
     }
     RepeatTrace trace=RepeatTrace.NONE;
+    PrivateGenerations.Check outsideStage; // optional disposable observer barrier, never an authority
     final Path root; final UUID originalJob;final PrivateGenerations original;
     final PrivateGenerations.Pin foundation;
     final PrivateGenerations.CreationStamp change;final PrivateGenerations.StableStamp stable;
@@ -53,6 +55,9 @@ final class RepeatFixture {
         try(DirectoryStream<Path> entries=Files.newDirectoryStream(root,PREFIX+"*")){
             for(Path p:entries)check(p.equals(path(2))||p.equals(path(3)),"unregistered experiment namespace");
         }
+        try(DirectoryStream<Path> entries=Files.newDirectoryStream(root,RepeatQuote.SAMPLE+"*")){
+            for(Path p:entries)check(p.equals(root.resolve(RepeatQuote.SAMPLE+2))||p.equals(root.resolve(RepeatQuote.SAMPLE+3)),"unknown quote specimen namespace");
+        }
     }
     private PrivateGenerations store(int n)throws IOException{
         if(n==1)return original;number(n);
@@ -65,43 +70,66 @@ final class RepeatFixture {
             return hex(md().digest(raw.getBytes(StandardCharsets.US_ASCII)));
         },trace::phase);
     }
-    private long count(Path p,long dev,Set<String> seen,boolean top,String series)throws IOException{
-        Item a=space.item(p);check(a.dev==dev&&a.ino>0&&a.bytes>=0&&a.alloc>=0&&seen.add(a.dev+":"+a.ino),"unknown or repeated storage object");
+    private void count(Path p,long dev,Set<String> seen,boolean top,String series,Map<Path,Item> rows)throws IOException{
+        Item a=space.item(p);
+        check(a.dev==dev&&a.ino>0&&a.bytes>=0&&a.alloc>=0&&seen.add(a.dev+":"+a.ino)&&rows.put(p,a)==null,"unqualified repeat allocation");
         trace.item(series,root,p,a);
-        long sum=a.alloc;
         if(a.dir){
             check(top,"nested experiment inventory");int count=0;
             try(DirectoryStream<Path> entries=Files.newDirectoryStream(p)){
-                for(Path child:entries){check(++count<=12,"oversize experiment inventory");sum=Math.addExact(sum,count(child,dev,seen,false,series));}
+                for(Path child:entries){check(++count<=12,"oversize experiment inventory");count(child,dev,seen,false,series,rows);}
             }
         }
-        return sum;
     }
-    private long retained(String series)throws IOException{
-        known();Item parent=space.item(root);check(parent.dir,"missing private volume");
-        Set<String> seen=new HashSet<>();long sum=0;
+    private Map<Path,Item> inventory(String series)throws IOException{
+        known();Item parent=space.item(root);check(parent.dir&&parent.dev>0,"missing private volume");
+        Set<String> seen=new HashSet<>();Map<Path,Item> rows=new LinkedHashMap<>();
         for(Path p:selected){
-            check(p.getParent().equals(root),"unbounded accounting scope");
-            sum=Math.addExact(sum,count(p,parent.dev,seen,true,series));
+            check(p.getParent().equals(root),"unbounded accounting scope");count(p,parent.dev,seen,true,series,rows);
         }
-        for(int n=2;n<=3;n++)if(exists(path(n)))sum=Math.addExact(sum,count(path(n),parent.dev,seen,true,series));
-        return sum;
+        for(int n=2;n<=3;n++){
+            // Test setup, never this publisher, creates the exact reference shapes. They are
+            // charged as retained inputs; missing/incomplete evidence cannot create a side.
+            count(root.resolve(RepeatQuote.SAMPLE+n),parent.dev,seen,true,series,rows);
+            if(exists(path(n)))count(path(n),parent.dev,seen,true,series,rows);
+        }
+        return rows;
     }
-    private static long round(long n,long unit){return Math.multiplyExact(Math.floorDiv(Math.addExact(n,unit-1),unit),unit);}
+    private boolean extFamily(Map<Path,Item> rows)throws IOException{
+        // 0xEF53 is ext-family magic, not a unique ext4 identifier. The two complete
+        // same-volume specimen layouts are required separately.
+        // Existing retired marker has a read-only, UID-checked fstatfs witness on the
+        // very inode measured in this inventory. No load from a sample or mutex FD.
+        Path p=selected.get(0).resolve("retired");Item a=rows.get(p);
+        if(a==null||a.dir)return false;
+        String[] v=stable.read(p).split(" ");
+        return v.length==7&&v[0].equals(Long.toString(a.dev))&&v[1].equals(Long.toString(a.ino))&&v[6].equals("61267");
+    }
     Budget budget(int n)throws IOException{return budget(n,null);}
     private Budget budget(int n,String series)throws IOException{
-        number(n);long unit=space.unit(root);
-        check(unit>=512&&unit<=65536&&(unit&(unit-1))==0,"unknown allocation unit");
-        long required=Math.addExact(FLOOR+META,Math.addExact(round(pin(n-1).size,unit),round(pin(n).size,unit)));
-        long retained=retained(series),usable=space.free(root);
-        check(usable>=0,"usable space unavailable");
-        return new Budget(retained,required,Math.addExact(retained,required),usable,unit);
+        number(n);
+        try{
+            Map<Path,Item> rows=inventory(series);
+            RepeatQuote q=RepeatQuote.qualify(rows,root,space.unit(root),extFamily(rows),n,pin(1).size,pin(2).size,pin(3).size);
+            long usable=space.free(root);check(usable>=0,"usable space unavailable");
+            return new Budget(q,usable);
+        }catch(ArithmeticException e){throw new IOException("unqualified repeat allocation",e);}
     }
-    private void tailBudget(long quota)throws IOException{
-        trace.phase("TAIL_GATE_BEGIN");
-        long free=space.free(root), retained=free>=FLOOR?retained("TAIL"):-1;
-        trace.cap("TAIL",quota,free,retained,FLOOR,0);
-        check(free>=FLOOR&&quota>=Math.addExact(retained,FLOOR),"capacity changed");trace.phase("TAIL_GATE_PASSED");
+    private void admit(Budget b,long quota)throws IOException{
+        check(quota>=b.minimum&&b.usable>=b.quote.freeRequired,"capacity hold before registration");
+    }
+    private void tailBudget(long quota,Budget before,int n,boolean record)throws IOException{
+        trace.phase(record?"TAIL_GATE_BEGIN":"RECHECK_GATE_BEGIN");
+        try{
+            long free=space.free(root);
+            Map<Path,Item> rows=inventory(record?"TAIL":"RECHECK");
+            long actual=0;for(Item i:rows.values())actual=Math.addExact(actual,i.alloc);
+            trace.cap(record?"TAIL":"RECHECK",quota,free,actual,RepeatQuote.FLOOR,0);
+            check(space.unit(root)==before.unit&&extFamily(rows),"unqualified repeat allocation");
+            check(actual==before.quote.staged(rows,path(n),pin(n-1).size,pin(n).size),"unqualified repeat allocation");
+            check(free>=RepeatQuote.FLOOR+RepeatQuote.INNER_SPARE&&quota>=Math.addExact(actual,RepeatQuote.FLOOR),"capacity changed");
+        }catch(ArithmeticException e){throw new IOException("unqualified repeat allocation",e);}
+        trace.phase(record?"TAIL_GATE_PASSED":"RECHECK_GATE_PASSED");
     }
     /** One already-open, no-follow verified descriptor; byte equality never establishes provenance. */
     final class Handle implements Closeable,PrivateGenerations.Source {
@@ -134,13 +162,18 @@ final class RepeatFixture {
         check(!originalJob.equals(TWO)&&!originalJob.equals(THREE),"fixture job collision");
         trace.phase("PARENT_BIND_BEGIN");String bound=store(n-1).retiredBinding(id(n-1));trace.phase("PARENT_BOUND");Budget b=budget(n,"QUOTE");
         trace.cap("QUOTE",quota,b.usable,b.retained,b.needed,b.unit);
-        check(quota>=b.minimum&&b.usable>=b.needed,"capacity hold before registration");
+        admit(b,quota);
         PrivateGenerations dst=store(n);PrivateGenerations.ReadLease<Handle> held=null;
         trace.phase("QUOTA_ADMITTED");trace.phase("PARENT_READER_BEGIN");
         try(PrivateGenerations.ReadLease<Handle> previous=read(n-1)){
             trace.phase("PARENT_READER_HELD");
             Handle src=previous.value();
             check(src.digest.equals(pin(n-1).hex)&&src.length==pin(n-1).size,"wrong registered predecessor");
+            // Cooperative admission remains held from caller quote through settlement.
+            // Re-sample after acquiring the predecessor read lease and before the first write.
+            Budget fresh=budget(n,null);admit(fresh,quota);
+            check(RepeatQuote.same(b.quote.before,fresh.quote.before)&&b.minimum==fresh.minimum,"unqualified repeat allocation");
+            trace.phase("FRESH_QUOTE_VERIFIED");
             trace.phase("BOOTSTRAP_BEGIN");dst.bootstrapFresh(src,Long.MAX_VALUE);trace.phase("BOOTSTRAP_VERIFIED");
             trace.phase("COPIED_READER_BEGIN");held=read(n);trace.phase("COPIED_READER_HELD");check(held.value().digest.equals(src.digest)&&!held.value().named.same(src.named),"expected separate registered predecessor copy");
             final PrivateGenerations.Source next=new PrivateGenerations.Source(){
@@ -152,7 +185,10 @@ final class RepeatFixture {
                         out.write(chunk,0,count);start+=count;}
                 }
             };
-            check(dst.publish(id(n),next,Long.MAX_VALUE,()->tailBudget(quota))==PrivateGenerations.State.COMMITTED,"no follow-on commit");
+            check(dst.publish(id(n),next,Long.MAX_VALUE,()->{
+                tailBudget(quota,b,n,true);
+                if(outsideStage!=null){outsideStage.run();tailBudget(quota,b,n,false);}
+            })==PrivateGenerations.State.COMMITTED,"no follow-on commit");
             trace.phase("SETTLE_BEGIN");check(dst.settle(id(n))==PrivateGenerations.State.SETTLED,"no explicit follow-on settlement");
             trace.phase("SETTLED_VERIFIED");held.value().recheck();trace.phase("HELD_RECHECKED");return held;
         }catch(IOException|RuntimeException|Error e){if(held!=null)try{held.close();}catch(IOException close){e.addSuppressed(close);}throw e;}

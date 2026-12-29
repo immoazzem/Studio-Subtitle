@@ -669,6 +669,32 @@ class PipelineOwnedJourneyTest {
         readerBarrier("retire-refused-$tag")
     }
 
+    // Instrumentation SETUP only. Not a registration path, owner, model, or implicit
+    // probe inside a publish/refusal. Both specimen directories stay in charged inventory.
+    private fun makeRepeatQuoteSpecimens() {
+        val empty=listOf("readers.lock","writer.lock")
+        val small=listOf("base.creation","base.owner","active","operation","retire.ready","retire.issuance","pointer.next")
+        val sizes=listOf(24607,57391,98333)
+        for (n in 2..3) {
+            val d=File(ctx.noBackupFilesDir,"studio-quote-sample-$n")
+            assertTrue(d.mkdir()) // explicit fresh setup; never reuse/clean an older directory
+            android.system.Os.chmod(d.path,448)
+            val lengths=linkedMapOf(
+                "g-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.bin" to sizes[n-2],
+                "g-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.bin" to sizes[n-1])
+            for (k in small) lengths[k]=512
+            for (k in empty) lengths[k]=0
+            for ((name,len) in lengths) {
+                val f=File(d,name);assertTrue(f.createNewFile())
+                f.outputStream().use { out ->
+                    out.write(ByteArray(len) { i -> (i and 255).toByte() })
+                    android.system.Os.chmod(f.path,if (name in empty) 384 else 256)
+                    out.fd.sync()
+                }
+            }
+        }
+    }
+
     @Test fun repeatOriginalQualifiedRetirement() {
         setup(); ensureFreshPid()
         assertTrue(pref.edit().putBoolean("holdBeforeRename",false).remove("qa_repeat_controls").commit())
@@ -680,6 +706,7 @@ class PipelineOwnedJourneyTest {
         generationState("QA fixture settled")
         readerBarrier("repeat-foundation-settled")
         retire("RETIRED")
+        makeRepeatQuoteSpecimens()
         readerBarrier("repeat-foundation-retired")
     }
 
@@ -703,6 +730,14 @@ class PipelineOwnedJourneyTest {
             clicked=if(accepted) "CLICK_ACCEPTED" else "CLICK_REJECTED"
             recordUi("DISPATCH")
             assertTrue("single positive accessibility click rejected",accepted)
+            // Hold only a genuinely measured staged boundary for the ordinary-UID
+            // observer. Keep the original 45s settlement assertion after that hold.
+            val staged=File(ctx.filesDir,"qa-reader-barrier-repeat-staged-$i")
+            val released=File(ctx.filesDir,"qa-reader-release-repeat-staged-$i")
+            waitFor("explicit staged inventory $i",45_000) {
+                staged.isFile && staged.readText().trim()==Process.myPid().toString()
+            }
+            waitFor("external allocation readback $i",120_000) { released.isFile }
             waitFor("explicit repeat step $i " + state,45_000) {
                 out.isFile && out.readText().startsWith("${Process.myPid()} $i $state ")
             }

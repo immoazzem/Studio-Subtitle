@@ -8,12 +8,21 @@ class Oracle(unittest.TestCase):
         with self.assertRaises(AssertionError):decode_stats("81a4:45:33:12:8:1\n81a4:45:33:12:8:1",["a","b"])
         with self.assertRaises(AssertionError):decode_stats("a1ff:45:34:12:8:1",["symlink"])
     def test_quota_must_count_both_copies_plus_retained_physical_blocks(self):
-        a={"old":Stat(0o100400,45,33,24607,28672,1)}
-        need=(32<<20)+(64<<10)+28672+61440
-        s=f"217 0 LOW 2 28672 {need} {need+28672} {need+1000} 4096 28672 -\n".encode()
-        check_report(s,"217",0,a,a)
-        for cut in (s.replace(b"28672",b"24607"),s.replace(str(need+28672).encode(),str(need+28671).encode()),s.replace(b"217 0",b"218 0")):
-            with self.assertRaises(AssertionError):check_report(cut,"217",0,a,a)
+        from repeat_shape_oracle import layout
+        d="no_backup/studio-quote-sample-2";a={d:Stat(0o40700,45,1,4096,8192,2)}
+        for ino,(k,sz) in enumerate(layout(2).items(),2):
+            a[d+"/"+k]=Stat(0o100400,45,ino,sz,4096+4096*((sz+4095)//4096),1)
+        charged=sum(s.allocated for s in a.values());self.assertEqual(charged,172032)
+        a["old"]=Stat(0o100400,45,33,24607,32768,1)
+        retained=charged+32768;need=(32<<20)+charged;q=retained+need
+        def report(pre=retained,growth=need,cap=q,free=need+(64<<10),pid=217):
+            return f"{pid} 0 LOW 2 {pre} {growth} {cap} {free} 4096 {retained} -\n".encode()
+        check_report(report(),"217",0,a,a)
+        for bad in [report(pre=retained-1),report(cap=q-1),report(pid=218),report(free=need+(64<<10)-1),
+                    report(growth=need-16384,cap=q-16384)]:
+            with self.assertRaises(AssertionError):check_report(bad,"217",0,a,a)
+        missing=dict(a);del missing[d+"/pointer.next"]
+        with self.assertRaises(AssertionError):check_report(report(),"217",0,missing,missing)
     def test_context_changes_when_retained_parent_issuance_or_original_job_changes(self):
         old=accepted_binding("a",b"ref\n",b"registered\n",b"issued\n",b"retired\n")
         fresh=accepted_binding("a",b"ref\n",b"registered\n",b"not-issued\n",b"retired\n")

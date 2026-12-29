@@ -22,6 +22,21 @@ final class RepeatAction {
     private static void need(boolean b,String msg)throws IOException{if(!b)throw new IOException(msg);}
     static String label(int i){return i>=0&&i<LABELS.length?LABELS[i]:"Repeat proof complete";}
     RepeatTrace beginTrace(int step){return RepeatTrace.open(ctx.getFilesDir().toPath(),Process.myPid(),step);}
+    private void outsideStage(int step)throws IOException{
+        need(step==1||step==6,"wrong stage barrier");
+        File dir=ctx.getFilesDir();
+        File show=new File(dir,"qa-reader-barrier-repeat-staged-"+step);
+        File release=new File(dir,"qa-reader-release-repeat-staged-"+step);
+        need(!release.exists()&&show.createNewFile(),"previous stage barrier");
+        try(FileOutputStream out=new FileOutputStream(show)){
+            out.write((Process.myPid()+"\n").getBytes(StandardCharsets.US_ASCII));out.getFD().sync();
+        }
+        long end=android.os.SystemClock.elapsedRealtime()+120_000L;
+        while(!release.isFile()){
+            need(android.os.SystemClock.elapsedRealtime()<end,"stage observation timed out");
+            try{Thread.sleep(50);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("stage observation interrupted",e);}
+        }
+    }
     synchronized void tap(int step,RepeatTrace trace)throws IOException{
         trace.phase("WORKER_ENTER");
         need(enabled()&&step==expected&&step<LABELS.length,"no current explicit repeat action");
@@ -45,7 +60,7 @@ final class RepeatAction {
                     catch(IOException refused){need("capacity hold before registration".equals(refused.getMessage()),"not exact capacity refusal");}
                     state="LOW";
                 }else if(k==1){
-                    need(held==null,"unreleased reader");trace.cap("CALL",b.minimum,b.usable,b.retained,b.needed,b.unit);held=q.publish(n,b.minimum);
+                    need(held==null,"unreleased reader");q.outsideStage=()->outsideStage(step);trace.cap("CALL",b.minimum,b.usable,b.retained,b.needed,b.unit);held=q.publish(n,b.minimum);
                     need("SETTLED".equals(q.inspect(n)),"not settled");state="SETTLED";digest=q.verify(n);
                 }else if(k==2){
                     need(held!=null,"no real reader for contention");

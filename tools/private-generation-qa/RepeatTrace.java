@@ -24,7 +24,7 @@ final class RepeatTrace implements Closeable {
         }catch(IOException|RuntimeException e){return NONE;}
     }
     private synchronized void line(String s,boolean flush){
-        if(ch==null||closed||lines>=240||s.length()>320||bytes+s.length()+1>49152)return;
+        if(ch==null||closed||lines>=360||s.length()>320||bytes+s.length()+1>49152)return;
         try{
             ByteBuffer b=StandardCharsets.US_ASCII.encode(s+"\n");int n=b.remaining();
             while(b.hasRemaining())if(ch.write(b)<=0)throw new IOException("trace flush stalled");
@@ -40,7 +40,7 @@ final class RepeatTrace implements Closeable {
     }
     static boolean eligible(String path){
         String id="[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
-        String root="(?:store|legacy|external\\.owner|terminal\\.proof|studio-(?:private-(?:generations-v1|legacy-v1|settled-"+id+")|model-(?:admission-v1\\.lock|job-"+id+")|repeat-qa-v1-[23]))";
+        String root="(?:store|legacy|external\\.owner|terminal\\.proof|studio-(?:private-(?:generations-v1|legacy-v1|settled-"+id+")|model-(?:admission-v1\\.lock|job-"+id+")|(?:repeat-qa-v1|quote-sample)-[23]))";
         String entry="(?:g-"+id+"\\.bin|writer\\.lock|readers\\.lock|base\\.(?:owner|creation)|active|operation|settled|retire\\.(?:ready|intent|issuance)|retired|(?:pointer|bootstrap)\\.next|legacy\\.(?:bin|receipt)|chunks\\.sqlite)";
         return path.matches(root+"(?:/"+entry+")?");
     }
@@ -54,6 +54,7 @@ final class RepeatTrace implements Closeable {
         String m=t.getMessage();
         if(m==null)return "NO_MESSAGE";
         switch(m){
+        case "unqualified repeat allocation":return "UNQUALIFIED_ALLOCATION";
         case "capacity changed":return "CAPACITY_CHANGED";
         case "capacity hold before registration":return "CAPACITY_BEFORE";
         case "never adopt an existing or out-of-order stage":return "EXISTING_STAGE";
