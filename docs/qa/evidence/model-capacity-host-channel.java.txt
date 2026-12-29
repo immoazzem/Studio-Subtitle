@@ -1,0 +1,28 @@
+package com.studiosubtitle;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.*;
+import static java.nio.file.StandardOpenOption.*;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+public final class JavaChannelControl {
+  public static void main(String[] a)throws Exception{
+    if(a.length!=2)throw new AssertionError();
+    CapacityJourney t=new CapacityJourney(Paths.get(a[0]),Paths.get(a[1]));
+    t.observe(false,false);
+    if(t.root.toFile().getUsableSpace()!=0)throw new AssertionError("not full");
+    boolean refused=false;
+    try(BoundModelJob job=t.slot.open(t.owner(),CapacityJourney.SPEC);
+        FileChannel file=FileChannel.open(job.candidate(),WRITE,NOFOLLOW_LINKS)){
+      file.position(CapacityJourney.PART);
+      try {file.write(ByteBuffer.wrap(new byte[]{37}));}
+      catch(IOException error){
+        if(!"No space left on device".equals(error.getMessage()))throw error;
+        refused=true;
+        System.out.println("LOCAL_JAVA_WRITE "+error.getClass().getName()+": "+error.getMessage()+" unchangedBytes="+file.size());
+      }
+    }
+    if(!refused)throw new AssertionError("unexpected append");
+    t.observe(false,false);
+  }
+}
