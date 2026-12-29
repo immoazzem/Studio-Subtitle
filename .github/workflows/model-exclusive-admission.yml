@@ -1,0 +1,75 @@
+name: Exclusive model transfer admission (isolated QA)
+on:
+  push:
+    branches: ['qa/model-exclusive-admission']
+    paths: ['app/src/main/java/com/studiosubtitle/ExclusiveTransferSlot.java','app/src/main/java/com/studiosubtitle/StudioModelAdmission.kt','app/src/main/java/com/studiosubtitle/StudioModelTransfer.kt','app/src/androidTest/**','tools/model-exclusive-admission-qa/**','.github/workflows/model-exclusive-admission.yml','scripts/qa-model-download-fixture.py']
+permissions: {contents: read}
+jobs:
+  check:
+    name: API 35 x86_64 · normal Pipeline, exclusive receipt and killed owner
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 12}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Guard routing, check real production file-lock code, host tests and debug lint before fixture injection
+        run: |
+          set -euo pipefail
+          base=8c7c81706340fb61eccece23ba3dd39abac3f7c9
+          test "$(git rev-parse HEAD:app/src/debug)" = 4f97e032330c1c641c9af396fd668d1021e951cc
+          test "$(git rev-parse HEAD:app/build.gradle.kts)" = c801bd78061afb42bb7ba4c636239999e1932182
+          test "$(git diff --name-only "$base" HEAD -- app/src/main | sort | xargs -n1 basename | paste -sd,)" = ExclusiveTransferSlot.java,StudioModelAdmission.kt,StudioModelTransfer.kt
+          mkdir "$RUNNER_TEMP/slot-classes" "$RUNNER_TEMP/slot-host-state"
+          javac --release 17 -d "$RUNNER_TEMP/slot-classes" app/src/main/java/com/studiosubtitle/ExclusiveTransferSlot.java tools/model-exclusive-admission-qa/SlotTest.java
+          java -cp "$RUNNER_TEMP/slot-classes" com.studiosubtitle.SlotTest "$RUNNER_TEMP/slot-host-state"
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree.ElementTree import parse
+          rr=[parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert rr
+          print('Host unit results:',{k:sum(int(r.get(k,0)) for r in rr) for k in ('tests','failures','errors','skipped')})
+          PY
+      - name: Build same disposable test variant against old and gated enqueue entry points
+        run: |
+          set -euo pipefail
+          p=app/src/main/java/com/studiosubtitle/StudioModelTransfer.kt
+          python3 -B scripts/qa-model-download-fixture.py
+          git show "8c7c81706340fb61eccece23ba3dd39abac3f7c9:$p" > "$p"
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/slot-red.apk"
+          git show "HEAD:$p" > "$p"
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: One fresh emulator, actual red/green Pipeline and cold-owner journeys
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n fidelity -k "$image" --path "$ANDROID_AVD_HOME/fidelity.avd" --force
+          printf '\nhw.ramSize=3072\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/fidelity.avd/config.ini"
+          test -c /dev/kvm
+          launcher=("$ANDROID_HOME/emulator/emulator" -avd fidelity -no-window -no-audio -no-snapshot -no-boot-anim -partition-size 8192 -gpu swiftshader_indirect)
+          # Use existing KVM access on the disposable runner. Never change host or device permissions.
+          if test -w /dev/kvm; then "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          else sudo --preserve-env=ANDROID_HOME,ANDROID_AVD_HOME,ANDROID_SDK_ROOT,HOME "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 & fi
+          trap 'tail -25 "$RUNNER_TEMP/emulator.log" || true' ERR
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
+          adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
+          adb install "$RUNNER_TEMP/slot-red.apk"
+          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          trap 'adb logcat -d -s StudioTransferQA:I || true' EXIT
+          python3 -B tools/model-exclusive-admission-qa/run.py app/build/outputs/apk/debug/app-debug.apk
+          adb logcat -d -s StudioTransferQA:I > "$RUNNER_TEMP/exclusive.log"
+          for label in 'EXCLUSIVE unknown' 'EXCLUSIVE race' 'EXCLUSIVE legacy' 'EXCLUSIVE unresolved' 'EXCLUSIVE owner' 'EXCLUSIVE cold'; do
+            grep -F "$label" "$RUNNER_TEMP/exclusive.log" >/dev/null
+          done

@@ -324,7 +324,7 @@ class ModelDownloadControlJourneyTest {
             val (first,later)=completedBehindHeldSpeech(f)
             val journal=prefs.all.toMap(); val counts=listOf(f.served("speech"),f.served("vad"))
             val owner=StudioModelAdmission(ctx,dir)
-            val reason=requireHeld { owner.acquireOwned() }
+            val reason=requireHeld { owner.acquireOwned() };assertTrue(reason.contains("existing legacy journal"))
             assertEquals(journal,prefs.all); assertEquals(setOf(first,later),allIds())
             assertFalse(exclusiveMarker.exists());assertEquals(0,f.served("owned"))
             stop();awaitStopped(first,later)
@@ -340,19 +340,19 @@ class ModelDownloadControlJourneyTest {
             val other=dm.enqueue(DownloadManager.Request(Uri.parse("http://127.0.0.1:37371/other")).setDestinationUri(Uri.fromFile(file)))
             try {
                 idle("unjournaled neutral row running") { (row(other)?:0L)>0L }
-                assertTrue(prefs.all.isEmpty()); requireHeld { owner.acquireOwned() }
+                assertTrue(prefs.all.isEmpty()); assertTrue(requireHeld { owner.acquireOwned() }.contains("Android still lists a transfer"))
                 assertTrue(other in allIds());assertFalse(exclusiveMarker.exists())
                 f.limit("other",64)
                 idle("same neutral row successful") { coldRow(other)==(DownloadManager.STATUS_SUCCESSFUL to 4194304L) }
-                requireHeld { owner.acquireOwned() };assertArrayEquals(payload(1),file.readBytes())
+                assertTrue(requireHeld { owner.acquireOwned() }.contains("Android still lists a transfer"));assertArrayEquals(payload(1),file.readBytes())
             } finally { dm.remove(other) }
             idle("test neutral row settled") { allIds().isEmpty() }
             val model=models[0]
             assertTrue(prefs.edit().putLong(model.name,-2).putString("stage:"+model.name,java.util.UUID.randomUUID().toString())
                 .putString("request-source:"+model.name,model.url).commit())
-            val before=prefs.all.toMap(); requireHeld { owner.acquireOwned() };assertEquals(before,prefs.all)
+            val before=prefs.all.toMap(); assertTrue(requireHeld { owner.acquireOwned() }.contains("existing legacy journal"));assertEquals(before,prefs.all)
             assertTrue(prefs.edit().clear().commit())
-            for (heldFile in listOf(File(dir,"qa-orphan.part"),File(ctx.noBackupFilesDir,"studio-parked-download-v1.json.new"))) {
+            for (heldFile in listOf(File(dir,"qa-orphan.part"),File(dir,".studio-model-restore-qa.partial"),File(ctx.noBackupFilesDir,"studio-parked-download-v1.json.new"))) {
                 heldFile.writeText("qa preserved"); requireHeld { owner.acquireOwned() }
                 assertEquals("qa preserved",heldFile.readText());assertTrue(heldFile.delete())
             }
@@ -363,7 +363,10 @@ class ModelDownloadControlJourneyTest {
             xml.writeBytes(original)
             assertFalse(exclusiveMarker.exists());assertTrue(prefs.all.isEmpty() && allIds().isEmpty())
             assertEquals(1,f.served("other"));assertEquals(0,f.served("speech")+f.served("vad")+f.served("owned"))
-            log("EXCLUSIVE unresolved: running+terminal neutral $other, PREPARING, orphan, parked temp and 3 bad disk journals refused; 0 model GETs")
+            val clean=owner.acquireOwned()
+            owner.release(clean) { check(!candidate(clean).exists() && f.served("owned")==0) } // empty/never-started fixture
+            assertFalse(exclusiveMarker.exists())
+            log("EXCLUSIVE unresolved: running+terminal neutral $other, PREPARING, orphan, parked temp and 3 bad disk journals refused; clean disk inventory then admitted; 0 model GETs")
         }
     }
     @Test fun claimHoldsPipelineAcrossObservedIdleToDurableMarker() {

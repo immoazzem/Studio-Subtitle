@@ -24,6 +24,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     private companion object {
         const val AWAITING_ANDROID_ID = -2L
     }
+    private val admission by lazy { StudioModelAdmission(context, directory) }
     private val downloads = context.getSystemService(DownloadManager::class.java)
     private val preferences = context.getSharedPreferences("studio_model_downloads_v1", Context.MODE_PRIVATE)
     private data class Row(val status: Int, val reason: Int, val bytes: Long)
@@ -188,7 +189,8 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         val checkTransfer = { worker.ensureActive(); checkStop() }
         checkTransfer()
         if (!continueOnly) {
-            try { enqueueMissing(models, replace, checkTransfer) }
+            try { admission.legacy { enqueueMissing(models, replace, checkTransfer) } }
+            catch (blocked: ExclusiveTransferSlot.Held) { throw blocked } // Never observe/clean a held owner as a failed enqueue.
             catch (c: CancellationException) { throw c }
             catch (e: Exception) { issues.remember(e) } // A previous enqueue may already have succeeded.
         }
