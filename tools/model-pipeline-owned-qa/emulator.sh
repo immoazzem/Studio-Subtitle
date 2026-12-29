@@ -20,17 +20,14 @@ if [[ "${1:-}" == "--scenario" ]]; then
     forward="$(timeout 10 adb forward --list)"
     if grep -q '37371' <<<"$reverse"; then echo 'Unexpected legacy safety-port reverse'; exit 1; fi
     if grep -q '37371' <<<"$forward"; then echo 'Unexpected legacy safety-port forward'; exit 1; fi
-    timeout 90 adb install "$RUNNER_TEMP/fixture-null-baseline.apk"
+    timeout 90 adb install "$RUNNER_TEMP/fixture-prior-worker.apk"
     timeout 90 adb install "$RUNNER_TEMP/fixture-tests.apk"
-    # Expected red must be the same test's exact missing-selection assertion before any download tap.
-    timeout 120 python3 -B tools/model-pipeline-owned-qa/run.py --baseline
-    timeout 90 adb install -r "$RUNNER_TEMP/fixture-prior-worker.apk"
-    test "$(timeout 20 adb shell pm clear com.studiosubtitle | tr -d '\r')" = Success
-    timeout 300 python3 -B tools/model-pipeline-owned-qa/run.py --repeat-baseline
+    # Real previous app reaches verified SQLite but lacks the actual Publish control.
+    timeout 300 python3 -B tools/model-pipeline-owned-qa/publication_journey.py --baseline
     timeout 90 adb install -r "$RUNNER_TEMP/fixture-candidate.apk"
-    # Run the same APK of tests against the candidate, never reinstall the test APK.
+    # The exact same instrumentation APK runs against candidate; never reinstall it.
     test "$(timeout 20 adb shell pm clear com.studiosubtitle | tr -d '\r')" = Success
-    timeout 1200 python3 -B tools/model-pipeline-owned-qa/run.py
+    timeout 1200 python3 -B tools/model-pipeline-owned-qa/publication_journey.py
     exit
 fi
 (cd "$GITHUB_WORKSPACE" && python3 -B tools/model-pipeline-owned-qa/preflight.py source)

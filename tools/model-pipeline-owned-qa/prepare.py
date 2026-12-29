@@ -10,14 +10,16 @@ import re
 import subprocess
 import tarfile
 
-BASE = 'b6009e93abaff7da92f2a2516d141bf0aa34f8dc'
-PRIOR = '9d6cc55f5a6ae5ecacbfd0fff032b6e8669f3d3c'
-PRIOR_TREE = 'f12e2c1f30cd315858f06af9cb59a43ee6a51e1a'
+BASE = '2c09db3c1e79124cb847d8c8d95d739c0813017c'
+PRIOR = BASE
+PRIOR_TREE = 'ad7ed36a517b935d859c33b15b5bbb658b2f60da'
 PRIOR_FILES = tuple(Path('app/src/debug/java/com/studiosubtitle')/name for name in
-                    ('OwnedFixtureWorker.java','OwnedFixtureHeaders.java','OwnedFixtureChunks.java','StudioOwnedFixtureController.kt'))
-PRIOR_REMOVE = Path('app/src/debug/java/com/studiosubtitle/OwnedFixtureBody.java')
+                    ('OwnedFixtureWorker.java','OwnedFixtureChunks.java','StudioOwnedFixtureController.kt',
+                     'StudioOwnedFixtureFactory.kt')) + (
+                         Path('app/src/main/java/com/studiosubtitle/ExclusiveTransferSlot.java'),)
+PRIOR_REMOVE = Path('app/src/debug/java/com/studiosubtitle/OwnedFixturePublication.java')
 REPO = 'immoazzem/Studio-Subtitle'
-REF = 'refs/heads/qa/pipeline-owned-repeat-pause'
+REF = 'refs/heads/qa/pipeline-atomic-fixture-publication'
 JOBS = Path('app/src/main/java/com/studiosubtitle/StudioJobs.kt')
 MANIFEST = Path('app/src/debug/AndroidManifest.xml')
 CONFIG = Path('app/src/debug/res/xml/qa_pipeline_owned_network.xml')
@@ -28,6 +30,17 @@ PINNED = {
     'speech': 'val speech = Model("whisper-turbo-q8.bin",\n        "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q8_0.bin",\n        874188075, "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1")',
     'vad': 'val vad = Model("firered-vad.gguf",\n        "https://huggingface.co/cstr/firered-vad-GGUF/resolve/f965baa5daf11f6dbad5fd10068455666980c717/firered-vad.gguf",\n        2357952, "72d37db1a5d2a9db386d1452b3f54d13f97bea79710105fc65acd050ea7db600")',
 }
+# Every known downloadable JVM model origin at this exact prior tree is disabled in
+# the disposable APK. Retain the two historical default test pins; replace every
+# remaining fixed remote URL prefix without changing the pin, name, or size.
+MODEL_SOURCE_COUNTS = {
+    Path('app/src/main/java/com/studiosubtitle')/name:count for name,count in (
+      ('StudioJobs.kt',3),('StudioPresets.kt',4),('StudioClassicBundleContract.kt',1),
+      ('StudioClassicCt2.kt',1),('StudioTranslationModel.kt',1),
+      ('StudioClassicSileroAssets.kt',1),('StudioStableSileroAssets.kt',1))
+}
+REAL_URL = re.compile(r'https://(?:huggingface\.co|raw\.githubusercontent\.com)/[^"\s]+')
+SAFETY_URL='http://127.0.0.1:37371/blocked/'
 NETWORK = '<network-security-config><base-config cleartextTrafficPermitted="false"/><domain-config cleartextTrafficPermitted="true"><domain>127.0.0.1</domain></domain-config></network-security-config>\n'
 DEBUG_MANIFEST = '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:networkSecurityConfig="@xml/qa_pipeline_owned_network"/></manifest>\n'
 
@@ -97,27 +110,60 @@ def git(root,*args):
     return subprocess.check_output(['git', '-C', str(root), *args])
 
 
+def disabled_source(root, path):
+    source=git(root,'show',f'{BASE}:{path}').decode()
+    if path==JOBS:
+        for key in PINNED:
+            source=source.replace(pinned_record(source,key),replacement(key))
+    urls=REAL_URL.findall(source)
+    require(len(urls)==MODEL_SOURCE_COUNTS[path], f'Unexpected additional origin count: {path}')
+    result=REAL_URL.sub(lambda m: SAFETY_URL+m.group().split('//',1)[1],source)
+    return source,result,urls
+
+
+def disable_extra_origins(root,target):
+    planned={p:disabled_source(root,p) for p in MODEL_SOURCE_COUNTS}
+    for path,(source,_,_) in planned.items():
+        require((target/path).is_file() and not (target/path).is_symlink() and
+                (target/path).read_text()==source, f'Expected exact prior origin source: {path}')
+    all_urls=[]
+    for path,(_,result,urls) in planned.items():
+        (target/path).write_text(result)
+        all_urls.extend(urls)
+    require(len(all_urls)==12,'Unexpected URL inventory')
+    print('Disposable checkout disabled all 12 additional fixed JVM model URL literals/prefixes')
+    return all_urls
+
+
+def all_model_needles(root):
+    # Template substitutions are compiled into separate DEX strings. Compare the
+    # literal portion preceding the first '$', not a reconstructed runtime URL.
+    urls=[u for p in MODEL_SOURCE_COUNTS for u in disabled_source(root,p)[2]]
+    urls += [record.split('"')[3] for record in PINNED.values()]
+    return {u.split('$')[0].encode() for u in urls}
+
+
 def restore_prior(root, target, revision=PRIOR):
     require(git(root,'rev-parse',revision+'^{tree}').decode().strip()==PRIOR_TREE,
             'Prior worker tree differs from reviewed source')
     require((target/MANIFEST).read_text()==DEBUG_MANIFEST and (target/CONFIG).read_text()==NETWORK,
             'Prior worker replacement requires prepared disposable network policy')
-    require(catalog(restore_catalog((target/JOBS).read_text()))==catalog(git(root,'show',f'{BASE}:{JOBS}').decode()),
-            'Prior worker replacement requires exact two-pin catalog')
+    for path in MODEL_SOURCE_COUNTS:
+        require((target/path).read_text()==disabled_source(root,path)[1],
+                'Prior worker replacement requires all non-fixture origins disabled')
     files = {p: git(root,'show',f'{revision}:{p}') for p in PRIOR_FILES}
     require(all((target/p).is_file() and not (target/p).is_symlink() for p in files),
             'Prior worker replacement paths are not fresh regular files')
     require((target/PRIOR_REMOVE).is_file() and not (target/PRIOR_REMOVE).is_symlink(),
-            'Candidate-only body must exist before prior worker replacement')
+            'Candidate-only publication helper must exist before prior worker replacement')
     require(not git(root,'ls-tree',revision,str(PRIOR_REMOVE)),
-            'Body actually existed in prior worker tree')
+            'Publication helper already existed in prior worker tree')
     for path, data in files.items():
         (target/path).write_bytes(data)
         require((target/path).read_bytes()==data, 'Prior worker source copy mismatch')
         print('Prior worker file', path, hashlib.sha256(data).hexdigest())
     (target/PRIOR_REMOVE).unlink()
-    print('Removed candidate-only body from prior worker build:',PRIOR_REMOVE)
-
+    print('Removed candidate-only publication helper from prior worker build:',PRIOR_REMOVE)
 
 def main():
     parser=argparse.ArgumentParser()
@@ -144,6 +190,7 @@ def main():
     with tarfile.open(fileobj=io.BytesIO(archive),mode='r:') as tar:
         tar.extractall(target,filter='data')
     rewrite(target,git(root,'show',f'{BASE}:{JOBS}').decode())
+    disable_extra_origins(root,target)
     print('Prepared from SHA',ref)
 
 

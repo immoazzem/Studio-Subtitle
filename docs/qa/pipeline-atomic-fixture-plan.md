@@ -1,0 +1,9 @@
+# Scoped design and test plan: one synthetic filesystem publication
+
+Goal: after the app's real debug Pipeline has verified a complete synthetic SQLite transfer, publish to exactly one existing, app-private non-catalog fixture. Do not touch an installed model, route a normal download through the worker, implement Stop, or distribute an APK.
+
+1. Red first: filesystem invariants with a real same-sized predecessor; genuine previous app lacks Publish after a completed download, observed by the same instrumentation on both builds.
+2. Keep the exact generation writer lease; stream SQL rows from one verified read transaction into a CREATE_NEW sibling. Fsync, compare a bounded independent full-file readback to a fixed pin, hard-link a generation witness, and require the original target's own independent pin. Replace with a single ATOMIC_MOVE, never unlink or fall back to copying. Cold checks are inspection only. Unknown, wrong, substitute, or incomplete files stay held.
+3. After a separate explicit Settle and re-verification of the final destination, anchor and terminal SQLite source under admission + writer locks, atomically archive the exact owner marker. This is a single synthetic generation, not a general garbage collector. Keep the evidence and do not download/publish on reopen.
+4. Drive real launcher → Pipeline against the bounded loopback peer. Kill while genuinely between fsynced candidate and rename, independently check exact bytes, inodes and marker; inject incorrect candidates/targets, explicitly recover and settle; ensure cold opens produce no new GET or duplicate rename.
+5. Build ordinary debug/release with original catalog, both host suites/lints, exact prior baseline and disposable candidate. Inspect real APK DEX; use existing supervised API 35 x86_64 teardown. No release, artifact upload, S24 claim or real model.

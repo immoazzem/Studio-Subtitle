@@ -10,7 +10,7 @@ import prepare
 import preflight
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = 'b6009e93abaff7da92f2a2516d141bf0aa34f8dc'
+BASE = '2c09db3c1e79124cb847d8c8d95d739c0813017c'
 JOBS = Path('app/src/main/java/com/studiosubtitle/StudioJobs.kt')
 
 
@@ -20,13 +20,13 @@ class PreparationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.temp = Path(self.tmp.name)
         self.event = self.temp / 'event.json'
-        self.event.write_text(json.dumps({'repository': {'full_name': 'immoazzem/Studio-Subtitle', 'private': False, 'visibility': 'public'}, 'ref': 'refs/heads/qa/pipeline-owned-repeat-pause'}))
-        self.env = {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REPOSITORY': 'immoazzem/Studio-Subtitle', 'GITHUB_REF': 'refs/heads/qa/pipeline-owned-repeat-pause', 'GITHUB_EVENT_PATH': str(self.event), 'GITHUB_SERVER_URL': 'https://github.com'}
+        self.event.write_text(json.dumps({'repository': {'full_name': 'immoazzem/Studio-Subtitle', 'private': False, 'visibility': 'public'}, 'ref': 'refs/heads/qa/pipeline-atomic-fixture-publication'}))
+        self.env = {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REPOSITORY': 'immoazzem/Studio-Subtitle', 'GITHUB_REF': 'refs/heads/qa/pipeline-atomic-fixture-publication', 'GITHUB_EVENT_PATH': str(self.event), 'GITHUB_SERVER_URL': 'https://github.com'}
         self.src = subprocess.check_output(['git','show',f'{BASE}:{JOBS}'], cwd=ROOT).decode()
 
     def test_guard_only_exact_public_repo_branch(self):
         prepare.guard(self.env)
-        for k, val in [('GITHUB_ACTIONS','false'), ('GITHUB_EVENT_NAME','pull_request'), ('GITHUB_REPOSITORY','other/Studio-Subtitle'), ('GITHUB_REF','refs/heads/main'), ('GITHUB_REF','refs/heads/qa/pipeline-owned-fixture'), ('GITHUB_REF','refs/tags/qa/pipeline-owned-repeat-pause'), ('GITHUB_REF','refs/heads/qa/pipeline-owned-repeat-pause-near'), ('GITHUB_SERVER_URL','https://example.com')]:
+        for k, val in [('GITHUB_ACTIONS','false'), ('GITHUB_EVENT_NAME','pull_request'), ('GITHUB_REPOSITORY','other/Studio-Subtitle'), ('GITHUB_REF','refs/heads/main'), ('GITHUB_REF','refs/heads/qa/pipeline-owned-fixture'), ('GITHUB_REF','refs/tags/qa/pipeline-atomic-fixture-publication'), ('GITHUB_REF','refs/heads/qa/pipeline-atomic-fixture-publication-near'), ('GITHUB_SERVER_URL','https://example.com')]:
             with self.subTest(k=k,val=val), self.assertRaises(ValueError):
                 prepare.guard(self.env | {k:val})
         for repo in [{'full_name':'immoazzem/Studio-Subtitle', 'private':True, 'visibility':'private'}, {'full_name':'immoazzem/Studio-Subtitle'}, {'full_name':'other/Studio-Subtitle','private':False,'visibility':'public'}]:
@@ -54,12 +54,36 @@ class PreparationTests(unittest.TestCase):
         with self.assertRaises(ValueError): prepare.rewrite(self.temp, self.src)
         self.assertEqual(after,self.tree())
 
+    def test_publication_source_inventory_fails_closed(self):
+        current=['M\t'+p for p in sorted(preflight.REQUIRED-{preflight.PUBLICATION_CLASS})]+['A\t'+preflight.PUBLICATION_CLASS]
+        preflight.validate_app_diff(current)
+        for forbidden in ('app/build.gradle.kts',str(JOBS),'app/src/release/'+str(prepare.FACTORY),
+                          'app/src/main/java/com/studiosubtitle/MainActivity.kt'):
+            with self.assertRaises(ValueError): preflight.validate_app_diff(current+['M\t'+forbidden])
+        with self.assertRaises(ValueError): preflight.validate_app_diff(current[:-1])
+        with self.assertRaises(ValueError): preflight.validate_app_diff(current[:-1]+['M\t'+preflight.PUBLICATION_CLASS])
+
     def test_release_source_must_be_exact_null_and_passthrough(self):
         release=(ROOT/'app/src/release'/prepare.FACTORY).read_bytes()
         preflight.release_factory_guard(release)
         for changed in [release.replace(b'= null',b'= injected()'), release.replace(b'= action()',b'= otherAction()'), release+b'\nval hidden = true\n']:
             with self.assertRaises(ValueError):
                 preflight.release_factory_guard(changed)
+
+    def test_all_known_extra_model_urls_disabled_in_disposable(self):
+        for path in prepare.MODEL_SOURCE_COUNTS:
+            (self.temp/path).parent.mkdir(parents=True, exist_ok=True)
+            (self.temp/path).write_bytes(prepare.git(ROOT,'show',f'{BASE}:{path}'))
+        prepare.rewrite(self.temp,self.src)
+        needles = prepare.disable_extra_origins(ROOT,self.temp)
+        self.assertEqual(len(needles),12)
+        for path in prepare.MODEL_SOURCE_COUNTS:
+            data=(self.temp/path).read_text()
+            self.assertNotIn('https://huggingface.co/', data)
+            self.assertNotIn('https://raw.githubusercontent.com/', data)
+        before=self.tree()
+        with self.assertRaises(ValueError): prepare.disable_extra_origins(ROOT,self.temp)
+        self.assertEqual(before,self.tree())
 
     def test_prior_worker_substitution_is_exact_and_disposable_only(self):
         (self.temp / JOBS).parent.mkdir(parents=True)
@@ -73,8 +97,13 @@ class PreparationTests(unittest.TestCase):
             prepare.restore_prior(ROOT,self.temp)
         self.assertEqual(before,self.tree())
         prepare.rewrite(self.temp,self.src)
+        for path in prepare.MODEL_SOURCE_COUNTS:
+            if path != JOBS:
+                (self.temp/path).parent.mkdir(parents=True,exist_ok=True)
+                (self.temp/path).write_bytes(prepare.git(ROOT,'show',f'{BASE}:{path}'))
+        prepare.disable_extra_origins(ROOT,self.temp)
         before=self.tree()
-        with self.assertRaises(ValueError): prepare.restore_prior(ROOT,self.temp,prepare.BASE)
+        with self.assertRaises(ValueError): prepare.restore_prior(ROOT,self.temp,'HEAD~1')
         self.assertEqual(before,self.tree())
         prepare.restore_prior(ROOT,self.temp)
         after=self.tree()

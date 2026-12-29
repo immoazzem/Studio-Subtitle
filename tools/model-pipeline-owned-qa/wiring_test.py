@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess,unittest
 R=Path(__file__).resolve().parents[2]
 SRC="app/src/main/java/com/studiosubtitle/"
-BASE="b6009e93abaff7da92f2a2516d141bf0aa34f8dc"
+BASE="2c09db3c1e79124cb847d8c8d95d739c0813017c"
 def text(path):return (R/path).read_text() if (R/path).exists() else ""
 def old(path):return subprocess.check_output(["git","show",BASE+":"+path],cwd=R,text=True)
 class Boundary(unittest.TestCase):

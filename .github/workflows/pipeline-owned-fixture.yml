@@ -1,7 +1,7 @@
 name: Debug Pipeline owned isolated fixture (no published artifacts)
 on:
   push:
-    branches: ['qa/pipeline-owned-repeat-pause']
+    branches: ['qa/pipeline-atomic-fixture-publication']
     paths:
       - 'app/**'
       - 'tools/model-pipeline-owned-qa/**'
@@ -10,8 +10,8 @@ permissions:
   contents: read
 jobs:
   android:
-    name: API 35 x86_64 · real Pipeline · repeated Pause, cold Resume and uninterrupted original
-    if: github.event_name == 'push' && github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/pipeline-owned-repeat-pause'
+    name: API 35 x86_64 · real Pipeline · explicit publication, pre-rename process death and settlement
+    if: github.event_name == 'push' && github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/pipeline-atomic-fixture-publication'
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -30,6 +30,7 @@ jobs:
           python3 -B tools/model-pipeline-owned-qa/wiring_test.py
           python3 -B tools/model-pipeline-owned-qa/test_controller.py
           bash tools/model-pipeline-owned-qa/backend-host.sh
+          bash tools/model-pipeline-owned-qa/publication-host.sh
       - name: Ordinary release and debug builds, host suite and lint, no model substitutions
         run: |
           set -euo pipefail
@@ -44,30 +45,20 @@ jobs:
               assert docs
               print('Unmodified catalog',variant,{k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')})
           PY
-      - name: Build disposable null-provider and previous-worker baselines, then preserve candidate
+      - name: Build disposable candidate and genuine previous no-publication baseline
         run: |
           set -euo pipefail
           python3 -B tools/model-pipeline-owned-qa/prepare.py "$RUNNER_TEMP/studio-pipeline-disposable"
           cd "$RUNNER_TEMP/studio-pipeline-disposable"
-          factory="java/com/studiosubtitle/StudioOwnedFixtureFactory.kt"
-          cp "app/src/debug/$factory" "$RUNNER_TEMP/fixture-provider-original.kt"
-          cp "app/src/release/$factory" "app/src/debug/$factory"
-          cmp "app/src/release/$factory" "app/src/debug/$factory"
-          bash gradlew --no-daemon -PskipNative -PfidelityQaEmulator :app:assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/fixture-null-baseline.apk"
-          python3 -B tools/model-pipeline-owned-qa/preflight.py baseline "$RUNNER_TEMP/fixture-null-baseline.apk"
-          cp "$RUNNER_TEMP/fixture-provider-original.kt" "app/src/debug/$factory"
-          cmp "$RUNNER_TEMP/fixture-provider-original.kt" "app/src/debug/$factory"
           bash gradlew --no-daemon -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
-          python3 -B tools/model-pipeline-owned-qa/preflight.py candidate app/build/outputs/apk/debug/app-debug.apk
-          if cmp -s "$RUNNER_TEMP/fixture-null-baseline.apk" app/build/outputs/apk/debug/app-debug.apk; then echo 'Null-provider baseline is identical to candidate'; exit 1; fi
+          python3 -B "$GITHUB_WORKSPACE/tools/model-pipeline-owned-qa/preflight.py" candidate app/build/outputs/apk/debug/app-debug.apk
           cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/fixture-candidate.apk"
           cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$RUNNER_TEMP/fixture-tests.apk"
           python3 -B "$GITHUB_WORKSPACE/tools/model-pipeline-owned-qa/prepare.py" "$RUNNER_TEMP/studio-pipeline-disposable" --prior-worker
           bash gradlew --no-daemon -PskipNative -PfidelityQaEmulator :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/fixture-prior-worker.apk"
-          python3 -B tools/model-pipeline-owned-qa/preflight.py prior-worker "$RUNNER_TEMP/fixture-prior-worker.apk"
-          if cmp -s "$RUNNER_TEMP/fixture-prior-worker.apk" "$RUNNER_TEMP/fixture-candidate.apk"; then echo 'Prior-worker baseline is identical to candidate'; exit 1; fi
-          sha256sum "$RUNNER_TEMP/fixture-null-baseline.apk" "$RUNNER_TEMP/fixture-candidate.apk" "$RUNNER_TEMP/fixture-prior-worker.apk" "$RUNNER_TEMP/fixture-tests.apk"
+          python3 -B "$GITHUB_WORKSPACE/tools/model-pipeline-owned-qa/preflight.py" baseline "$RUNNER_TEMP/fixture-prior-worker.apk"
+          if cmp -s "$RUNNER_TEMP/fixture-prior-worker.apk" "$RUNNER_TEMP/fixture-candidate.apk"; then echo 'Prior worker baseline is identical to candidate'; exit 1; fi
+          sha256sum "$RUNNER_TEMP/fixture-candidate.apk" "$RUNNER_TEMP/fixture-prior-worker.apk" "$RUNNER_TEMP/fixture-tests.apk"
       - name: Fresh emulator and genuine red-to-green Pipeline journey
         run: bash tools/model-pipeline-owned-qa/emulator.sh

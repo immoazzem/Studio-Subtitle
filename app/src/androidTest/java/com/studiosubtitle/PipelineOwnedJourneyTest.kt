@@ -327,4 +327,154 @@ class PipelineOwnedJourneyTest {
         assertFalse("QA fixture left a legacy Continue job",state.downloading)
         assertFalse("QA fixture became a backup model",StudioModelBackup(ctx,store).installed().isNotEmpty())
     }
+
+    private val publicationDir get() = File(ctx.noBackupFilesDir, "studio-owned-publication-fixture-v1")
+    private val publicationTarget get() = File(publicationDir, "synthetic-slot.bin")
+    private val ownerMarker get() = File(ctx.noBackupFilesDir, "studio-model-owner-v1")
+    private val oldPublicationBytes get() = ByteArray(24607) { 'O'.code.toByte() }
+    private fun publicationGeneration(): String = requireNotNull(pref.getString("generation", null)).also {
+        assertEquals(it, UUID.fromString(it).toString())
+    }
+    private fun publicationStage() = File(publicationDir, "candidate-${publicationGeneration()}.part")
+    private fun publicationState(label: String, action: String? = null) {
+        text(label)
+        action?.let { text(it) }
+        assertLegacyUntouched()
+        val state = (ctx.applicationContext as StudioApplication).studio.state.value
+        assertFalse("Synthetic slot treated as installed ASR", state.modelsReady)
+        assertFalse("Synthetic slot advertised in backup catalog", StudioModelBackup(ctx, store).installed().isNotEmpty())
+    }
+    private fun publicationCold() {
+        setup(); ensureFreshPid(); launcher()
+    }
+
+    @Test fun publicationOriginalVerifies() {
+        setup(); seedSentinels()
+        val privateDir = java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+            java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+        val privateFile = java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+            java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+        java.nio.file.Files.createDirectory(publicationDir.toPath(), privateDir)
+        assertFalse(publicationTarget.exists())
+        java.nio.file.Files.createFile(publicationTarget.toPath(), privateFile)
+        publicationTarget.outputStream().use { out -> out.write(oldPublicationBytes); out.fd.sync() }
+        launcher()
+        text("Local QA model selected")
+        text("Committed: 0 / 24607 bytes")
+        tap("Download selected models")
+        publicationState("Verified QA model")
+        text("Committed: 24607 / 24607 bytes")
+        assertArrayEquals(oldPublicationBytes, publicationTarget.readBytes())
+        assertTrue(ownerMarker.isFile)
+        writeAck(publicationGeneration())
+    }
+
+    @Test fun publicationMissingActionBaseline() {
+        publicationCold()
+        publicationState("Verified QA model")
+        // Prior real worker must fail exactly here, after verifying the actual GET.
+        text("Publish QA fixture")
+    }
+
+    @Test fun publicationWaitForRenameKill() {
+        setup(); ensureFreshPid()
+        assertTrue(pref.edit().putBoolean("holdBeforeRename", true).commit())
+        launcher()
+        publicationState("Verified QA model", "Publish QA fixture")
+        assertArrayEquals(oldPublicationBytes, publicationTarget.readBytes())
+        tap("Publish QA fixture")
+        publicationState("QA candidate waiting before rename")
+        assertArrayEquals(oldPublicationBytes, publicationTarget.readBytes())
+        assertTrue(ownerMarker.isFile)
+        assertTrue(publicationStage().isFile)
+        writeAck(publicationGeneration())
+        awaitKill()
+    }
+
+    @Test fun publicationColdStaged() {
+        setup(); ensureFreshPid()
+        assertTrue(pref.edit().remove("holdBeforeRename").commit())
+        launcher()
+        publicationState("QA candidate staged", "Publish QA fixture")
+        SystemClock.sleep(1200)
+        publicationState("QA candidate staged", "Publish QA fixture")
+        assertArrayEquals(oldPublicationBytes, publicationTarget.readBytes())
+        assertTrue(ownerMarker.isFile)
+    }
+
+    @Test fun publicationColdHeld() {
+        publicationCold()
+        publicationState("QA transfer held")
+        assertFalse(visible("Publish QA fixture"))
+        assertFalse(visible("Settle QA fixture"))
+    }
+
+    @Test fun publicationBadCandidateRefusesPublish() {
+        publicationCold()
+        publicationState("QA candidate staged", "Publish QA fixture")
+        // Fault after a genuine actionable UI observation; must revalidate on the tap.
+        java.io.RandomAccessFile(publicationStage(), "rw").use {
+            assertEquals(24607L, it.length())
+            assertEquals(91, it.read())
+            it.seek(0); it.write(90); it.fd.sync()
+        }
+        tap("Publish QA fixture")
+        publicationState("QA transfer held")
+        assertArrayEquals(oldPublicationBytes, publicationTarget.readBytes())
+        assertTrue(ownerMarker.isFile)
+        // Host checks exact fault bytes and inode before restoring the staged candidate.
+    }
+
+    @Test fun publicationResumeExplicitly() {
+        publicationCold()
+        publicationState("QA candidate staged", "Publish QA fixture")
+        tap("Publish QA fixture")
+        publicationState("QA fixture published; owner held", "Settle QA fixture")
+        assertTrue(ownerMarker.isFile)
+        assertFalse(publicationStage().exists())
+    }
+
+    @Test fun publicationColdPublished() {
+        publicationCold()
+        publicationState("QA fixture published; owner held", "Settle QA fixture")
+        SystemClock.sleep(1200)
+        publicationState("QA fixture published; owner held", "Settle QA fixture")
+        assertTrue(ownerMarker.isFile)
+        assertFalse(visible("Publish QA fixture"))
+    }
+
+    @Test fun publicationBadDestinationRefusesSettlement() {
+        publicationCold()
+        publicationState("QA fixture published; owner held", "Settle QA fixture")
+        // An equal-sized wrong target on a different inode is not settled merely by existence.
+        // The independently pinned bytes remain at the anchor; host will restore the hard link.
+        assertTrue(publicationTarget.delete())
+        java.nio.file.Files.createFile(publicationTarget.toPath(),
+            java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")))
+        publicationTarget.outputStream().use { out -> out.write(oldPublicationBytes); out.fd.sync() }
+        tap("Settle QA fixture")
+        publicationState("QA transfer held")
+        assertTrue(ownerMarker.isFile)
+        assertArrayEquals(oldPublicationBytes, publicationTarget.readBytes())
+    }
+
+    @Test fun publicationSettleExplicitly() {
+        publicationCold()
+        publicationState("QA fixture published; owner held", "Settle QA fixture")
+        tap("Settle QA fixture")
+        publicationState("QA fixture settled")
+        assertFalse(ownerMarker.exists())
+        assertFalse(visible("Publish QA fixture") || visible("Settle QA fixture"))
+    }
+
+    @Test fun publicationColdSettled() {
+        publicationCold()
+        publicationState("QA fixture settled")
+        SystemClock.sleep(1200)
+        publicationState("QA fixture settled")
+        assertFalse(ownerMarker.exists())
+        assertFalse(visible("Publish QA fixture") || visible("Settle QA fixture"))
+    }
+
 }
