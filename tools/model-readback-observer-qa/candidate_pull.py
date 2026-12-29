@@ -35,6 +35,7 @@ def classify(record, expected):
                 errors.append(phase+" "+key+" returned diagnostic stderr")
     if record["copy"].get("err"):
         errors.append("binary ADB command returned diagnostic stderr")
+    compared_stats = {}
     for label in ("before","after"):
         p = record[label]
         if p["adb"]["rc"] != 0 or p["adb"]["out"] != "device":
@@ -42,12 +43,15 @@ def classify(record, expected):
         st = p["stat"]; fields = st["out"].split(":")
         if st["rc"] != 0 or len(fields)!=4 or any(not x.isdecimal() for x in fields):
             errors.append(label+" remote stat unconfirmed")
-        elif int(fields[0]) != size:
-            errors.append(label+f" remote expected={size} observed={fields[0]}")
+        else:
+            if not st.get("err"):
+                compared_stats[label] = tuple(int(x) for x in fields)
+            if int(fields[0]) != size:
+                errors.append(label+f" remote expected={size} observed={fields[0]}")
         dig = p["sha"]
         if dig["rc"]!=0 or not re.fullmatch(re.escape(pin)+r"[ \t]+"+re.escape(record["relative"]),dig["out"]):
             errors.append(label+" remote hash unavailable or different")
-    if record["before"]["stat"]["out"] != record["after"]["stat"]["out"]:
+    if len(compared_stats)==2 and compared_stats["before"] != compared_stats["after"]:
         errors.append("remote size/blocks/device/inode changed across copy")
     if record["copy"]["rc"] != 0:
         errors.append("binary ADB command did not succeed")
