@@ -1,0 +1,66 @@
+name: Scaled SQLite fixture and private file candidate (isolated QA)
+on:
+  push:
+    branches: ['qa/model-sqlite-scale-publication']
+    paths: ['tools/model-sqlite-scale-qa/**','.github/workflows/model-sqlite-scale-publication.yml']
+permissions: {contents: read}
+jobs:
+  check:
+    name: API 35 x86_64 · 32 MiB, independent candidate readback and interrupted copy
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 5}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Confirm tracked app unchanged and check the full untouched app host suite
+        run: |
+          set -euo pipefail
+          git diff --exit-code feb99e4dbb942470c8cd985e0a219de652d13de4 HEAD -- app
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug
+          python3 - <<'PYEND'
+          from pathlib import Path
+          from xml.etree.ElementTree import parse
+          r=[parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert r
+          print('Host unit results:',{k:sum(int(x.get(k,0)) for x in r) for k in ('tests','failures','errors','skipped')})
+          PYEND
+      - name: Compile only disposable nonshipping debug/test artifacts
+        run: |
+          set -euo pipefail
+          python3 -B tools/model-sqlite-scale-qa/prepare.py
+          git diff --exit-code -- app/src/main
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: One fresh emulator and original model-sized synthetic bytes, no product release
+        run: |
+          set -euo pipefail
+          image='system-images;android-35;google_apis;x86_64'
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          "$manager" "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n fidelity -k "$image" --path "$ANDROID_AVD_HOME/fidelity.avd" --force
+          printf '\nhw.ramSize=3072\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/fidelity.avd/config.ini"
+          test -c /dev/kvm
+          launcher=("$ANDROID_HOME/emulator/emulator" -avd fidelity -no-window -no-audio -no-snapshot -no-boot-anim -partition-size 8192 -gpu swiftshader_indirect)
+          # Use existing KVM access on the disposable runner. Never change host or device permissions.
+          if test -w /dev/kvm; then "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          else sudo --preserve-env=ANDROID_HOME,ANDROID_AVD_HOME,ANDROID_SDK_ROOT,HOME "${launcher[@]}" > "$RUNNER_TEMP/emulator.log" 2>&1 & fi
+          trap 'tail -25 "$RUNNER_TEMP/emulator.log" || true' ERR
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | tr -d "\r" | grep -qx 1; do sleep 2; done'
+          adb shell getprop ro.build.version.sdk; adb shell getprop ro.product.cpu.abi; adb shell getprop dalvik.vm.heapgrowthlimit
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb logcat -v threadtime -s SqlScaleQA:I TestRunner:E AndroidRuntime:E > "$RUNNER_TEMP/scale.log" 2>&1 &
+          logger=$!
+          trap 'kill "$logger" 2>/dev/null || true; wait "$logger" || true; cat "$RUNNER_TEMP/scale.log" || true' EXIT
+          python3 -B tools/model-sqlite-scale-qa/run.py
+          for label in 'label=before-prefix' 'label=prefix-dirty' 'label=suffix-dirty' 'label=sealed-closed' 'label=copied-closed' 'label=copy-at-8388608' 'KILL-BARRIER forced partial' 'COPIED pinned' 'HELD candidate bytes=8388608' 'duration stage=materialize-total'; do
+            grep -F "$label" "$RUNNER_TEMP/scale.log" >/dev/null
+          done
