@@ -1,5 +1,4 @@
-"""Independent read-only observation of *one private synthetic candidate*. Not wired into an Android
-workflow. A short or unverifiable ADB read always rejects; it never retries, releases, repairs or
+"""Independent read-only observation of one allowlisted object from a disposable private QA generation. A short or unverifiable ADB read always rejects; it never retries, releases, repairs or
 writes to Android. A caller must still compare the host output against the independent original.
 """
 import argparse
@@ -30,6 +29,12 @@ def probe(relative):
 def classify(record, expected):
     size, pin = expected
     errors = []
+    for phase in ("before", "after"):
+        for key in ("adb", "stat", "sha"):
+            if record[phase][key].get("err"):
+                errors.append(phase+" "+key+" returned diagnostic stderr")
+    if record["copy"].get("err"):
+        errors.append("binary ADB command returned diagnostic stderr")
     for label in ("before","after"):
         p = record[label]
         if p["adb"]["rc"] != 0 or p["adb"]["out"] != "device":
@@ -71,16 +76,33 @@ def main():
         raise SystemExit("requires a disposable API 35 x86_64 emulator")
     expected = FULL if args.extent=="full" else PART
     rel="no_backup/studio-model-job-"+str(args.generation)+"/qa-candidate.bin"
+    capture(rel,expected,args.new_host_file)
+
+
+def validate_target(rel,expected):
+    pat=r"no_backup/studio-model-job-([a-f0-9-]{36})/(chunks\.sqlite|qa-candidate\.bin|qa-explicit-retry\.bin)"
+    m=re.fullmatch(pat,rel)
+    if not m or str(uuid.UUID(m[1]))!=m[1]:raise ValueError("not a private generated QA path")
+    n,pin=expected
+    if not re.fullmatch("[a-f0-9]{64}",pin):raise ValueError("invalid expected digest")
+    legal=(m[2]=="chunks.sqlite" and 0<n<=40*(1<<20) or
+           m[2]=="qa-candidate.bin" and expected in (FULL,PART) or
+           m[2]=="qa-explicit-retry.bin" and expected==FULL)
+    if not legal:raise ValueError("invalid extent for QA object")
+
+def capture(rel,expected,hostfile):
+    validate_target(rel,expected)
     record={"relative":rel,"expected_count":expected[0],"expected_sha":expected[1],"before":probe(rel)}
     # Private, already-created QA generation only. Use shell-v2 with a PTY explicitly disabled.
     # Capture the command's own result even if a later ADB probe also fails.
-    with args.new_host_file.open("xb") as out:
+    with hostfile.open("xb") as out:
         record["copy"]=command(["shell","-T","run-as",PKG,"head","-c",str(expected[0]+1),rel],stdout=out)
-    record["count"]=args.new_host_file.stat().st_size
-    record["sha"]=digest(args.new_host_file)
+    record["count"]=hostfile.stat().st_size
+    record["sha"]=digest(hostfile)
     record["after"]=probe(rel)
     record["errors"]=classify(record,expected)
     print(json.dumps(record,sort_keys=True),flush=True)
-    if record["errors"]:raise SystemExit(1)
+    if record["errors"]:raise RuntimeError("binary capture rejected: "+str(record["errors"]))
+    return record
 
 if __name__=="__main__":main()

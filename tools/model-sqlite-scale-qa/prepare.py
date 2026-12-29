@@ -5,7 +5,7 @@ only after each chunk's own proof; no output can skip the eventual full pin veri
 """
 from pathlib import Path
 import os
-assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("GITHUB_REF")=="refs/heads/qa/model-sqlite-scale-publication"
+assert os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("GITHUB_REF") in ("refs/heads/qa/model-sqlite-scale-publication","refs/heads/qa/model-sqlite-interrupted-copy")
 src=Path("tools/model-sqlite-scale-qa")
 tests=Path("app/src/androidTest/java/com/studiosubtitle")
 def put(path,s):
