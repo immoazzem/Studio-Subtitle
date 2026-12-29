@@ -1,0 +1,154 @@
+package com.studiosubtitle;
+
+import java.io.*;
+import java.nio.channels.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.*;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardOpenOption.READ;
+
+/**
+ * Disposable Pipeline adapter only. The actual bound terminal SQLite job remains
+ * under its original lease. Legacy bytes are an independent synthetic provider
+ * fixture; the Android admission quiescence check is reached by the QA seed action.
+ */
+final class OwnedFixturePublication {
+    enum State { CLEAN, STAGED, PUBLISHED, SETTLED }
+    // Keep the old controller's bounded diagnostic vocabulary. The historical
+    // pre-rename wait now precedes only the tiny active-pointer commit.
+    enum Step { ENTRY, DISPATCH_REJECT_PHASE, DISPATCH_REJECT_GENERATION, OWNER_HINT, LEASE,
+        REOPEN_SQL, CHECK_ID, OWNER_PIN, SLOT_STATE, PRE_RENAME_WAIT, WAIT_ARMED, WAIT_NOT_ARMED,
+        PRE_RENAME_VERIFY, FINAL_VERIFY, LEASE_CLOSE, COMPLETE }
+    static final class Trace {
+        private final java.util.function.Consumer<String> sink;
+        private Step current=Step.ENTRY;
+        private boolean refused;
+        Trace(java.util.function.Consumer<String> sink){this.sink=sink;}
+        void at(Step step){current=step;try{sink.accept("PHASE="+step.name());}catch(RuntimeException ignored){}}
+        private static String kind(Throwable e){
+            String s=e.getClass().getSimpleName();
+            return s.matches("[A-Za-z][A-Za-z0-9_]{0,62}")?s:"Other";
+        }
+        void refusal(Throwable e){
+            if(refused)return;
+            refused=true;Throwable root=e;
+            for(int i=0;i<4&&root.getCause()!=null&&root.getCause()!=root;i++)root=root.getCause();
+            try{sink.accept("REFUSE="+current.name()+" TYPE="+kind(e)+" ROOT="+kind(root));}catch(RuntimeException ignored){}
+        }
+    }
+    interface Source { void write(OutputStream output) throws IOException; }
+    interface Check { void run() throws IOException; }
+    static final int SIZE=24607;
+    static final String OLD="ed3bab97db97d2cbb6d4df91b9e30980de213d3bf9ea893b177deeca69e20532";
+    static final String NEW="6f9073902d18081233fe8745c5bb0ae12411ab08988e79dbdd74a4913ed49e1b";
+    static final String DIR="studio-private-generations-v1", LEGACY_DIR="studio-private-legacy-v1";
+    static final UUID LEGACY_ID=UUID.fromString("c7695af3-b2ce-4d6a-bd80-2f7011ac7362");
+    private static void require(boolean b,String reason)throws IOException{BoundModelJob.must(b,reason);}
+    private static Path owner(Path root){return root.resolve("studio-model-owner-v1");}
+    private static Path archive(Path root,UUID g){return root.resolve("studio-private-settled-"+g);}
+    private static PrivateGenerations store(Path root)throws IOException{
+        return new PrivateGenerations(root.resolve(DIR),
+            new PrivateGenerations.Pin(SIZE,OLD),new PrivateGenerations.Pin(SIZE,NEW));
+    }
+    private static boolean exists(Path p)throws IOException{return ExclusiveTransferSlot.attributes(p)!=null;}
+    private static byte[] marker(UUID g){
+        return ("STUDIO_MODEL_OWNER 2\n"+OwnedFixtureWorker.SPEC.identity(g)+"\n").getBytes(StandardCharsets.US_ASCII);
+    }
+    private static void markerPin(Path p,UUID g)throws IOException{
+        byte[] expected=marker(g);
+        BasicFileAttributes a=ExclusiveTransferSlot.attributes(p);
+        require(a!=null&&a.isRegularFile()&&a.size()==expected.length,"unknown external owner receipt");
+        try(InputStream in=Files.newInputStream(p,READ,NOFOLLOW_LINKS)){
+            byte[] actual=new byte[expected.length];int count=0;
+            while(count<actual.length){int n=in.read(actual,count,actual.length-count);require(n>0,"short external owner");count+=n;}
+            require(in.read()==-1&&Arrays.equals(expected,actual),"external owner identity changed");
+        }
+    }
+    /** Called only by an explicit instrumentation seed under the real empty-inventory
+     * Android admission mutex. No legacy file is ever adopted by path/tag/hash. */
+    static void seedPredecessor(Path root)throws IOException{
+        require(!exists(root.resolve(DIR))&&!exists(root.resolve(LEGACY_DIR))&&!exists(owner(root)),"fixture not virgin");
+        byte[] bytes=new byte[SIZE];Arrays.fill(bytes,(byte)'O');
+        Path legacy=root.resolve(LEGACY_DIR);
+        LegacyInput.seedFixture(legacy,LEGACY_ID,bytes);
+        try(LegacyInput source=LegacyInput.open(legacy,LEGACY_ID,SIZE,OLD,Long.MAX_VALUE,new LegacyAndroid())){
+            store(root).bootstrap(source,Long.MAX_VALUE);
+        }
+        store(root).verifyBase();
+    }
+    static boolean fresh(Path root)throws IOException{
+        if(!exists(root.resolve(DIR))) return !exists(root.resolve(LEGACY_DIR));
+        store(root).verifyBase();
+        return true;
+    }
+    static State state(Path root,UUID g)throws IOException{
+        if(!exists(root.resolve(DIR))){
+            require(!exists(root.resolve(LEGACY_DIR))&&!exists(archive(root,g))&&exists(owner(root)),"unknown missing generation store");
+            markerPin(owner(root),g);return State.CLEAN; // ordinary transfer-only fixture; publication requires explicit bootstrap
+        }
+        PrivateGenerations.State s=store(root).inspect(g);
+        boolean live=exists(owner(root)), archived=exists(archive(root,g));
+        require(!(live&&archived),"duplicate external owner receipts");
+        switch(s){
+            case BASE:
+                require(!archived,"unexpected archived owner");
+                if(live)markerPin(owner(root),g);
+                return State.CLEAN;
+            case STAGED:
+                require(live&&!archived,"staged external owner missing");
+                markerPin(owner(root),g);return State.STAGED;
+            case COMMITTED:
+                require(live&&!archived,"committed external owner missing");
+                markerPin(owner(root),g);return State.PUBLISHED;
+            case SETTLED:
+                // If the process died after local commit/settle but before archive
+                // rename, expose explicit Settle again, never release on cold read.
+                require(live||archived,"settled external owner receipt missing");
+                markerPin(live?owner(root):archive(root,g),g);
+                return live?State.PUBLISHED:State.SETTLED;
+            default: throw new IOException("unknown local state");
+        }
+    }
+    static void publish(BoundModelJob job,UUID g,Source source,Check beforePointer,Trace trace)throws IOException{
+        Path root=job.dir.getParent();
+        trace.at(Step.CHECK_ID);
+        require(job.dir.equals(BoundModelJob.location(root,g))&&job.spec.total==SIZE&&NEW.equals(job.spec.pin),"wrong terminal source");
+        trace.at(Step.OWNER_PIN);markerPin(owner(root),g);
+        trace.at(Step.SLOT_STATE);
+        require(exists(root.resolve(DIR)),"explicit predecessor bootstrap required");
+        State p=state(root,g);require(p==State.CLEAN||p==State.STAGED,"already committed");
+        PrivateGenerations.Source terminal=new PrivateGenerations.Source(){
+            public void copy(OutputStream out)throws IOException {source.write(out);}
+            public void recheck()throws IOException {
+                trace.at(Step.PRE_RENAME_VERIFY);
+                markerPin(owner(root),g);
+                OwnedFixtureChunks.closed(job,g,OwnedFixtureWorker.SPEC,true);
+            }
+        };
+        try{
+            PrivateGenerations.State s=store(root).publish(g,terminal,Long.MAX_VALUE,()->{
+                trace.at(Step.PRE_RENAME_WAIT);beforePointer.run();
+            });
+            trace.at(Step.FINAL_VERIFY);
+            require(s==PrivateGenerations.State.COMMITTED&&state(root,g)==State.PUBLISHED,"pointer commit not independently verified");
+        }catch(IOException|RuntimeException e){trace.refusal(e);throw e;}
+    }
+    /** Caller holds admission and the original SQLite generation writer lease.
+     * First persist local settlement, then release existing external owner by
+     * atomic archive rename. Both local generations remain untouched. */
+    static void settle(BoundModelJob job,UUID g)throws IOException{
+        Path root=job.dir.getParent();
+        require(job.dir.equals(BoundModelJob.location(root,g))&&job.spec.total==SIZE&&NEW.equals(job.spec.pin),"wrong settlement generation");
+        require(state(root,g)==State.PUBLISHED,"no committed generation");
+        markerPin(owner(root),g);
+        require(!exists(archive(root,g)),"unexpected archive receipt");
+        require(store(root).settle(g)==PrivateGenerations.State.SETTLED,"local settlement not verified");
+        markerPin(owner(root),g);
+        Files.move(owner(root),archive(root,g),ATOMIC_MOVE);
+        BoundModelJob.syncDir(root);
+        require(!exists(owner(root))&&state(root,g)==State.SETTLED,"external archive not verified");
+    }
+}
