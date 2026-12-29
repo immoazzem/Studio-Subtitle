@@ -107,6 +107,32 @@ class PipelineOwnedJourneyTest {
         }
     }
 
+    private fun writeAck(generation: String) {
+        assertEquals(generation,UUID.fromString(generation).toString())
+        val pid = Process.myPid().toString()
+        ack.outputStream().use { it.write(("$pid $generation\n").toByteArray(Charsets.US_ASCII)); it.fd.sync() }
+        android.util.Log.i("PipelineOwnedQA","REAL UI ACK pid=$pid generation=$generation")
+    }
+
+    private fun awaitKill() {
+        SystemClock.sleep(100_000)
+        fail("Expected external SIGKILL of acknowledged live PID")
+    }
+
+    private fun seedSentinels() {
+        assertFalse(ack.exists())
+        sentinels.zip(sentinelBytes).forEach { (file, bytes) ->
+            file.parentFile!!.mkdirs(); assertFalse(file.exists()); file.writeText(bytes)
+        }
+    }
+
+    private fun bufferedAt(n: Long) {
+        val vm = (ctx.applicationContext as StudioApplication).studio
+        val diagnostic = vm.javaClass.methods.single { it.name.startsWith("ownedBufferedForQa") &&
+            it.parameterCount == 0 }
+        waitFor("actual stream buffered $n bytes") { (diagnostic.invoke(vm) as Number).toLong() == n }
+    }
+
     private fun coldPaused() {
         setup(); ensureFreshPid(); launcher()
         text("Paused QA model"); text(expectedPrefix); text("Local QA model selected")
@@ -122,31 +148,73 @@ class PipelineOwnedJourneyTest {
 
     @Test fun pauseAndWaitForExternalKill() {
         setup()
-        assertFalse(ack.exists())
-        sentinels.zip(sentinelBytes).forEach { (file, bytes) ->
-            file.parentFile!!.mkdirs(); assertFalse(file.exists()); file.writeText(bytes)
-        }
+        seedSentinels()
         launcher(); text("Local QA model selected"); text("Committed: 0 / 24607 bytes")
         assertLegacyUntouched()
         tap("Download selected models")
         text("Receiving QA model")
-        // Debug diagnostic only determines the timing; the user-visible count must still be zero.
-        val vm = (ctx.applicationContext as StudioApplication).studio
-        val diagnostic = vm.javaClass.methods.single { it.name.startsWith("ownedBufferedForQa") &&
-            it.parameterCount == 0 }
-        waitFor("actual stream buffered $prefix bytes") { (diagnostic.invoke(vm) as Number).toLong() == prefix }
+        // Debug diagnostic only determines the timing; user-visible count must still be zero.
+        bufferedAt(prefix)
         text("Committed: 0 / 24607 bytes")
         tap("Pause download"); text("Paused QA model"); text(expectedPrefix)
         assertLegacyUntouched()
+        writeAck(requireNotNull(pref.getString("generation",null)))
+        // Remain in the live PID until host confirms peer closure, database and literal SIGKILL.
+        awaitKill()
+    }
+
+    @Test fun pauseSuffixAndWaitForExternalKill() {
+        assertEquals(5137L,prefix)
+        coldPaused()
         val generation = requireNotNull(pref.getString("generation",null))
-        assertEquals(generation,UUID.fromString(generation).toString())
-        val pid = Process.myPid().toString()
-        ack.outputStream().use { it.write(("$pid $generation\n").toByteArray(Charsets.US_ASCII)); it.fd.sync() }
-        android.util.Log.i("PipelineOwnedQA","REAL UI ACK pid=$pid generation=$generation")
-        // Remain in this process and Activity until the host reads the database,
-        // sees peer closure and sends an actual SIGKILL. Returning is failure.
-        SystemClock.sleep(100_000)
-        fail("Expected external SIGKILL of acknowledged live PID")
+        tap("Resume download"); text("Resuming QA model"); text(expectedPrefix)
+        if (InstrumentationRegistry.getArguments().getString("repeatBaseline") == "old-only") {
+            // Old-worker negative is taken *during* a host-confirmed withheld 206,
+            // never inferred from its later 4s read timeout.
+            val live = File(ctx.filesDir,"qa-old-suffix-live")
+            val sampled = File(ctx.filesDir,"qa-old-suffix-observed")
+            assertFalse(sampled.exists())
+            waitFor("host observed live 8452-byte suffix") { live.isFile }
+            val end = SystemClock.elapsedRealtime() + 400
+            do {
+                val root = ins.uiAutomation.rootInActiveWindow
+                assertNotNull("Old suffix was not visibly live",find(root,"Resuming QA model"))
+                assertNotNull("Old suffix lost the previous committed count",find(root,expectedPrefix))
+                assertNull("Old suffix unexpectedly exposed actionable Pause",find(root,"Pause download",true))
+                SystemClock.sleep(50)
+            } while (SystemClock.elapsedRealtime()<end)
+            sampled.outputStream().use {
+                it.write(Process.myPid().toString().toByteArray(Charsets.US_ASCII)); it.fd.sync()
+            }
+            // Let the real old transfer timeout and roll back before exact red.
+            text("Resume refused; checkpoint kept"); text("Paused QA model")
+            text(expectedPrefix); text("Resume download")
+            assertLegacyUntouched()
+            fail("PIPELINE_OWNED_UI: missing Pause download during live resumed suffix (sampled while held)")
+        }
+        // Candidate must actually expose and use an actionable Pause while the peer holds the body.
+        waitFor("Pause download during resumed suffix") {
+            find(ins.uiAutomation.rootInActiveWindow,"Pause download",true) != null
+        }
+        bufferedAt(13589L); text(expectedPrefix)
+        tap("Pause download"); text("Paused QA model"); text("Committed: 13589 / 24607 bytes")
+        text("Resume download"); assertEquals(generation,pref.getString("generation",null))
+        assertLegacyUntouched()
+        writeAck(generation)
+        awaitKill()
+    }
+
+    @Test fun uninterruptedOriginalVerifies() {
+        setup(); seedSentinels(); launcher()
+        text("Local QA model selected"); text("Committed: 0 / 24607 bytes")
+        assertLegacyUntouched()
+        // No Pause/Resume actions; one complete 200 must be durably verified.
+        tap("Download selected models")
+        text("Verified QA model"); text("Committed: 24607 / 24607 bytes")
+        assertLegacyUntouched()
+        assertFalse("Verified fixture must not expose Pause or Resume",visible("Pause download") || visible("Resume download"))
+        writeAck(requireNotNull(pref.getString("generation",null)))
+        // Successful instrumentation return, not a claimed SIGKILL.
     }
 
     @Test fun coldPausedNoAutoResume() {
@@ -185,7 +253,11 @@ class PipelineOwnedJourneyTest {
         } finally { assertTrue(pref.edit().remove("ceiling").commit()) }
     }
 
-    @Test fun staleRangeKeepsCheckpoint() {
+    @Test fun staleRangeKeepsCheckpoint() { resumeRefuses() }
+
+    @Test fun truncatedRangeKeepsCheckpoint() { resumeRefuses() }
+
+    private fun resumeRefuses() {
         coldPaused()
         tap("Resume download"); text("Resume refused; checkpoint kept")
         text(expectedPrefix); text("Resume download"); assertLegacyUntouched()
