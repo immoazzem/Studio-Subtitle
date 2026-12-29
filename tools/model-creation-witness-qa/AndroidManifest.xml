@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application android:allowBackup="false" android:label="Creation witness fixture" />
+  <instrumentation android:name="com.studiosubtitle.creationqa.WitnessRun" android:targetPackage="com.studiosubtitle.creationqa" />
+</manifest>
