@@ -1,0 +1,258 @@
+package com.studiosubtitle
+
+import android.app.DownloadManager
+import android.content.Intent
+import android.net.Uri
+import kotlinx.coroutines.runBlocking
+import android.os.Process
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+
+/** Uses only the real launcher and Pipeline accessibility controls. The host owns the HTTP peer. */
+@RunWith(AndroidJUnit4::class)
+class PipelineOwnedJourneyTest {
+    private val ins get() = InstrumentationRegistry.getInstrumentation()
+    private val ctx get() = ins.targetContext
+    private val pref get() = ctx.getSharedPreferences("studio_owned_fixture_qa", 0)
+    private val legacy get() = ctx.getSharedPreferences("studio_model_downloads_v1", 0)
+    private val ack get() = File(ctx.filesDir, "pipeline-owned-ack")
+    private val store get() = StudioStore(ctx)
+    private val sentinelName = "qa-non-catalog-installed-sentinel.bin"
+    private val sentinels get() = listOf(File(store.models, sentinelName), File(store.legacyModels, sentinelName))
+    private val sentinelBytes = listOf("external-installed-sentinel-v1", "legacy-installed-sentinel-v1")
+    private val prefix get() = InstrumentationRegistry.getArguments().getString("prefix")?.toLong() ?: 8193L
+    private val expectedPrefix get() = "Committed: $prefix / 24607 bytes"
+
+    private fun find(n: AccessibilityNodeInfo?, label: String, clickable: Boolean = false): AccessibilityNodeInfo? {
+        if (n == null || n.packageName?.toString() != ctx.packageName) return null
+        if (n.isVisibleToUser && (n.text?.toString() == label || n.contentDescription?.toString() == label)) {
+            if (!clickable) return n
+            var a: AccessibilityNodeInfo? = n
+            while (a != null) {
+                if (a.isEnabled && a.isClickable) return a
+                a = a.parent
+            }
+        }
+        for (i in 0 until n.childCount) find(n.getChild(i), label, clickable)?.let { return it }
+        return null
+    }
+
+    private fun visible(label: String) = find(ins.uiAutomation.rootInActiveWindow, label) != null
+
+    private fun waitFor(label: String, ms: Long = 12_000, condition: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + ms
+        do {
+            if (condition()) return
+            SystemClock.sleep(75)
+        } while (SystemClock.elapsedRealtime() < end)
+        throw AssertionError("PIPELINE_OWNED_UI: missing " + label)
+    }
+
+    private fun text(label: String) = waitFor(label) { visible(label) }
+    private fun tap(label: String) = waitFor("actionable " + label) {
+        find(ins.uiAutomation.rootInActiveWindow, label, true)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+    }
+
+    private fun setup() {
+        assumeTrue("Disposable localhost-only owned fixture", InstrumentationRegistry.getArguments().getString("ownedPipeline") == "loopback")
+        assertEquals("35", android.os.Build.VERSION.SDK_INT.toString())
+        assertEquals("x86_64", android.os.Build.SUPPORTED_ABIS.first())
+        assertTrue(pref.edit().putBoolean("selected", true).commit())
+        assertTrue(ctx.getSharedPreferences("studio_notice_choice", 0).edit().putBoolean("asked", true).commit())
+    }
+
+    private fun launcher() {
+        ctx.startActivity(requireNotNull(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        waitFor("Studio launcher") {
+            ins.uiAutomation.rootInActiveWindow?.packageName?.toString() == ctx.packageName
+        }
+        tap("Pipeline")
+        text("STUDIO SUBTITLE / SETTINGS")
+    }
+
+    private fun assertQuietLegacyJournal() {
+        val ids = mutableListOf<Long>()
+        val dm = ctx.getSystemService(DownloadManager::class.java)
+        requireNotNull(dm.query(DownloadManager.Query())).use { c ->
+            while (c.moveToNext()) ids.add(c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)))
+        }
+        assertTrue("Legacy DownloadManager unexpectedly acquired rows: $ids", ids.isEmpty())
+        assertTrue("Legacy journal unexpectedly changed: ${legacy.all.keys}", legacy.all.isEmpty())
+    }
+
+    private fun assertLegacyUntouched() {
+        assertQuietLegacyJournal()
+        assertTrue("Legacy model/stage inventory altered",
+            listOf(store.models, store.legacyModels).all { d -> d.list().orEmpty().toSet() == setOf(sentinelName) })
+        sentinels.zip(sentinelBytes).forEach { (file, bytes) -> assertEquals(bytes, file.readText()) }
+        assertFalse("Legacy Stop unexpectedly available",visible("Stop downloads"))
+        assertFalse("Legacy overlay unexpectedly available",visible("MODEL DOWNLOAD"))
+    }
+
+    private fun ensureFreshPid() {
+        val old = ack.readText().trim().split(" ")
+        assertEquals(2,old.size)
+        assertTrue("Fresh process required, not simply Activity recreation",old[0].toInt() != Process.myPid())
+        File(ctx.filesDir, "pipeline-cold-pid").outputStream().use {
+            it.write(Process.myPid().toString().toByteArray(Charsets.US_ASCII)); it.fd.sync()
+        }
+    }
+
+    private fun coldPaused() {
+        setup(); ensureFreshPid(); launcher()
+        text("Paused QA model"); text(expectedPrefix); text("Local QA model selected")
+        text("Resume download"); assertLegacyUntouched()
+    }
+
+    @Test fun missingFixtureUiBaseline() {
+        setup(); launcher()
+        // Red must fail at this assertion, before ever tapping a selected-model download.
+        text("Local QA model selected")
+        text("Committed: 0 / 24607 bytes")
+    }
+
+    @Test fun pauseAndWaitForExternalKill() {
+        setup()
+        assertFalse(ack.exists())
+        sentinels.zip(sentinelBytes).forEach { (file, bytes) ->
+            file.parentFile!!.mkdirs(); assertFalse(file.exists()); file.writeText(bytes)
+        }
+        launcher(); text("Local QA model selected"); text("Committed: 0 / 24607 bytes")
+        assertLegacyUntouched()
+        tap("Download selected models")
+        text("Receiving QA model")
+        // Debug diagnostic only determines the timing; the user-visible count must still be zero.
+        val vm = (ctx.applicationContext as StudioApplication).studio
+        val diagnostic = vm.javaClass.methods.single { it.name.startsWith("ownedBufferedForQa") &&
+            it.parameterCount == 0 }
+        waitFor("actual stream buffered $prefix bytes") { (diagnostic.invoke(vm) as Number).toLong() == prefix }
+        text("Committed: 0 / 24607 bytes")
+        tap("Pause download"); text("Paused QA model"); text(expectedPrefix)
+        assertLegacyUntouched()
+        val generation = requireNotNull(pref.getString("generation",null))
+        assertEquals(generation,UUID.fromString(generation).toString())
+        val pid = Process.myPid().toString()
+        ack.outputStream().use { it.write(("$pid $generation\n").toByteArray(Charsets.US_ASCII)); it.fd.sync() }
+        android.util.Log.i("PipelineOwnedQA","REAL UI ACK pid=$pid generation=$generation")
+        // Remain in this process and Activity until the host reads the database,
+        // sees peer closure and sends an actual SIGKILL. Returning is failure.
+        SystemClock.sleep(100_000)
+        fail("Expected external SIGKILL of acknowledged live PID")
+    }
+
+    @Test fun coldPausedNoAutoResume() {
+        coldPaused()
+        SystemClock.sleep(1500)
+        text("Paused QA model"); text(expectedPrefix); assertLegacyUntouched()
+    }
+
+    @Test fun coldMissingGenerationHolds() {
+        setup(); ensureFreshPid()
+        val generation = requireNotNull(pref.getString("generation", null))
+        assertTrue(pref.edit().remove("generation").commit())
+        try {
+            launcher(); text("QA transfer held")
+            assertLegacyUntouched()
+        } finally { assertTrue(pref.edit().putString("generation", generation).commit()) }
+    }
+
+    @Test fun coldWrongGenerationHolds() {
+        setup(); ensureFreshPid()
+        val generation = requireNotNull(pref.getString("generation", null))
+        assertTrue(pref.edit().putString("generation", UUID.randomUUID().toString()).commit())
+        try {
+            launcher(); text("QA transfer held")
+            assertLegacyUntouched()
+        } finally { assertTrue(pref.edit().putString("generation", generation).commit()) }
+    }
+
+    @Test fun coldLowCapacityRefuses() {
+        setup(); ensureFreshPid()
+        assertTrue(pref.edit().putLong("ceiling", 0L).commit())
+        try {
+            launcher(); text("Paused QA model"); text(expectedPrefix)
+            tap("Resume download"); text("Resume refused; checkpoint kept"); text(expectedPrefix)
+            assertLegacyUntouched()
+        } finally { assertTrue(pref.edit().remove("ceiling").commit()) }
+    }
+
+    @Test fun staleRangeKeepsCheckpoint() {
+        coldPaused()
+        tap("Resume download"); text("Resume refused; checkpoint kept")
+        text(expectedPrefix); text("Resume download"); assertLegacyUntouched()
+    }
+
+    @Test fun exactRangeVerifies() {
+        coldPaused()
+        tap("Resume download"); text("Verified QA model"); text("Committed: 24607 / 24607 bytes")
+        assertLegacyUntouched()
+    }
+
+    @Test fun actualLegacyStageRefusesFreshClaim() {
+        setup()
+        val part = File(store.legacyModels, "qa-legacy-stage.part")
+        assertTrue(part.parentFile!!.mkdirs() || part.parentFile!!.isDirectory)
+        assertFalse(part.exists())
+        part.writeText("unresolved-legacy-stage-retained")
+        launcher(); text("Local QA model selected")
+        tap("Download selected models"); text("QA transfer held")
+        assertEquals("unresolved-legacy-stage-retained",part.readText())
+        assertFalse(File(ctx.noBackupFilesDir,"studio-model-owner-v1").exists())
+        assertQuietLegacyJournal()
+    }
+
+    private fun expectHeld(label: String, action: () -> Unit) {
+        try {
+            action()
+            fail("$label did not reject a held owner")
+        } catch (_: ExclusiveTransferSlot.Held) { }
+    }
+
+    @Test fun actualLegacyEntryPointsRejectHeldOwner() {
+        coldPaused()
+        val b = StudioModelBackup(ctx,store)
+        val transfer = StudioModelTransfer(ctx,store.models)
+        val stage = File(store.models,".studio-model-restore-qa-existing.partial")
+        assertFalse(stage.exists())
+        stage.writeText("unresolved-restore-stage-retained")
+        try {
+            assertTrue("Owned bytes must not appear in backup catalog", b.installed().isEmpty())
+            expectHeld("backup restore") {
+                b.restore(Uri.parse("file:///qa-does-not-exist"),{}, { _,_ -> fail("restore started") })
+            }
+            // Startup restore cleanup can refuse or no-op; either must leave existing bytes intact.
+            try { b.cleanInterruptedRestore() } catch (_: ExclusiveTransferSlot.Held) {}
+            assertEquals("unresolved-restore-stage-retained",stage.readText())
+            expectHeld("legacy continue") {
+                runBlocking { transfer.fetch(listOf(StudioModels.speech), continueOnly=true,
+                    checkStop={}, report={ _,_ -> fail("legacy continue reported work") }) }
+            }
+            expectHeld("legacy Stop") {
+                runBlocking { transfer.discardUnfinished(listOf(StudioModels.speech),{ fail("legacy Stop started") },{}) }
+            }
+            assertEquals("unresolved-restore-stage-retained",stage.readText())
+        } finally { assertTrue(stage.delete()) }
+        assertLegacyUntouched()
+    }
+
+    @Test fun coldVerifiedWithoutAutoDownload() {
+        setup(); ensureFreshPid(); launcher()
+        text("Verified QA model"); text("Committed: 24607 / 24607 bytes")
+        SystemClock.sleep(1500)
+        assertLegacyUntouched()
+        assertFalse("Verified fixture must not become an actual model or a legacy Continue job",visible("MODEL DOWNLOAD"))
+        val state = (ctx.applicationContext as StudioApplication).studio.state.value
+        assertFalse("QA fixture treated as actual installed ASR",state.modelsReady)
+        assertFalse("QA fixture left a legacy Continue job",state.downloading)
+        assertFalse("QA fixture became a backup model",StudioModelBackup(ctx,store).installed().isNotEmpty())
+    }
+}
