@@ -1,0 +1,48 @@
+name: Actual bounded kernel ENOSPC and explicit owner recovery (isolated QA)
+on:
+  push:
+    branches: ['qa/model-capacity-volume']
+    paths: ['tools/model-capacity-volume-qa/**','.github/workflows/model-capacity-volume.yml']
+permissions: {contents: read}
+jobs:
+  bounded:
+    if: github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      IS_PRIVATE: ${{ github.event.repository.private }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 2}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Preflight, cold owner sessions on real Linux tmpfs, unchanged app host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = b71783f73e4ee35b846a2a0b95a05012d2769494
+          test "$(git rev-parse HEAD:app)" = d1bf52695c35f190069018f14bf2548414bfe17a
+          t="$RUNNER_TEMP/capacity-build"
+          python3 -B tools/model-capacity-volume-qa/build.py "$t"
+          sudo -n "$t/probe" mount "$t/volume" "$t/journey.sh" | tee "$RUNNER_TEMP/host-capacity.log"
+          grep -F 'CAPACITY_JOURNEY_COMPLETE phases=10' "$RUNNER_TEMP/host-capacity.log"
+          test -z "$(ls -A "$t/volume")"
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest :app:lintDebug
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree.ElementTree import parse
+          results=[parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          assert results
+          n={k:sum(int(r.get(k,0)) for r in results) for k in ('tests','skipped','failures','errors')}
+          assert n['failures']==0 and n['errors']==0 and n['tests']>n['skipped']
+          print('APP HOST UNIT',n,'passed',n['tests']-n['skipped'])
+          PY
+      - name: Actual Android 15 ART, fresh private 8 MiB tmpfs; no app installation or publication
+        run: bash tools/model-capacity-volume-qa/android.sh
+      - name: Verify tracked application untouched
+        if: always()
+        run: |
+          test -z "$(git status --porcelain -- app)"
+          test "$(git rev-parse HEAD:app)" = d1bf52695c35f190069018f14bf2548414bfe17a
