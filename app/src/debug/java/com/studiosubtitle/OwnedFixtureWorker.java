@@ -9,14 +9,16 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.UUID;
 
-/** Fixed debug fixture; no arbitrary origin, publication, auto request, retry, or owner release. */
+/** Fixed debug fixture; no arbitrary origin, path, auto request, retry, or automatic owner release. */
 final class OwnedFixtureWorker {
     static final String URL="http://127.0.0.1:37372/model";
     static final BoundModelJob.Spec SPEC=new BoundModelJob.Spec("qa-owned-original.bin",URL,OwnedFixtureHeaders.TOTAL,
         "6f9073902d18081233fe8745c5bb0ae12411ab08988e79dbdd74a4913ed49e1b");
     private final StudioModelAdmission admission;
+    private final java.nio.file.Path root;
+    private final String processName;
     OwnedFixtureWorker(Context context){
-        Context c=context.getApplicationContext();admission=new StudioModelAdmission(c,new StudioStore(c).getModels());
+        Context c=context.getApplicationContext();root=c.getNoBackupFilesDir().toPath();processName=c.getApplicationInfo().processName;admission=new StudioModelAdmission(c,new StudioStore(c).getModels());
     }
     static void requireSupported(int runtimeApi)throws IOException {
         if(runtimeApi < android.os.Build.VERSION_CODES.TIRAMISU)
@@ -29,6 +31,49 @@ final class OwnedFixtureWorker {
     long inspect(UUID generation)throws IOException{
         requireSupported(android.os.Build.VERSION.SDK_INT);
         try(var job=admission.open(generation,SPEC)){return OwnedFixtureChunks.inspect(job,generation,SPEC);}
+    }
+    private void primaryProcess()throws IOException{
+        OwnedFixtureChunks.need(processName.equals(android.app.Application.getProcessName()),"unexpected fixture process");
+    }
+    boolean canStartClean()throws IOException{primaryProcess();return OwnedFixturePublication.fresh(root);}
+    static final class Saved{
+        final long count;
+        final OwnedFixturePublication.State publication;
+        Saved(long count,OwnedFixturePublication.State publication){this.count=count;this.publication=publication;}
+    }
+    Saved cold(UUID g)throws IOException{
+        primaryProcess();requireSupported(android.os.Build.VERSION.SDK_INT);
+        if(ExclusiveTransferSlot.attributes(root.resolve("studio-model-owner-v1"))==null){
+            // A settled generation cannot use the now-vacant owner slot as authority.
+            // Require the archived identity, full pinned target/anchor AND terminal SQLite
+            // store under its original writer lease. No network, rename, or automatic release.
+            try(BoundModelJob j=new BoundModelJob(root,g,SPEC)){
+                OwnedFixtureChunks.need(OwnedFixturePublication.state(root,g)==OwnedFixturePublication.State.SETTLED,"missing settled evidence");
+                OwnedFixtureChunks.closed(j,g,SPEC,true);
+                return new Saved(SPEC.total,OwnedFixturePublication.State.SETTLED);
+            }
+        }
+        try(BoundModelJob j=admission.open(g,SPEC)){
+            long n=OwnedFixtureChunks.inspect(j,g,SPEC);
+            var p=OwnedFixturePublication.state(root,g);
+            OwnedFixtureChunks.need(p!=OwnedFixturePublication.State.SETTLED &&
+                    (n==SPEC.total || p==OwnedFixturePublication.State.CLEAN),"publication inconsistent with held source");
+            return new Saved(n,p);
+        }
+    }
+    void publish(UUID g,OwnedFixturePublication.Check barrier)throws IOException{
+        requireSupported(android.os.Build.VERSION.SDK_INT);
+        try(BoundModelJob j=admission.open(g,SPEC)){
+            OwnedFixtureChunks.closed(j,g,SPEC,true);
+            OwnedFixturePublication.publish(j,g,out->OwnedFixtureChunks.copyTerminal(j,g,SPEC,out),barrier);
+        }
+    }
+    void settle(UUID g)throws IOException{
+        primaryProcess();requireSupported(android.os.Build.VERSION.SDK_INT);
+        new ExclusiveTransferSlot(root).withOwnedWriter(g,SPEC,j->{
+            OwnedFixtureChunks.closed(j,g,SPEC,true);
+            OwnedFixturePublication.settle(j,g);
+        });
     }
     Capture start(UUID generation)throws IOException{return open(generation,0,Long.MAX_VALUE);}
     Capture resume(UUID generation,long previous,long ceiling)throws IOException{

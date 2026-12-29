@@ -91,6 +91,17 @@ public final class ExclusiveTransferSlot {
     BoundModelJob open(UUID generation, BoundModelJob.Spec model) throws IOException {
         return locked(()->{requireExact(generation,model);return new BoundModelJob(root,generation,model);});
     }
+    /** Synchronous work inside the existing admission fence and exact generation lease.
+     * Has no release, bypass, or marker-mutating behavior of its own. The ordinary
+     * public model routes do not use it. Lock order is identical to open/release. */
+    interface OwnedStep { void run(BoundModelJob job) throws IOException; }
+    void withOwnedWriter(UUID generation, BoundModelJob.Spec model, OwnedStep operation) throws IOException {
+        locked(()->{
+            requireExact(generation,model);
+            try(BoundModelJob job=new BoundModelJob(root,generation,model)){operation.run(job);}
+            return null;
+        });
+    }
     /** No caller-supplied verifier/file/terminal flag. Release reopens the exact, closed
      * generation and verifies its durable receipt, held prefix and pinned candidate inodes. */
     void release(UUID generation, BoundModelJob.Spec model) throws IOException {

@@ -133,6 +133,10 @@ final class OwnedFixtureChunks {
     // A rolling digest receives the verified durable representation in byte order, only
     // after all checks have passed. The fixture size bounds this temporary buffer.
     static Receipt verify(SQLiteDatabase db,UUID g,BoundModelJob.Spec spec,boolean terminal,MessageDigest seed)throws IOException{
+        return verify(db,g,spec,terminal,seed,null);
+    }
+    private static Receipt verify(SQLiteDatabase db,UUID g,BoundModelJob.Spec spec,boolean terminal,
+                                  MessageDigest seed,OutputStream copy)throws IOException{
         int version=db.getVersion();
         need(spec.total==FIXTURE && (version==1 || version==2),"wrong schema or extent");
         String id=spec.identity(g),stream,tag,psum,osum;long prefix,original,count;
@@ -165,7 +169,9 @@ final class OwnedFixtureChunks {
                     n<=(pos<original?original:count)-pos,"noncontiguous, substituted or oversized chunk");
                 byte[] body=c.getBlob(4);need(body.length==n && digest(id,stream,kind,pos,body).equals(c.getString(5)),"chunk receipt");
                 if(pos<original)first.update(body);
-                all.update(body);if(verified!=null)verified.write(body,0,n);pos+=n;
+                all.update(body);
+                if(copy!=null)copy.write(body); // one checked, bounded row at a time into an unpublished sibling
+                if(verified!=null)verified.write(body,0,n);pos+=n;
             }
         }
         need(pos==count && BoundModelJob.hex(first.digest()).equals(osum),"original prefix");
@@ -174,6 +180,17 @@ final class OwnedFixtureChunks {
         if(terminal)need(whole.equals(spec.pin),"whole pin");
         if(seed!=null)seed.update(verified.toByteArray());
         return new Receipt(count,tag,stream);
+    }
+    static void copyTerminal(BoundModelJob job,UUID g,BoundModelJob.Spec spec,OutputStream out)throws IOException {
+        inventory(job,true);
+        try(SQLiteDatabase db=connectExisting(job.dir.resolve(NAME))){
+            db.beginTransaction();
+            try{
+                need("ok".equals(DatabaseUtils.stringForQuery(db,"PRAGMA quick_check",null)),"DB integrity");
+                verify(db,g,spec,true,null,out);
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }catch(SQLiteException e){throw new IOException("unreadable terminal fixture",e);}
     }
     static Receipt closed(BoundModelJob job,UUID g,BoundModelJob.Spec s,boolean terminal)throws IOException {
         inventory(job,true);

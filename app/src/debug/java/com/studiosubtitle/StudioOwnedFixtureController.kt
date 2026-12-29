@@ -26,7 +26,7 @@ internal class StudioOwnedFixtureController(
     override val panel = view.asStateFlow()
     private var generation: UUID? = null
     @Volatile private var capture: OwnedFixtureWorker.Capture? = null
-    private enum class Phase { CHECKING, READY, STARTING, RECEIVING, PAUSING, PAUSED, RESUMING, SETTLING, VERIFIED, HELD }
+    private enum class Phase { CHECKING, READY, STARTING, RECEIVING, PAUSING, PAUSED, RESUMING, SETTLING, VERIFIED, STAGED, PUBLISHING, PUBLISHED, RELEASING, SETTLED, HELD }
     private var phase = Phase.CHECKING
     private fun set(next: Phase, heading: String, position: Long?,
                     action: StudioOwnedPanel.Action = StudioOwnedPanel.Action.NONE, issue: String? = null) {
@@ -55,12 +55,20 @@ internal class StudioOwnedFixtureController(
                 if (id == null) {
                     val vacant = ExclusiveTransferSlot.attributes(marker) == null
                     synchronized(lock) {
-                        if (vacant) set(Phase.READY, "Ready to download", 0L, StudioOwnedPanel.Action.START)
+                        if (vacant && worker.canStartClean()) set(Phase.READY, "Ready to download", 0L, StudioOwnedPanel.Action.START)
                         else held()
                     }
                 } else {
-                    val n = worker.inspect(id)
-                    synchronized(lock) { generation = id; observed(n) }
+                    val saved = worker.cold(id)
+                    synchronized(lock) {
+                        generation = id
+                        when (saved.publication) {
+                            OwnedFixturePublication.State.STAGED -> set(Phase.STAGED, "QA candidate staged", saved.count)
+                            OwnedFixturePublication.State.PUBLISHED -> published()
+                            OwnedFixturePublication.State.SETTLED -> settled()
+                            else -> observed(saved.count)
+                        }
+                    }
                 }
             } catch (_: Exception) { synchronized(lock) { held() } }
         }
@@ -161,6 +169,50 @@ internal class StudioOwnedFixtureController(
                 val retained = refusal(id, previous)
                 synchronized(lock) { failed(previous, retained) }
             }
+        }
+    }
+
+    private fun published() = set(Phase.PUBLISHED, "QA fixture published; owner held", total)
+    private fun settled() = set(Phase.SETTLED, "QA fixture settled", total)
+    fun publishFixture() {
+        val id = synchronized(lock) {
+            if (phase != Phase.VERIFIED && phase != Phase.STAGED) return
+            val g = generation ?: return
+            set(Phase.PUBLISHING, "Publishing QA fixture", total)
+            g
+        }
+        scope.launch {
+            try {
+                check(ownerHint() == id)
+                worker.publish(id) {
+                    // A private diagnostic can delay the commit point, never waive a check.
+                    if (prefs.getBoolean("holdBeforeRename", false)) {
+                        synchronized(lock) { set(Phase.PUBLISHING, "QA candidate waiting before rename", total) }
+                        val deadline = android.os.SystemClock.elapsedRealtime() + 120_000
+                        while (prefs.getBoolean("holdBeforeRename", false)) {
+                            if (android.os.SystemClock.elapsedRealtime() >= deadline)
+                                throw java.io.IOException("Unreleased QA pre-rename hold")
+                            Thread.sleep(50)
+                        }
+                    }
+                }
+                synchronized(lock) { published() }
+            } catch (_: Exception) { synchronized(lock) { held() } }
+        }
+    }
+    fun settleFixture() {
+        val id = synchronized(lock) {
+            if (phase != Phase.PUBLISHED) return
+            val g = generation ?: return
+            set(Phase.RELEASING, "Settling QA fixture", total)
+            g
+        }
+        scope.launch {
+            try {
+                check(ownerHint() == id)
+                worker.settle(id)
+                synchronized(lock) { settled() }
+            } catch (_: Exception) { synchronized(lock) { held() } }
         }
     }
 

@@ -31,6 +31,12 @@ internal object StudioOwnedFixtureFactory {
             Text(panel.heading)
             panel.position?.let { Text("Committed: $it / ${panel.total} bytes") }
             panel.issue?.let { Text(it) }
+            if (owned is StudioOwnedFixtureController) when (panel.heading) {
+                "Verified QA model", "QA candidate staged" ->
+                    Button(onClick = owned::publishFixture, enabled = available) { Text("Publish QA fixture") }
+                "QA fixture published; owner held" ->
+                    Button(onClick = owned::settleFixture, enabled = available) { Text("Settle QA fixture") }
+            }
             when (panel.action) {
                 StudioOwnedPanel.Action.START -> Button(onClick = start, enabled = available) { Text("Download selected models") }
                 StudioOwnedPanel.Action.PAUSE -> Button(onClick = owned::pause) { Text("Pause download") }
