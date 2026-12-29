@@ -1,0 +1,21 @@
+package com.studiosubtitle;
+
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+
+/** Test adapter for host-only state-machine checks, never compiled into the Android gate. */
+final class DiscardPlatform {
+    static QaDiscard.Id inspect(Path p,boolean directory)throws IOException{
+        var x=Files.readAttributes(p,"unix:mode,uid,dev,ino,nlink,size",NOFOLLOW_LINKS);
+        int mode=((Number)x.get("mode")).intValue();
+        QaDiscard.need((mode&0170000)==(directory?0040000:0100000) && (mode&077)==0 &&
+            (directory || ((Number)x.get("nlink")).intValue()==1),"wrong host fixture inode");
+        return new QaDiscard.Id(((Number)x.get("dev")).longValue(),((Number)x.get("ino")).longValue(),
+            ((Number)x.get("size")).longValue());
+    }
+    static void verifySealed(Path p,UUID g)throws IOException {
+        QaDiscard.need("host-adapter-only\n".equals(Files.readString(p)),"host fixture DB refused");
+    }
+}

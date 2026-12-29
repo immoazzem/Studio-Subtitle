@@ -20,6 +20,9 @@ final class RetryFile {
     static final long NEED=ScaleChunks.NEED+(9L<<20);
     static final class Budget extends IOException {}
     static void copy(StudioModelAdmission co,UUID owner,long ceiling)throws IOException {
+        copy(co,owner,ceiling,null);
+    }
+    static void copy(StudioModelAdmission co,UUID owner,long ceiling,ScaleFile.Observer observer)throws IOException {
         final var spec=ScaleSeed.SPEC;
         try(var job=co.open(owner,spec)){
             Set<String> want=new HashSet<>(Arrays.asList("writer.lock",ScaleChunks.NAME,ScaleFile.NAME));
@@ -46,9 +49,15 @@ final class RetryFile {
                     try(FileChannel out=FileChannel.open(next,EnumSet.of(CREATE_NEW,WRITE),
                            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))){
                         BoundModelJob.syncDir(job.dir);
+                        final long[] written={0L};
                         ScaleChunks.verifyInto(db,owner,spec,true,chunk->{
                             ByteBuffer buf=ByteBuffer.wrap(chunk);
                             while(buf.hasRemaining())ScaleChunks.need(out.write(buf)>0,"stalled retry output");
+                            written[0]=Math.addExact(written[0],chunk.length);
+                            if(observer!=null && written[0]==(4L<<20)){
+                                out.force(true);
+                                observer.progress(written[0]);
+                            }
                         });
                         ScaleChunks.need(out.size()==spec.total,"retry candidate length");out.force(true);
                     }

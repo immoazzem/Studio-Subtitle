@@ -1,0 +1,17 @@
+    /** Inserted ONLY in an isolated gate's throwaway debug worktree. The slot and writer
+     * locks are the originals. Caller supplies neither file paths nor a release predicate. */
+    void discardRetryFixture(UUID generation, boolean continuation, Step afterFirstUnlink) throws IOException {
+        locked(()->{
+            boolean vacant=attributes(marker)==null;
+            if(vacant)QaDiscard.need(continuation && afterFirstUnlink==null,"no occupied fixture");
+            else requireExact(generation,QaDiscard.SPEC);
+            try(BoundModelJob job=new BoundModelJob(root,generation,QaDiscard.SPEC)){
+                if(vacant){QaDiscard.settled(job,generation);return null;} // idempotent, read-only
+                QaDiscard.discard(job,generation,continuation,afterFirstUnlink);
+                QaDiscard.settled(job,generation); // terminal inventory, not a caller-supplied flag
+                requireExact(generation,QaDiscard.SPEC);
+                Files.delete(marker);syncDirectory();requireVacant();
+            }
+            return null;
+        });
+    }

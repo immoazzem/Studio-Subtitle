@@ -13,7 +13,7 @@ JAVA=Path("app/src/androidTest/java/com/studiosubtitle")
 EXPECTED={JAVA/name for name in (
     "ScaleChunks.java","CheckpointGate.java","ResourceMeter.java","ScaleSeed.java","ScaleFile.java","ScaleJourney.java")}
 EXPECTED.update([Path("app/src/debug/AndroidManifest.xml"),Path("app/src/debug/res/xml/qa_scale_loopback.xml")])
-ALLOWED=("qa/model-sqlite-scale-publication","qa/model-sqlite-interrupted-copy","qa/model-sqlite-retry-transport")
+ALLOWED=("qa/model-sqlite-scale-publication","qa/model-sqlite-interrupted-copy","qa/model-sqlite-retry-transport","qa/model-sqlite-retry-discard")
 
 def check(flag,ref,want):
     with tempfile.TemporaryDirectory() as temp:
@@ -41,6 +41,6 @@ def main():
                      ("true","refs/tags/"+ALLOWED[-1]),("false","refs/heads/"+ALLOWED[-1]),
                      ("","refs/heads/"+ALLOWED[-1])):
         check(flag,ref,False)
-    print("8/8 preparation cases: three exact QA ref inputs generated eight identical overlay files each;",
+    print("9/9 preparation cases: four exact QA ref inputs generated eight identical overlay files each;",
           "main, lookalike, tag, and two non-Actions inputs rejected with zero output; no APK/device tested.")
 if __name__=="__main__": main()
