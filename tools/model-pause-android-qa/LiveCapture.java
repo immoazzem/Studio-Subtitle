@@ -28,6 +28,10 @@ final class LiveCapture implements AutoCloseable {
     }
     static LiveCapture start(Path dir, PrivateCheckpoint.Asset asset, LongConsumer progress) throws IOException {
         PrivateCheckpoint.requireNew(dir, asset);
+        return start(dir,asset,null,progress);
+    }
+    static LiveCapture start(Path dir, PrivateCheckpoint.Asset asset, Path ownedStage, LongConsumer progress) throws IOException {
+        if(ownedStage!=null) PrivateCheckpoint.require(ownedStage.getParent().equals(dir) && Files.isRegularFile(ownedStage,LinkOption.NOFOLLOW_LINKS) && Files.size(ownedStage)==0,"NONEMPTY_STAGE");
         // Asset.parse restricts scheme, address, canonical path and port to this local fixture.
         HttpURLConnection c = (HttpURLConnection)asset.source().toURL().openConnection(Proxy.NO_PROXY);
         c.setRequestMethod("GET"); c.setUseCaches(false); c.setInstanceFollowRedirects(false);
@@ -47,7 +51,7 @@ final class LiveCapture implements AutoCloseable {
                 && types.size()<=1 && (types.isEmpty() || !types.get(0).toLowerCase(Locale.ROOT).startsWith("multipart/")),
                 "INITIAL_HEADERS");
             in=c.getInputStream();
-            Path stage=Files.createFile(dir.resolve(UUID.randomUUID()+".part"),PrivateCheckpoint.PRIVATE);
+            Path stage=ownedStage!=null ? ownedStage : Files.createFile(dir.resolve(UUID.randomUUID()+".part"),PrivateCheckpoint.PRIVATE);
             var live=new LiveCapture(stage,c,in,tags.get(0),asset.total(),progress);
             handedOff=true;
             return live;
@@ -92,11 +96,14 @@ final class LiveCapture implements AutoCloseable {
         }
         if(interrupted) { Thread.currentThread().interrupt(); throw new IOException("join interrupted"); }
     }
-    PrivateCheckpoint.Receipt pause(Path dir, PrivateCheckpoint.Asset asset) throws IOException {
+    PrivateCheckpoint.Receipt stopped(PrivateCheckpoint.Asset asset) throws IOException {
         close();
         if(failure!=null) throw failure;
         PrivateCheckpoint.require(!writerAlive() && !writerOpen(),"WRITER_OPEN");
-        var r=PrivateCheckpoint.paused(asset,stage,originalKey,count,tag);
+        return PrivateCheckpoint.paused(asset,stage,originalKey,count,tag);
+    }
+    PrivateCheckpoint.Receipt pause(Path dir, PrivateCheckpoint.Asset asset) throws IOException {
+        var r=stopped(asset);
         PrivateCheckpoint.publish(dir,r);
         PrivateCheckpoint.require(r.equals(PrivateCheckpoint.read(dir,asset)),"ACK_READBACK");
         return r;

@@ -66,7 +66,10 @@ public class BoundPauseJourney {
         Path tmp=ctx.getNoBackupFilesDir().toPath().resolve("qa-bound-original");byte[] before=Files.readAllBytes(marker);
         Files.move(candidate,tmp);try{
             Files.copy(ctx.getNoBackupFilesDir().toPath().resolve("qa-bound-unrelated.bin"),candidate);
-            assertEquals(route.spec.pin,BoundModelJob.hash(candidate));denied(()->route.release(g));
+            Files.setPosixFilePermissions(candidate,java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            assertEquals(route.spec.pin,BoundModelJob.hash(candidate));
+            try{route.release(g);fail("same-byte replacement released");}
+            catch(IOException expected){assertTrue(expected.getMessage(),expected.getMessage().contains("different candidate inode"));}
             assertArrayEquals(before,Files.readAllBytes(marker));
         }finally{Files.deleteIfExists(candidate);Files.move(tmp,candidate);}
         route.release(g);assertFalse(Files.exists(marker));denied(()->route.resume(g,Long.MAX_VALUE));denied(()->route.release(g));

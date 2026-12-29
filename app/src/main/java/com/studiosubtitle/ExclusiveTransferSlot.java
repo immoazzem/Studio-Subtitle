@@ -57,12 +57,12 @@ public final class ExclusiveTransferSlot {
     void legacy(Step preparingAndEnqueue) throws IOException {
         locked(()->{ requireVacant(); preparingAndEnqueue.run(); return null; });
     }
-    private static byte[] bytes(UUID generation) {
-        return ("STUDIO_MODEL_OWNER 1\n"+generation+"\n").getBytes(StandardCharsets.US_ASCII);
+    private static byte[] bytes(UUID generation, BoundModelJob.Spec model) {
+        return ("STUDIO_MODEL_OWNER 2\n"+model.identity(generation)+"\n").getBytes(StandardCharsets.US_ASCII);
     }
-    private void requireExact(UUID generation) throws IOException {
+    private void requireExact(UUID generation, BoundModelJob.Spec model) throws IOException {
         var a=attributes(marker);
-        byte[] expected=bytes(generation);
+        byte[] expected=bytes(generation,model);
         if(a==null || !a.isRegularFile() || a.size()!=expected.length) throw occupied();
         var data=ByteBuffer.allocate(expected.length);
         try(FileChannel c=FileChannel.open(marker,READ,NOFOLLOW_LINKS)) {
@@ -70,27 +70,36 @@ public final class ExclusiveTransferSlot {
             if(c.size()!=expected.length || !Arrays.equals(data.array(),expected)) throw occupied();
         }
     }
-    UUID claim(Step requireNoLegacy) throws IOException {
+    UUID claim(BoundModelJob.Spec model, Step requireNoLegacy) throws IOException {
         return locked(()->{
             requireVacant(); requireNoLegacy.run();
             UUID generation=UUID.randomUUID();
             // Create the blocker before any future owner's I/O. On any write failure, leave
             // the marker exactly as found: no auto-unlink of possibly acknowledged work.
-            var data=ByteBuffer.wrap(bytes(generation));
+            var data=ByteBuffer.wrap(bytes(generation,model));
             try(FileChannel c=FileChannel.open(marker,CREATE_NEW,WRITE,NOFOLLOW_LINKS)) {
                 while(data.hasRemaining()) c.write(data);
                 c.force(true);
             }
-            syncDirectory(); requireExact(generation);
+            syncDirectory(); requireExact(generation,model);
+            BoundModelJob.initialize(root,generation);
             return generation;
         });
     }
-    /** Caller must prove this generation has no live writer and has reached a verified terminal
-     * state; generation possession alone never suffices. No production worker calls this yet. */
-    void release(UUID generation, Step proveSettled) throws IOException {
+    /** Lock order: admission mutex then a nonblocking permanent per-generation writer lock.
+     * A stale instance cannot begin I/O after another owner releases this exact marker. */
+    BoundModelJob open(UUID generation, BoundModelJob.Spec model) throws IOException {
+        return locked(()->{requireExact(generation,model);return new BoundModelJob(root,generation,model);});
+    }
+    /** No caller-supplied verifier/file/terminal flag. Release reopens the exact, closed
+     * generation and verifies its durable receipt, held prefix and pinned candidate inodes. */
+    void release(UUID generation, BoundModelJob.Spec model) throws IOException {
         locked(()->{
-            requireExact(generation); proveSettled.run(); requireExact(generation);
-            Files.delete(marker); syncDirectory(); requireVacant(); return null;
+            requireExact(generation,model);
+            try(BoundModelJob job=new BoundModelJob(root,generation,model)){
+                job.terminal();requireExact(generation,model);Files.delete(marker);syncDirectory();requireVacant();
+            }
+            return null;
         });
     }
 }

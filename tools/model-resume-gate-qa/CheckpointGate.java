@@ -61,6 +61,10 @@ final class CheckpointGate {
         if (in.read() != -1) throw new Refused(reason);
     }
     static void resume(URI source, Path stage, long offset, long total, String savedTag, byte[] pin) throws IOException {
+        resumeInto(source,stage,offset,total,savedTag,pin,null);
+    }
+    static void resumeInto(URI source,Path stage,long offset,long total,String savedTag,byte[] pin,Path ownedCandidate) throws IOException {
+        if(ownedCandidate!=null && (!stage.getParent().equals(ownedCandidate.getParent()) || !Files.isRegularFile(ownedCandidate,LinkOption.NOFOLLOW_LINKS) || Files.isSameFile(stage,ownedCandidate) || Files.size(ownedCandidate)!=0)) throw new Refused(Reason.CHECKPOINT);
         // Only a fixed, literal loopback host. This diagnostic will not contact a model origin or follow redirects.
         if (!"http".equals(source.getScheme()) || !"127.0.0.1".equals(source.getHost())
                 || source.getPort() <= 0 || source.getUserInfo() != null) throw new Refused(Reason.CHECKPOINT);
@@ -80,21 +84,21 @@ final class CheckpointGate {
 
             // Do not write the acknowledged file on a late short/extra read, bad pin or I/O failure.
             // A private same-directory candidate duplicates the prefix on disk, not in RAM.
-            Path candidate = Files.createTempFile(stage.toAbsolutePath().getParent(), "resume-", ".candidate");
+            Path candidate = ownedCandidate!=null ? ownedCandidate : Files.createTempFile(stage.toAbsolutePath().getParent(), "resume-", ".candidate");
             try {
                 MessageDigest sha;
                 try { sha = MessageDigest.getInstance("SHA-256"); }
                 catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
                 byte[] buffer = new byte[8192];
-                try (OutputStream out = new DigestOutputStream(Files.newOutputStream(candidate), sha)) {
+                try (OutputStream out = new DigestOutputStream(Files.newOutputStream(candidate,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS), sha)) {
                     try (InputStream prefix = Files.newInputStream(stage, LinkOption.NOFOLLOW_LINKS)) {
                         copyExactly(prefix, out, offset, buffer, Reason.CHECKPOINT);
                     }
                     try (InputStream body = c.getInputStream()) { copyExactly(body, out, total-offset, buffer, Reason.LENGTH); }
                 }
                 if (!MessageDigest.isEqual(sha.digest(), pin)) throw new Refused(Reason.PIN);
-                Files.move(candidate, stage, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } finally { Files.deleteIfExists(candidate); }
+                if(ownedCandidate==null) Files.move(candidate, stage, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally { if(ownedCandidate==null)Files.deleteIfExists(candidate); }
         } finally { c.disconnect(); }
     }
 }

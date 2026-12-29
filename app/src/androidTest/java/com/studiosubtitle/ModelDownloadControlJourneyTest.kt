@@ -278,13 +278,9 @@ class ModelDownloadControlJourneyTest {
         }
     }
 
-    // Original 513-byte owner fixture; never included in the application.
     private val exclusiveMarker get() = File(ctx.noBackupFilesDir,"studio-model-owner-v1")
-    private val exclusiveAck get() = File(ctx.filesDir,"qa-exclusive-ack")
-    private fun candidate(token: java.util.UUID) = File(ctx.noBackupFilesDir,"qa-exclusive-" + token + ".bin")
-    private val ownedPin = "62b4a64a2838fe7ab7938515e8124c2a5d5ef8885929f8d10f1c04e251c04fd1"
-    private fun pin(file:File) = java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes())
-        .joinToString("") { "%02x".format(it) }
+    private val boundSpec = BoundModelJob.Spec("qa-owned-original.bin", "http://127.0.0.1:37372/model",24607,
+        "6f9073902d18081233fe8745c5bb0ae12411ab08988e79dbdd74a4913ed49e1b")
     private fun requireHeld(action:()->Unit): String {
         try { action() } catch (e:ExclusiveTransferSlot.Held) { return e.message.orEmpty() }
         throw AssertionError("admitted despite unresolved ownership")
@@ -309,7 +305,7 @@ class ModelDownloadControlJourneyTest {
             try {
                 refusedPipeline(f)
                 val owner=StudioModelAdmission(ctx,dir)
-                requireHeld { owner.acquireOwned() }; requireHeld { owner.release(java.util.UUID.randomUUID()) { error("unexpected verifier") } }
+                requireHeld { owner.acquireOwned(boundSpec) }; requireHeld { owner.release(java.util.UUID.randomUUID(),boundSpec) }
                 assertArrayEquals(unknown,exclusiveMarker.readBytes())
                 log("EXCLUSIVE unknown: actual Pipeline refused; 0 GETs/rows; malformed marker byte-identical")
             } finally {
@@ -324,7 +320,7 @@ class ModelDownloadControlJourneyTest {
             val (first,later)=completedBehindHeldSpeech(f)
             val journal=prefs.all.toMap(); val counts=listOf(f.served("speech"),f.served("vad"))
             val owner=StudioModelAdmission(ctx,dir)
-            val reason=requireHeld { owner.acquireOwned() };assertTrue(reason.contains("existing legacy journal"))
+            val reason=requireHeld { owner.acquireOwned(boundSpec) };assertTrue(reason.contains("existing legacy journal"))
             assertEquals(journal,prefs.all); assertEquals(setOf(first,later),allIds())
             assertFalse(exclusiveMarker.exists());assertEquals(0,f.served("owned"))
             stop();awaitStopped(first,later)
@@ -340,32 +336,32 @@ class ModelDownloadControlJourneyTest {
             val other=dm.enqueue(DownloadManager.Request(Uri.parse("http://127.0.0.1:37371/other")).setDestinationUri(Uri.fromFile(file)))
             try {
                 idle("unjournaled neutral row running") { (row(other)?:0L)>0L }
-                assertTrue(prefs.all.isEmpty()); assertTrue(requireHeld { owner.acquireOwned() }.contains("Android still lists a transfer"))
+                assertTrue(prefs.all.isEmpty()); assertTrue(requireHeld { owner.acquireOwned(boundSpec) }.contains("Android still lists a transfer"))
                 assertTrue(other in allIds());assertFalse(exclusiveMarker.exists())
                 f.limit("other",64)
                 idle("same neutral row successful") { coldRow(other)==(DownloadManager.STATUS_SUCCESSFUL to 4194304L) }
-                assertTrue(requireHeld { owner.acquireOwned() }.contains("Android still lists a transfer"));assertArrayEquals(payload(1),file.readBytes())
+                assertTrue(requireHeld { owner.acquireOwned(boundSpec) }.contains("Android still lists a transfer"));assertArrayEquals(payload(1),file.readBytes())
             } finally { dm.remove(other) }
             idle("test neutral row settled") { allIds().isEmpty() }
             val model=models[0]
             assertTrue(prefs.edit().putLong(model.name,-2).putString("stage:"+model.name,java.util.UUID.randomUUID().toString())
                 .putString("request-source:"+model.name,model.url).commit())
-            val before=prefs.all.toMap(); assertTrue(requireHeld { owner.acquireOwned() }.contains("existing legacy journal"));assertEquals(before,prefs.all)
+            val before=prefs.all.toMap(); assertTrue(requireHeld { owner.acquireOwned(boundSpec) }.contains("existing legacy journal"));assertEquals(before,prefs.all)
             assertTrue(prefs.edit().clear().commit())
             for (heldFile in listOf(File(dir,"qa-orphan.part"),File(dir,".studio-model-restore-qa.partial"),File(ctx.noBackupFilesDir,"studio-parked-download-v1.json.new"))) {
-                heldFile.writeText("qa preserved"); requireHeld { owner.acquireOwned() }
+                heldFile.writeText("qa preserved"); requireHeld { owner.acquireOwned(boundSpec) }
                 assertEquals("qa preserved",heldFile.readText());assertTrue(heldFile.delete())
             }
             val xml=File(ctx.dataDir,"shared_prefs/studio_model_downloads_v1.xml"); val original=xml.readBytes()
             for (s in listOf("<map>", "<map><long name='unknown' value='77'/></map>", "<map>garbage</map>")) {
-                xml.writeText(s); requireHeld { owner.acquireOwned() };assertEquals(s,xml.readText())
+                xml.writeText(s); requireHeld { owner.acquireOwned(boundSpec) };assertEquals(s,xml.readText())
             }
             xml.writeBytes(original)
             assertFalse(exclusiveMarker.exists());assertTrue(prefs.all.isEmpty() && allIds().isEmpty())
             assertEquals(1,f.served("other"));assertEquals(0,f.served("speech")+f.served("vad")+f.served("owned"))
-            val clean=owner.acquireOwned()
-            owner.release(clean) { check(!candidate(clean).exists() && f.served("owned")==0) } // empty/never-started fixture
-            assertFalse(exclusiveMarker.exists())
+            val clean=owner.acquireOwned(boundSpec)
+            try { owner.release(clean,boundSpec);fail("never started transfer released without a terminal receipt") }
+            catch (_:java.io.IOException) { assertTrue(exclusiveMarker.isFile) }
             log("EXCLUSIVE unresolved: running+terminal neutral $other, PREPARING, orphan, parked temp and 3 bad disk journals refused; clean disk inventory then admitted; 0 model GETs")
         }
     }
@@ -375,7 +371,7 @@ class ModelDownloadControlJourneyTest {
             val inspected=java.util.concurrent.CountDownLatch(1); val finish=java.util.concurrent.CountDownLatch(1)
             val winner=java.util.concurrent.FutureTask<java.util.UUID> {
                 // Production inventory and lock, with a deterministic pause after the empty snapshot.
-                owner.slot.claim { owner.requireLegacyIdle();inspected.countDown()
+                owner.slot.claim(boundSpec) { owner.requireLegacyIdle();inspected.countDown()
                     check(finish.await(25,java.util.concurrent.TimeUnit.SECONDS)) }
             }
             thread(isDaemon=true) { winner.run() }
@@ -393,54 +389,26 @@ class ModelDownloadControlJourneyTest {
             log("EXCLUSIVE race: actual Pipeline blocked after owned empty snapshot; owner then committed; 0 GETs")
         } }
     }
-    @Test fun claimOneOfTwoOwnersThenWaitForKill() {
-        requireFixture(); Fixture().use { f ->
-            val start=java.util.concurrent.CountDownLatch(1);val ready=java.util.concurrent.CountDownLatch(2)
-            val attempts=List(2) {
-                java.util.concurrent.FutureTask<java.util.UUID?> {
-                    ready.countDown();check(start.await(5,java.util.concurrent.TimeUnit.SECONDS))
-                    try { StudioModelAdmission(ctx,dir).acquireOwned() } catch (_:ExclusiveTransferSlot.Held) { null }
-                }.also { task->thread(isDaemon=true) { task.run() } }
-            }
-            check(ready.await(5,java.util.concurrent.TimeUnit.SECONDS));start.countDown()
-            val g=attempts.mapNotNull { it.get(8,java.util.concurrent.TimeUnit.SECONDS) }.single()
-            val http=java.net.URL("http://127.0.0.1:37371/owned").openConnection() as java.net.HttpURLConnection
-            http.useCaches=false;http.instanceFollowRedirects=false;http.readTimeout=4000
-            try {
-                check(http.responseCode==200 && http.contentLength==513)
-                http.inputStream.use { input->candidate(g).outputStream().use { out->input.copyTo(out);out.fd.sync() } }
-            } finally {http.disconnect()}
-            check(pin(candidate(g))==ownedPin && f.served("owned")==1 && allIds().isEmpty())
-            val pid=android.os.Process.myPid(); check(exclusiveMarker.readText().contains(g.toString()))
-            exclusiveAck.outputStream().use { out->out.write(("$pid $g").toByteArray());out.fd.sync() }
-            log("EXCLUSIVE owner: two owners, one marker / one 513-byte GET; writer closed, candidate pinned; host kill PID $pid")
-            SystemClock.sleep(85_000);fail("host did not kill the acknowledged process")
-        }
-    }
-    @Test fun coldPipelineRequiresExactVerifiedOwnerRelease() {
+    // Host runs this unchanged UI assertion twice: cold/paused, then verified/unreleased.
+    @Test fun boundOwnerBlocksActualPipeline() {
         launch().use { Fixture().use { f ->
-            val (oldPid,stored)=exclusiveAck.readText().split(" ");val g=java.util.UUID.fromString(stored)
-            check(android.os.Process.myPid()!=oldPid.toInt()); val saved=exclusiveMarker.readBytes()
-            refusedPipeline(f);val owner=StudioModelAdmission(ctx,dir)
-            requireHeld { owner.release(java.util.UUID.randomUUID()) { error("stale release reached verifier") } }
-            try {
-                owner.release(g) { if(pin(candidate(g))!="expected-wrong-pin") throw java.io.IOException("wrong completion pin") }
-                fail("wrong terminal pin released slot")
-            } catch(e:java.io.IOException) { assertEquals("wrong completion pin",e.message) }
-            assertArrayEquals(saved,exclusiveMarker.readBytes()); assertEquals(0,f.served("owned"))
-            // This process is fresh, not the old writer. Require that generation's exact terminal candidate pin.
-            owner.release(g) { check(candidate(g).length()==513L && pin(candidate(g))==ownedPin) }
-            assertFalse(exclusiveMarker.exists())
-            tap("Studio");tap("Pipeline");f.limit("speech",64);f.limit("vad",64);tap("Download selected models")
+            val before=exclusiveMarker.readBytes()
+            refusedPipeline(f)
+            assertArrayEquals(before,exclusiveMarker.readBytes())
+            log("BOUND legacy blocked on real Pipeline; zero selected GETs, Android rows or journal entries")
+        } }
+    }
+    @Test fun boundOwnerReleasedThenActualPipeline() {
+        launch().use { Fixture().use { f ->
+            assertFalse(exclusiveMarker.exists());assertTrue(prefs.all.isEmpty() && allIds().isEmpty())
+            f.limit("speech",64);f.limit("vad",64);tap("Pipeline");tap("Download selected models")
             val vm=(ctx.applicationContext as StudioApplication).studio
-            idle("real verified files after deliberate release",45_000) {
+            idle("both selected artifacts verified after deliberate release",60_000) {
                 !vm.state.value.downloading && noUnfinished() && models.all { File(dir,it.name).isFile }
             }
             models.forEachIndexed { i,m->assertArrayEquals(payload(i),File(dir,m.name).readBytes()) }
-            assertEquals(1,f.served("speech"));assertEquals(1,f.served("vad"));assertEquals(0,f.served("owned"))
-            assertEquals(ownedPin,pin(candidate(g)))
-            log("EXCLUSIVE cold: PID $oldPid -> "+android.os.Process.myPid()+
-                "; stale token and wrong pin retained owner; legacy GETs 0 before/1 each after release; both 4194304-byte files verified")
+            assertEquals(1,f.served("speech"));assertEquals(1,f.served("vad"))
+            log("BOUND legacy admitted after terminal release; exactly one GET each and both original 4194304-byte files read back")
         } }
     }
 

@@ -23,10 +23,11 @@ internal class StudioModelAdmission(private val ctx: Context, private val models
         if (Application.getProcessName()!=ctx.applicationInfo.processName) held("unexpected app process")
     }
     fun legacy(enqueue:()->Unit) { inDefaultProcess();slot.legacy { enqueue() } }
-    fun acquireOwned(): UUID { inDefaultProcess();return slot.claim { requireLegacyIdle() } }
-    fun release(generation:UUID, proveSettled:()->Unit) {
-        inDefaultProcess(); slot.release(generation) { proveSettled() }
+    fun acquireOwned(model:BoundModelJob.Spec): UUID { inDefaultProcess();return slot.claim(model) { requireLegacyIdle() } }
+    fun open(generation:UUID, model:BoundModelJob.Spec):BoundModelJob {
+        inDefaultProcess();return slot.open(generation,model)
     }
+    fun release(generation:UUID, model:BoundModelJob.Spec) { inDefaultProcess();slot.release(generation,model) }
     // Android SharedPreferences can cache a value on a failed commit or parse malformed XML as
     // empty. Refuse old backups and unrecognized disk records; never ask legacy recovery to adopt,
     // clear or reconstruct anything. Missing XML is normal for a new install.

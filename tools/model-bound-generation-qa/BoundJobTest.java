@@ -16,6 +16,7 @@ public final class BoundJobTest {
         var marker=root.resolve("studio-model-owner-v1");byte[] before=Files.readAllBytes(marker);
         Files.write(root.resolve("unrelated.bin"),full); // exact same bytes, not this transfer
         no(()->slot.release(g,s)); no(()->slot.open(UUID.randomUUID(),s)); no(()->slot.open(g,wrong));
+        no(()->slot.open(g,new BoundModelJob.Spec(s.name,"fixture-B",s.total,s.pin)));
         ok(Arrays.equals(before,Files.readAllBytes(marker)));
         Path dir,prefix,candidate;
         try(var j=slot.open(g,s)){
@@ -31,8 +32,11 @@ public final class BoundJobTest {
             no(()->slot.release(g,s)); // even a verified job with a live lease cannot release
         }
         // A pin and correct length at the expected path aren't a writer/candidate identity.
-        Path keep=dir.resolve("temporary-test-keep");Files.move(candidate,keep);Files.copy(root.resolve("unrelated.bin"),candidate);
-        no(()->slot.release(g,s));Files.delete(candidate);Files.move(keep,candidate);
+        Path keep=root.resolve("temporary-test-keep");Files.move(candidate,keep);Files.copy(root.resolve("unrelated.bin"),candidate);
+        Files.setPosixFilePermissions(candidate,java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        try{slot.release(g,s);throw new AssertionError("replaced inode released");}
+        catch(IOException expected){ok(expected.getMessage().contains("different candidate inode"));}
+        Files.delete(candidate);Files.move(keep,candidate);
         ok(Arrays.equals(before,Files.readAllBytes(marker)));
         // Swap two generation receipts with valid checksums for the same pinned representation.
         byte[] oldReceipt=Files.readAllBytes(dir.resolve("receipt"));slot.release(g,s);
@@ -43,6 +47,9 @@ public final class BoundJobTest {
         byte[] good=Files.readAllBytes(newDir.resolve("receipt"));
         Files.write(newDir.resolve("receipt"),oldReceipt);no(()->slot.release(next,s));
         Files.write(newDir.resolve("receipt"),good);slot.release(next,s);ok(Files.notExists(marker));
+        var mismatch=slot.claim(s,()->{});try(var j=slot.open(mismatch,s)){
+            Files.write(j.newPrefix(),new byte[]{99,11});j.pause(2,"\"test\"");Files.write(j.newCandidate(),full);no(j::verified);
+        }no(()->slot.release(mismatch,s));
         System.out.println("PASS real files: decoy and empty; wrong owner/model; BUSY live and terminal; PAUSED; bad candidate; same-byte inode substitution; previous generation and receipt replay; exact verified release and new legacy admission.");
     }
 }
