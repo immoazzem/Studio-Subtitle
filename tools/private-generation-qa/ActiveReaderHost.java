@@ -35,7 +35,7 @@ public final class ActiveReaderHost {
         }
         public void close()throws IOException{h.close();}
     }
-    static Lease open(PrivateGenerations store, UUID job,String mode,Path dir)throws Exception{
+    static PrivateGenerations.ReadLease<Lease> open(PrivateGenerations store, UUID job,String mode,Path dir)throws Exception{
         final Lease[] acquired={null};
         try{return store.openActive(job,(path,size,sha)->{
             Lease lease=new Lease(path,size,sha);acquired[0]=lease;
@@ -52,7 +52,8 @@ public final class ActiveReaderHost {
     public static void main(String[] a)throws Exception{
         Path dir=Path.of(a[0],"store");UUID job=UUID.fromString(a[1]);String mode=a[2];
         var store=new PrivateGenerations(dir,GenerationHost.OLD,GenerationHost.NEW);
-        try(Lease lease=open(store,job,mode,dir)){
+        try(PrivateGenerations.ReadLease<Lease> handle=open(store,job,mode,dir)){
+            Lease lease=handle.value();
             byte[] prefix=lease.read(PREFIX);
             System.out.println("OPEN "+lease.stamp.device+" "+lease.stamp.inode+" "+sha(prefix));System.out.flush();
             if(mode.equals("hold")) require(System.in.read()=='q',"missing release");

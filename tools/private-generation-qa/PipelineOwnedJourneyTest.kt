@@ -583,4 +583,77 @@ class PipelineOwnedJourneyTest {
         readerBarrier("cold-held-$condition")
     }
 
+    private val retireStatus get() = File(ctx.filesDir,"qa-retire-result")
+    private val retireArm get() = File(ctx.filesDir,"qa-retire-arm")
+
+    private fun retire(state: String, arm: Boolean = false) {
+        assertTrue(!retireStatus.exists() || retireStatus.delete())
+        if (retireArm.exists()) assertTrue(retireArm.delete())
+        if (arm) retireArm.outputStream().use { out ->
+            out.write((state+"\n").toByteArray(Charsets.US_ASCII));out.fd.sync()
+        }
+        tap("Retire QA predecessor")
+        waitFor("explicit retirement outcome $state", 25_000) {
+            retireStatus.isFile && retireStatus.readText() == "${Process.myPid()} $state\n"
+        }
+        assertLegacyUntouched()
+    }
+
+    @Test fun retireLiveReaders() {
+        setup(); ensureFreshPid()
+        assertTrue(pref.edit().remove("holdBeforeRename").commit())
+        launcher()
+        generationState("QA candidate staged", "Publish QA fixture")
+        openQaReader("A")
+        readerBarrier("retire-old-held")
+        tap("Publish QA fixture")
+        generationState("QA fixture published; owner held", "Settle QA fixture")
+        tap("Settle QA fixture")
+        generationState("QA fixture settled")
+        retire("BUSY")
+        readerBarrier("retire-busy-old")
+        openQaReader("B")
+        readerBarrier("retire-both-held")
+        retire("BUSY")
+        readerBarrier("retire-busy-both")
+        finishQaReader("A")
+        retire("BUSY")
+        readerBarrier("retire-busy-new")
+        finishQaReader("B")
+        readerBarrier("retire-both-closed")
+        generationState("QA fixture settled")
+    }
+
+    @Test fun retireInterruptedAtBoundary() {
+        setup(); ensureFreshPid(); launcher()
+        generationState("QA fixture settled")
+        val state = requireNotNull(InstrumentationRegistry.getArguments().getString("readerCondition"))
+        assertTrue(state in setOf("INTENT", "UNLINKED", "RETIRED"))
+        retire(state, true)
+        readerBarrier("retire-kill-$state", true)
+    }
+
+    @Test fun retireColdNoAutomaticCleanup() {
+        setup(); ensureFreshPid(); launcher()
+        generationState("QA fixture settled")
+        val state = requireNotNull(InstrumentationRegistry.getArguments().getString("readerCondition"))
+        assertTrue(state in setOf("INTENT", "UNLINKED", "RETIRED"))
+        SystemClock.sleep(1500)
+        readerBarrier("retire-cold-$state")
+        openQaReader("A")
+        readerBarrier("retire-cold-$state-held")
+        finishQaReader("A")
+        readerBarrier("retire-cold-$state-done")
+        generationState("QA fixture settled")
+    }
+
+    @Test fun retireColdUnknownRefuses() {
+        setup(); ensureFreshPid(); launcher()
+        generationState("QA transfer held")
+        retire("REFUSED")
+        val tag = requireNotNull(InstrumentationRegistry.getArguments().getString("readerCondition"))
+        assertTrue(tag in setOf("unknown", "receipt", "copy"))
+        readerBarrier("retire-refused-$tag")
+    }
+
 }

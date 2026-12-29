@@ -16,9 +16,15 @@ import static java.nio.file.StandardOpenOption.*;
 /** One bounded QA model-slot transition. All writers cooperate under the same private-directory
  * lease. Random names and hashes are not authority to adopt a preexisting file. A selected
  * source holds its own origin/writer authority until this method returns. No network,
- * hard links, destructive recovery, production paths or exception-to-rename fallbacks. */
+ * model hard links, implicit cleanup, production paths or exception-to-rename fallbacks. */
 final class PrivateGenerations {
-    enum State { BASE, STAGED, COMMITTED, SETTLED }
+    enum State { BASE, STAGED, COMMITTED, SETTLED, RETIRE_INTENT, RETIRE_UNLINKED, RETIRED }
+    interface CreationStamp { String read(Path path,boolean metadataPair) throws IOException; }
+    interface RetirementBoundary { void reached(State state) throws IOException; }
+    static final class ReadersBusy extends IOException {
+        private static final long serialVersionUID=1L;
+        ReadersBusy(){super("live generation reader; old bytes kept");}
+    }
     interface Source {
         void copy(OutputStream out) throws IOException;
         void recheck() throws IOException;
@@ -39,8 +45,30 @@ final class PrivateGenerations {
     private static final Set<PosixFilePermission> RW=PosixFilePermissions.fromString("rw-------");
     private static final String BASE="PG-BASE-1\n", ACTIVE="PG-ACTIVE-1\n", OP="PG-OP-1\n";
     private final Path dir; private final Pin oldPin,newPin;
+    private final CreationStamp stamps;
+    private static final String READY="retire.ready", INTENT="retire.intent", DONE="retired", WITNESS="retire.witness";
+    private static final String READERS="readers.lock", WRITER="writer.lock", CREATION="base.creation";
+    // Never open and close another descriptor for a locked inode in this JVM: classic POSIX
+    // byte-range locks belong to the process, and an unrelated close can release them.
+    private static final Set<Path> WRITING=java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final Map<Path,ReaderGroup> READING=new HashMap<>();
+    private static final class ReaderGroup {
+        final FileChannel fd; final FileLock lock; int count=1;
+        ReaderGroup(FileChannel fd,FileLock lock){this.fd=fd;this.lock=lock;}
+    }
+    // Linux host default only. Android explicitly supplies its plain app-UID Os.lstat backend.
+    private static String hostStamp(Path p,boolean metadataPair)throws IOException {
+        Map<String,Object> a=Files.readAttributes(p,"unix:dev,ino,ctime,lastModifiedTime,nlink,isRegularFile",NOFOLLOW_LINKS);
+        need(Boolean.TRUE.equals(a.get("isRegularFile"))&&((Number)a.get("nlink")).longValue()==(metadataPair?2:1),"invalid original object");
+        java.time.Instant t=((FileTime)a.get(metadataPair?"lastModifiedTime":"ctime")).toInstant();
+        return a.get("dev")+" "+a.get("ino")+" "+t.getEpochSecond()+" "+t.getNano();
+    }
     PrivateGenerations(Path dir,Pin oldPin,Pin newPin) {
+        this(dir,oldPin,newPin,PrivateGenerations::hostStamp);
+    }
+    PrivateGenerations(Path dir,Pin oldPin,Pin newPin,CreationStamp stamps) {
         this.dir=Objects.requireNonNull(dir).toAbsolutePath().normalize();this.oldPin=Objects.requireNonNull(oldPin);this.newPin=Objects.requireNonNull(newPin);
+        this.stamps=Objects.requireNonNull(stamps);
     }
     private static void need(boolean ok,String why) throws IOException { if(!ok)throw new IOException(why); }
     private static boolean present(Path p) throws IOException {
@@ -122,7 +150,7 @@ final class PrivateGenerations {
     private Set<String> names() throws IOException {
         Set<String> s=new HashSet<>();
         try(DirectoryStream<Path> stream=Files.newDirectoryStream(dir)){
-            for(Path child:stream){need(s.size()<7,"unknown generation inventory");s.add(child.getFileName().toString());}
+            for(Path child:stream){need(s.size()<12,"unknown generation inventory");s.add(child.getFileName().toString());}
         }
         return s;
     }
@@ -131,40 +159,148 @@ final class PrivateGenerations {
         Path p=dir.resolve(ref.object());
         if(hash)pin(p,ref.pin);else {sealed(p);regular(p,ref.pin.size);}
     }
+    private String stamp(Path p)throws IOException {return stamp(p,false);}
+    private String stamp(Path p,boolean metadataPair)throws IOException{
+        String value=stamps.read(p,metadataPair);
+        need(canonicalStamp(value),"missing creation context");return value;
+    }
+    private static boolean canonicalStamp(String x) {
+        if(x==null||!x.matches("(0|[1-9][0-9]{0,18}) [1-9][0-9]{0,18} (0|[1-9][0-9]{0,18}) (0|[1-9][0-9]{0,8})"))return false;
+        try{for(String part:x.split(" "))Long.parseLong(part);return true;}catch(NumberFormatException e){return false;}
+    }
+    private String creation(Ref old)throws IOException {
+        return "PG-CREATION-1\n"+old.line()+stamp(dir.resolve(old.object()))+"\n"+
+            stamp(dir.resolve(READERS))+"\n"+stamp(dir.resolve(WRITER))+"\n";
+    }
+    private void registered(Ref old,boolean hasBody)throws IOException {
+        String[] a=text(dir.resolve(CREATION)).split("\n",-1);
+        need(a.length==6&&a[0].equals("PG-CREATION-1")&&(a[1]+"\n").equals(old.line())&&canonicalStamp(a[2])&&a[5].isEmpty(),"wrong creation receipt");
+        need(a[3].equals(stamp(dir.resolve(READERS)))&&a[4].equals(stamp(dir.resolve(WRITER))),"registered mutex replaced");
+        if(hasBody) need(a[2].equals(stamp(dir.resolve(old.object()))),"not originally registered predecessor");
+    }
+    private void lockShape(String name)throws IOException {
+        Path p=dir.resolve(name);regular(p,0);
+        need(Files.getPosixFilePermissions(p,NOFOLLOW_LINKS).equals(RW),"unknown lock permissions");
+    }
+    private String receipt(UUID job,Ref old,Ref next){
+        return "PG-RETIRE-1\n"+job+"\n"+old.line()+next.line();
+    }
+    private String issuance(UUID job,Ref next)throws IOException{
+        // Capture the successor's original single-link creation stamp and the two-name
+        // receipt's stable inode/mtime immediately after issuing it. Rename changes ctime.
+        return "PG-ISSUANCE-1\n"+job+"\n"+next.line()+stamp(dir.resolve(next.object()))+"\n"+stamp(dir.resolve(WITNESS),true)+"\n";
+    }
+    private void issued(String marker,UUID job,Ref old,Ref next)throws IOException{
+        String expected=receipt(job,old,next);
+        Path p=dir.resolve(marker),w=dir.resolve(WITNESS);
+        // Both names must be regular, sealed, and point to the same live issued metadata inode.
+        // An unrelated file containing every expected byte is still not our issued receipt.
+        need(text(p).equals(expected)&&text(w).equals(expected)&&Files.isSameFile(p,w)&&
+            text(dir.resolve("retire.issuance")).equals(issuance(job,next)),"unissued retirement receipt or successor");
+    }
     private Observed observe(UUID job,boolean hashActive) throws IOException {
         Set<String> s=names();
         String bo=text(dir.resolve("base.owner"));need(bo.startsWith(BASE),"base receipt absent");
         Ref base=ref(bo.substring(BASE.length()),oldPin);
-        Set<String> expected=new HashSet<>(Arrays.asList("writer.lock","base.owner","active",base.object()));
-        regular(dir.resolve("writer.lock"),0);
+        Set<String> expected=new HashSet<>(Arrays.asList(WRITER,READERS,CREATION,"base.owner","active"));
+        lockShape(WRITER);lockShape(READERS);
         final String active=text(dir.resolve("active"));
         boolean pending=s.contains("operation"),settled=s.contains("settled");
         if(!pending&&!settled){
+            expected.add(base.object());
             need(s.equals(expected) && active.equals(ACTIVE+base.line()),"unregistered private inventory or predecessor");
-            validateObject(base,hashActive);return new Observed(State.BASE,base,null);
+            registered(base,true);validateObject(base,hashActive);return new Observed(State.BASE,base,null);
         }
         need(job!=null && pending!=settled,"ambiguous transaction authority");
         String journal=settled?"settled":"operation";
         String prefix=OP+job+"\n"+base.line(),op=text(dir.resolve(journal));
         need(op.startsWith(prefix),"foreign operation receipt");
         Ref next=ref(op.substring(prefix.length()),newPin);
-        need(!next.id.equals(base.id),"generation reused");expected.add(journal);expected.add(next.object());
+        need(!next.id.equals(base.id),"generation reused");expected.add(journal);expected.add(next.object());expected.add(WITNESS);expected.add("retire.issuance");
         boolean staged=active.equals(ACTIVE+base.line());
         if(staged){need(!settled,"old pointer already settled");expected.add("pointer.next");}
         else need(active.equals(ACTIVE+next.line()),"unknown active pointer");
+        boolean hasBase=s.contains(base.object());
+        String marker=s.contains(DONE)?DONE:s.contains(INTENT)?INTENT:READY;
+        expected.add(marker);
+        if(hasBase)expected.add(base.object());
         need(s.equals(expected),"unknown or incomplete generation inventory");
+        issued(marker,job,base,next);
+        State state;
+        if(marker.equals(READY)){
+            need(hasBase,"unregistered missing predecessor");
+            state=settled?State.SETTLED:staged?State.STAGED:State.COMMITTED;
+        }else{
+            need(settled&&!staged,"retirement has no settled successor");
+            if(marker.equals(DONE)){need(!hasBase,"retired name occupied");state=State.RETIRED;}
+            else state=hasBase?State.RETIRE_INTENT:State.RETIRE_UNLINKED;
+        }
+        registered(base,hasBase);
         if(staged)need(text(dir.resolve("pointer.next")).equals(ACTIVE+next.line()),"wrong pending pointer");
-        validateObject(base,hashActive||!staged);validateObject(next,hashActive||staged);
-        return new Observed(settled?State.SETTLED:staged?State.STAGED:State.COMMITTED,base,next);
+        if(hasBase)validateObject(base,hashActive||!staged);
+        validateObject(next,hashActive||staged);
+        return new Observed(state,base,next);
     }
     private interface Locked<T>{T run() throws IOException;}
     private <T> T locked(Locked<T> body) throws IOException {
-        directory(dir);Path lock=dir.resolve("writer.lock");regular(lock,0);
+        directory(dir);Path lock=dir.resolve(WRITER);lockShape(WRITER);
+        // A second same-process descriptor must not drop the first process lock on close.
+        need(WRITING.add(dir),"writer busy");
         try(FileChannel ch=FileChannel.open(lock,WRITE,NOFOLLOW_LINKS)){
             FileLock got;
             try{got=ch.tryLock();}catch(OverlappingFileLockException e){throw new IOException("writer busy");}
             need(got!=null,"writer busy");
             try(FileLock lease=got){need(lease.isValid(),"invalid writer lease");return body.run();}
+        }finally{WRITING.remove(dir);}
+    }
+    private Closeable holdReader()throws IOException {
+        synchronized(READING){
+            ReaderGroup g=READING.get(dir);
+            if(g==null){
+                FileChannel fd=FileChannel.open(dir.resolve(READERS),READ,NOFOLLOW_LINKS);
+                try{
+                    FileLock lock=fd.tryLock(0,Long.MAX_VALUE,true);
+                    need(lock!=null&&lock.isShared(),"exclusive retirement in progress");
+                    g=new ReaderGroup(fd,lock);READING.put(dir,g);
+                }catch(IOException|RuntimeException|Error e){try{fd.close();}catch(IOException f){e.addSuppressed(f);}throw e;}
+            }else{
+                need(g.lock.isValid()&&g.count>0,"invalid reader group");
+                g.count=Math.addExact(g.count,1);
+            }
+            final ReaderGroup group=g;
+            return new Closeable(){boolean closed;
+                public void close()throws IOException{
+                    synchronized(READING){
+                        if(closed)return;
+                        need(READING.get(dir)==group&&group.count>0,"reader accounting changed");closed=true;
+                        if(--group.count==0){
+                            try{group.lock.release();group.fd.close();READING.remove(dir);}
+                            catch(IOException e){throw new IOException("cannot release reader group safely",e);}
+                        }
+                    }
+                }
+            };
+        }
+    }
+    private Closeable noReaders()throws IOException {
+        synchronized(READING){
+            if(READING.containsKey(dir))throw new ReadersBusy();
+            FileChannel fd=FileChannel.open(dir.resolve(READERS),READ,WRITE,NOFOLLOW_LINKS);
+            try{
+                FileLock lock=fd.tryLock();
+                if(lock==null)throw new ReadersBusy();
+                return ()->{try{lock.release();}finally{fd.close();}};
+            }catch(IOException|RuntimeException|Error e){try{fd.close();}catch(IOException f){e.addSuppressed(f);}throw e;}
+        }
+    }
+    static final class ReadLease<T extends Closeable> implements Closeable {
+        private final T value; private final Closeable guard; private boolean closed;
+        ReadLease(T value,Closeable guard){this.value=value;this.guard=guard;}
+        T value(){return value;}
+        public synchronized void close()throws IOException {
+            if(closed)return;
+            // If the descriptor cannot be closed, never claim that the reader is gone.
+            value.close();guard.close();closed=true;
         }
     }
     private static Ref active(Observed o) {
@@ -173,24 +309,30 @@ final class PrivateGenerations {
     /** The selection linearizes under the same cooperative writer lock as publication.
      * Hash inactive objects independently; the trusted opener hashes the selected object on
      * the one retained descriptor. The lock is released before the consumer works, and this
-     * bounded store has no predecessor-deletion path, even after settlement. */
-    <T extends Closeable> T openActive(UUID job,Opener<T> acquire)throws IOException {
+     * read lease blocks explicit retirement until the caller releases its descriptor. */
+    <T extends Closeable> ReadLease<T> openActive(UUID job,Opener<T> acquire)throws IOException {
         Objects.requireNonNull(job);Objects.requireNonNull(acquire);
-        final class Handoff { T value; }
-        Handoff result=new Handoff();
-        try {
-            return locked(()->{
-                Observed before=observe(job,false);Ref selected=active(before);
-                result.value=acquire.open(dir.resolve(selected.object()),selected.pin.size,selected.pin.hex);
-                need(result.value!=null,"no verified read handle");
+        final class Handoff {ReadLease<T> value;}
+        Handoff handoff=new Handoff();
+        try {return locked(()->{
+            Observed before=observe(job,false);Ref selected=active(before);
+            Closeable guard=holdReader();T value=null;
+            try {
+                value=acquire.open(dir.resolve(selected.object()),selected.pin.size,selected.pin.hex);
+                need(value!=null,"no verified read handle");
                 Observed after=observe(job,false);
                 need(before.state==after.state&&before.old.line().equals(after.old.line())&&
                     Objects.equals(before.next==null?null:before.next.line(),after.next==null?null:after.next.line())&&
                     selected.line().equals(active(after).line()),"active generation changed during acquisition");
-                return result.value;
-            });
-        }catch(IOException|RuntimeException|Error e){
-            if(result.value!=null)try{result.value.close();}catch(IOException|RuntimeException close){e.addSuppressed(close);}
+                handoff.value=new ReadLease<>(value,guard);return handoff.value;
+            }catch(IOException|RuntimeException|Error e){
+                try{if(value!=null)value.close();guard.close();}catch(IOException|RuntimeException f){e.addSuppressed(f);}
+                throw e;
+            }
+        });}catch(IOException|RuntimeException|Error e){
+            // A filesystem failure releasing the writer fence after acquisition must not
+            // silently discard a successfully created lease.
+            if(handoff.value!=null)try{handoff.value.close();}catch(IOException|RuntimeException f){e.addSuppressed(f);}
             throw e;
         }
     }
@@ -224,10 +366,12 @@ final class PrivateGenerations {
         }
         Path parent=dir.getParent();directory(parent);room(parent,ceiling,oldPin.size);source.recheck();
         Files.createDirectory(dir,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));syncDir(parent);
-        try(FileChannel ch=fresh(dir.resolve("writer.lock"))){ch.force(true);}syncDir(dir);
+        try(FileChannel ch=fresh(dir.resolve(WRITER))){ch.force(true);}
+        try(FileChannel ch=fresh(dir.resolve(READERS))){ch.force(true);}syncDir(dir);
         locked(()->{
-            need(names().equals(Collections.singleton("writer.lock")),"not explicitly created empty store");
+            need(names().equals(new HashSet<>(Arrays.asList(WRITER,READERS))),"not explicitly created empty store");
             Ref first=new Ref(UUID.randomUUID(),oldPin);object(first,source);
+            immutableText(dir.resolve(CREATION),creation(first));
             immutableText(dir.resolve("base.owner"),BASE+first.line());
             immutableText(dir.resolve("bootstrap.next"),ACTIVE+first.line());syncDir(dir);
             source.recheck();room(dir,ceiling,0);
@@ -242,13 +386,16 @@ final class PrivateGenerations {
         Objects.requireNonNull(job);Objects.requireNonNull(source);Objects.requireNonNull(beforePointer);
         return locked(()->{
             Observed initial=observe(job);
-            if(initial.state==State.SETTLED||initial.state==State.COMMITTED)return initial.state;
+            if(initial.state!=State.BASE&&initial.state!=State.STAGED)return initial.state;
             source.recheck();room(dir,ceiling,initial.state==State.BASE?newPin.size:0L);
             if(initial.state==State.BASE){
                 Ref next=new Ref(UUID.randomUUID(),newPin);
                 need(!initial.old.id.equals(next.id),"random generation collision");
                 object(next,source);
                 immutableText(dir.resolve("operation"),OP+job+"\n"+initial.old.line()+next.line());
+                immutableText(dir.resolve(READY),receipt(job,initial.old,next));
+                Files.createLink(dir.resolve(WITNESS),dir.resolve(READY));
+                immutableText(dir.resolve("retire.issuance"),issuance(job,next));
                 immutableText(dir.resolve("pointer.next"),ACTIVE+next.line());syncDir(dir);
             }
             need(observe(job).state==State.STAGED,"stage not pinned");beforePointer.run();
@@ -256,6 +403,43 @@ final class PrivateGenerations {
             source.recheck(); // terminal SQLite or selected legacy authority still held by caller
             Files.move(dir.resolve("pointer.next"),dir.resolve("active"),ATOMIC_MOVE,REPLACE_EXISTING);syncDir(dir);
             State result=observe(job).state;need(result==State.COMMITTED,"pointer commit unverified");return result;
+        });
+    }
+    /** The only destructive route. Caller opts in on every cold continuation. Under cooperative
+     * admission, archived terminal authority, slot writer and exclusive reader lock, advance only
+     * an issued marker. Never derive a deletion path from user input or discover candidates by scan.
+     * A process death only drops kernel locks; cold observe/open never move, delete or publish. */
+    State retire(UUID job,Check authority,RetirementBoundary boundary)throws IOException {
+        Objects.requireNonNull(job);Objects.requireNonNull(authority);Objects.requireNonNull(boundary);
+        return locked(()->{
+            Observed start=observe(job);
+            need(start.state==State.SETTLED||start.state==State.RETIRE_INTENT||
+                start.state==State.RETIRE_UNLINKED||start.state==State.RETIRED,"no settled successor");
+            if(start.state==State.RETIRED){authority.run();return State.RETIRED;}
+            try(Closeable guard=noReaders()){
+                // Referencing guard makes the lifetime explicit, also for strict javac resource lint.
+                need(guard!=null,"missing retirement exclusivity");
+                State current=start.state;
+                if(current==State.SETTLED){
+                    authority.run();need(observe(job).state==State.SETTLED,"settlement changed");
+                    Files.move(dir.resolve(READY),dir.resolve(INTENT),ATOMIC_MOVE);syncDir(dir);
+                    current=observe(job).state;need(current==State.RETIRE_INTENT,"intent not durable");boundary.reached(current);
+                }
+                if(current==State.RETIRE_INTENT){
+                    authority.run();Observed verified=observe(job);
+                    need(verified.state==State.RETIRE_INTENT&&verified.old.id.equals(start.old.id)&&
+                        verified.next.id.equals(start.next.id)&&!verified.old.id.equals(active(verified).id),"unregistered cleanup target");
+                    // The canonical registered old name is the only path ever removed.
+                    Files.delete(dir.resolve(verified.old.object()));syncDir(dir);
+                    current=observe(job).state;need(current==State.RETIRE_UNLINKED,"target not unlinked");boundary.reached(current);
+                }
+                if(current==State.RETIRE_UNLINKED){
+                    authority.run();need(observe(job).state==State.RETIRE_UNLINKED,"unlinked state changed");
+                    Files.move(dir.resolve(INTENT),dir.resolve(DONE),ATOMIC_MOVE);syncDir(dir);
+                    current=observe(job).state;need(current==State.RETIRED,"retirement not committed");boundary.reached(current);
+                }
+                return current;
+            }
         });
     }
     State settle(UUID job)throws IOException{

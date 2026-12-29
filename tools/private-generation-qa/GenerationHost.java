@@ -32,7 +32,19 @@ public final class GenerationHost {
             if(op.equals("base")){store.bootstrap(src,ceiling);System.out.println("BASE");}
             else if(op.equals("read"))System.out.println(store.inspect(job));
             else if(op.equals("settle"))System.out.println(store.settle(job));
-            else if(op.equals("publish")){
+            else if(op.equals("retire")){
+                int[] checks={0};
+                System.out.println(store.retire(job,()->{
+                    int call=++checks[0];
+                    // At fresh entry, deny-intent blocks check 1; deny-unlink blocks the
+                    // second transition, etc. Cold continuation starts at its prior state.
+                    boolean ready=Files.exists(root.resolve("store/retire.ready"));
+                    boolean done=Files.exists(root.resolve("store/retired"));
+                    Path old=root.resolve("store/g-"+Files.readAllLines(root.resolve("store/base.owner")).get(1).split(" ")[0]+".bin");
+                    if((ready&&mode.equals("deny-intent"))||(!ready&&!done&&Files.exists(old)&&mode.equals("deny-unlink"))||
+                        (!ready&&!done&&!Files.exists(old)&&mode.equals("deny-finalize")))throw new IOException("external authority withheld at boundary "+call);
+                },state->{if(mode.equals(state.name())) waitHere(state.name());}));
+            } else if(op.equals("publish")){
                 PrivateGenerations.State state=store.publish(job,src,ceiling,()->{
                     if(mode.equals("stage"))waitHere("BEFORE_POINTER");
                 });

@@ -64,13 +64,17 @@ class ActiveReaderTest(GenerationTest):
         ptr=self.store/"active";ptr.chmod(0o600);ptr.write_bytes(b"PG-ACTIVE-1\ninvalid\n");ptr.chmod(0o400)
         before=self.snap();self.read();self.assertEqual(before,self.snap())
     def test_both_bad_bodies_rejected_without_fallback(self):
-        self.runop("base");self.runop("publish");self.read(BODY)
+        import shutil
         for body in (BODY,OLD):
-            path=next(p for p in self.store.glob("g-*.bin") if p.read_bytes()==body)
-            path.chmod(0o600);path.write_bytes(b"X"*len(body));path.chmod(0o400)
-            before=self.snap();self.read();self.assertEqual(before,self.snap())
-            path.chmod(0o600);path.write_bytes(body);path.chmod(0o400)
-        self.read(BODY)
+            with self.subTest(original=sha(body)):
+                if self.store.exists():shutil.rmtree(self.store) # generated private fixture only
+                self.runop("base");self.runop("publish");self.read(BODY)
+                path=next(p for p in self.store.glob("g-*.bin") if p.read_bytes()==body)
+                path.chmod(0o600);path.write_bytes(b"X"*len(body));path.chmod(0o400)
+                before=self.snap();self.read();self.assertEqual(before,self.snap())
+                path.chmod(0o600);path.write_bytes(body);path.chmod(0o400)
+                # Restoring the bytes does not restore the original creation stamp.
+                before=self.snap();self.read();self.assertEqual(before,self.snap())
     def test_post_acquire_unknown_inventory_closes_real_descriptor(self):
         self.runop("base");before=self.snap();r=self.read(mode="decoy");self.assertIn("unregistered private inventory",r.stdout)
         self.assertIn("unknown",self.snap());(self.store/"unknown").unlink();self.assertEqual(before,self.snap())

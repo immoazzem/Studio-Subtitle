@@ -51,7 +51,15 @@ final class OwnedFixturePublication {
     private static Path archive(Path root,UUID g){return root.resolve("studio-private-settled-"+g);}
     private static PrivateGenerations store(Path root)throws IOException{
         return new PrivateGenerations(root.resolve(DIR),
-            new PrivateGenerations.Pin(SIZE,OLD),new PrivateGenerations.Pin(SIZE,NEW));
+            new PrivateGenerations.Pin(SIZE,OLD),new PrivateGenerations.Pin(SIZE,NEW),OwnedFixturePublication::creationStamp);
+    }
+    private static String creationStamp(Path p,boolean metadataPair)throws IOException{
+        try{
+            android.system.StructStat stat=android.system.Os.lstat(p.toString());
+            require(android.system.OsConstants.S_ISREG(stat.st_mode)&&stat.st_nlink==(metadataPair?2:1),"invalid private creation inode");
+            android.system.StructTimespec time=metadataPair?stat.st_mtim:stat.st_ctim;
+            return stat.st_dev+" "+stat.st_ino+" "+time.tv_sec+" "+time.tv_nsec;
+        }catch(android.system.ErrnoException e){throw new IOException("private creation stamp unavailable",e);}
     }
     private static boolean exists(Path p)throws IOException{return ExclusiveTransferSlot.attributes(p)!=null;}
     private static byte[] marker(UUID g){
@@ -87,7 +95,7 @@ final class OwnedFixturePublication {
         if(archived) require(NEW.equals(digest)&&exists(root.resolve(DIR).resolve("settled")),"premature archive for active reader");
         markerPin(live?owner(root):archive(root,g),g);
     }
-    static <T extends Closeable> T acquireReader(Path root,UUID g,PrivateGenerations.Opener<T> acquire)throws IOException{
+    static <T extends Closeable> PrivateGenerations.ReadLease<T> acquireReader(Path root,UUID g,PrivateGenerations.Opener<T> acquire)throws IOException{
         Objects.requireNonNull(g);Objects.requireNonNull(acquire);
         return store(root).openActive(g,(path,size,digest)->{
             readerOwner(root,g,digest);
@@ -128,6 +136,12 @@ final class OwnedFixturePublication {
                 require(live||archived,"settled external owner receipt missing");
                 markerPin(live?owner(root):archive(root,g),g);
                 return live?State.PUBLISHED:State.SETTLED;
+            case RETIRE_INTENT:
+            case RETIRE_UNLINKED:
+            case RETIRED:
+                require(!live&&archived,"retirement without settled archive");
+                markerPin(archive(root,g),g);
+                return State.SETTLED;
             default: throw new IOException("unknown local state");
         }
     }
@@ -154,6 +168,34 @@ final class OwnedFixturePublication {
             trace.at(Step.FINAL_VERIFY);
             require(s==PrivateGenerations.State.COMMITTED&&state(root,g)==State.PUBLISHED,"pointer commit not independently verified");
         }catch(IOException|RuntimeException e){trace.refusal(e);throw e;}
+    }
+    /** Explicit debug retirement only: hold admission vacant, then the original terminal SQLite
+     * writer lease, then the private store writer lease. No reader or cold reopen invokes it. */
+    static void retire(Path root,UUID g,PrivateGenerations.RetirementBoundary boundary)throws IOException{
+        Objects.requireNonNull(g);Objects.requireNonNull(boundary);
+        new ExclusiveTransferSlot(root).legacy(()->{
+            require(!exists(owner(root)), "unsettled model owner");
+            Path receipt=archive(root,g);
+            markerPin(receipt,g);
+            String archiveStamp=creationStamp(receipt,false);
+            try(BoundModelJob j=new BoundModelJob(root,g,OwnedFixtureWorker.SPEC)){
+                Path sqlite=j.dir.resolve(OwnedFixtureChunks.NAME);
+                String dbStamp=creationStamp(sqlite,false);
+                long dbSize=Files.readAttributes(sqlite,BasicFileAttributes.class,NOFOLLOW_LINKS).size();
+                PrivateGenerations.Check verify=()->{
+                    require(!exists(owner(root)),"unexpected live owner");
+                    markerPin(receipt,g);
+                    require(archiveStamp.equals(creationStamp(receipt,false)),"archived owner replaced");
+                    OwnedFixtureChunks.closed(j,g,OwnedFixtureWorker.SPEC,true);
+                    require(dbStamp.equals(creationStamp(sqlite,false))&&
+                        dbSize==Files.readAttributes(sqlite,BasicFileAttributes.class,NOFOLLOW_LINKS).size(),
+                        "terminal SQLite replaced");
+                };
+                verify.run();
+                store(root).retire(g,verify,boundary);
+                verify.run();
+            }
+        });
     }
     /** Caller holds admission and the original SQLite generation writer lease.
      * First persist local settlement, then release existing external owner by

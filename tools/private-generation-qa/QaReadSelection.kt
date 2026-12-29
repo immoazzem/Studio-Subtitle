@@ -33,7 +33,7 @@ internal class QaReadSelection(private val ctx: Context, private val job: UUID) 
     }
     private var fd: ParcelFileDescriptor? = null
     private var digest: String? = null
-    fun <T : Closeable> acquire(opener: PrivateGenerations.Opener<T>): T =
+    fun <T : Closeable> acquire(opener: PrivateGenerations.Opener<T>): PrivateGenerations.ReadLease<T> =
         OwnedFixturePublication.acquireReader(ctx.noBackupFilesDir.toPath(),job,opener)
     fun bind(held: ParcelFileDescriptor, pin: String) {
         check(fd == null && (pin == OwnedFixturePublication.OLD || pin == OwnedFixturePublication.NEW))

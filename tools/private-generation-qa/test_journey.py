@@ -22,17 +22,31 @@ class ObserverControls(unittest.TestCase):
         self.store.mkdir(parents=True)
         self.patchers = [
             patch.object(j,"record",self.record),
+            patch.object(j,"creation_stamp",self.creation_stamp),
             patch.object(j,"entries",lambda p:{x.name for x in (self.root/p).iterdir()}),
             patch.object(j,"absent",lambda p:self.assertFalse((self.root/p).exists()))
         ]
         for p in self.patchers:
             p.start(); self.addCleanup(p.stop)
         self.write("writer.lock", b"")
+        self.write("readers.lock", b"")
         self.write("base.owner", b"PG-BASE-1\n"+OLDREF)
         self.write("active", b"PG-ACTIVE-1\n"+OLDREF)
         self.write(j.path_for(OLDREF),j.OLD)
+        (self.store/j.path_for(OLDREF)).chmod(0o400)
+        (self.store/"readers.lock").chmod(0o600)
+        (self.store/"writer.lock").chmod(0o600)
+        def stamp(name):
+            st=(self.store/name).stat()
+            return f"{st.st_dev} {st.st_ino} {st.st_ctime_ns//10**9} {st.st_ctime_ns%10**9}\n".encode()
+        self.write("base.creation",b"PG-CREATION-1\n"+OLDREF+b"".join(map(stamp,(j.path_for(OLDREF),"readers.lock","writer.lock"))))
+        (self.store/"base.creation").chmod(0o400)
         self.oldref,self.base,self.initial=j.base_snapshot()
         self.assertEqual(OLDREF,self.oldref)
+    def creation_stamp(self,path,modtime=False):
+        st=(self.root/path).stat()
+        ns=st.st_mtime_ns if modtime else st.st_ctime_ns
+        return st.st_dev,st.st_ino,ns//10**9,ns%10**9
     def record(self,path,cap=j.CAP):
         p=self.root/path
         st=p.lstat()
@@ -43,8 +57,16 @@ class ObserverControls(unittest.TestCase):
         (self.store/name).write_bytes(data)
     def stage(self):
         self.write(j.path_for(NEWREF),j.BODY)
+        (self.store/j.path_for(NEWREF)).chmod(0o400)
         self.write("operation",b"PG-OP-1\n"+JOB.encode()+b"\n"+OLDREF+NEWREF)
         self.write("pointer.next",b"PG-ACTIVE-1\n"+NEWREF)
+        self.write("retire.ready",b"PG-RETIRE-1\n"+JOB.encode()+b"\n"+OLDREF+NEWREF)
+        (self.store/"retire.ready").chmod(0o400)
+        os.link(self.store/"retire.ready",self.store/"retire.witness")
+        def stamp(name,modtime):
+            return (" ".join(map(str,self.creation_stamp(j.DIR+"/"+name,modtime)))+"\n").encode()
+        self.write("retire.issuance",b"PG-ISSUANCE-1\n"+JOB.encode()+b"\n"+NEWREF+stamp(j.path_for(NEWREF),False)+stamp("retire.ready",True))
+        (self.store/"retire.issuance").chmod(0o400)
     def observe(self,phase="staged",staged=None):
         return j.phases(JOB,self.oldref,self.base,self.initial,phase,staged)
     def commit(self):
@@ -67,10 +89,12 @@ class ObserverControls(unittest.TestCase):
         self.stage();self.write("qa-unowned-decoy",b"")
         with self.assertRaises(AssertionError):self.observe()
     def test_corrupt_equal_length_candidate_rejected(self):
-        self.stage();self.write(j.path_for(NEWREF),bytes([j.BODY[0]^1])+j.BODY[1:])
+        self.stage();path=self.store/j.path_for(NEWREF);path.chmod(0o600)
+        self.write(j.path_for(NEWREF),bytes([j.BODY[0]^1])+j.BODY[1:]);path.chmod(0o400)
         with self.assertRaises(AssertionError):self.observe()
     def test_changed_old_bytes_rejected(self):
-        self.stage();self.write(j.path_for(OLDREF),b"X"*j.TOTAL)
+        self.stage();old=self.store/j.path_for(OLDREF);old.chmod(0o600)
+        self.write(j.path_for(OLDREF),b"X"*j.TOTAL);old.chmod(0o400)
         with self.assertRaises(AssertionError):self.observe()
     def test_same_candidate_bytes_wrong_inode_rejected(self):
         self.stage();stage=self.observe()

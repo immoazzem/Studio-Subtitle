@@ -46,20 +46,59 @@ class File(NamedTuple):
     body: bytes
     identity: tuple[int, int, int, int, int, str]
 
-def record(path, cap=CAP):
+def record(path, cap=CAP, links=None):
+    expected_links = links if links is not None else (2 if path.rsplit("/",1)[-1] in ("retire.ready","retire.intent","retired","retire.witness") else 1)
     """Bound reads and verify a regular file's stable independent identity before/after."""
     def identity():
         out = adb("stat", "-c", "%f:%d:%i:%s:%h:%Y", path, timeout=10).stdout.strip()
         m = re.fullmatch(r"([a-fA-F0-9]+):(\d+):(\d+):(\d+):(\d+):([0-9]+)", out)
         assert m, path
         mode, dev, ino, size, links = int(m[1],16), *(int(x) for x in m.groups()[1:5])
-        assert stat.S_ISREG(mode) and 0 <= size <= cap and links == 1
+        assert stat.S_ISREG(mode) and 0 <= size <= cap and links == expected_links
         return mode, dev, ino, size, links, m[6]
     before = identity()
     r = subprocess.run(["adb", "shell", "-T", "run-as", cold.PACKAGE, "head", "-c", str(cap+1), path],
                        capture_output=True, timeout=15, check=True)
     assert not r.stderr and len(r.stdout) == before[3] <= cap and identity() == before
     return File(r.stdout, before)
+
+def creation_stamp(path,modtime=False):
+    """Toybox human time includes nanoseconds; capital escape gives epoch seconds."""
+    raw=adb("stat","-c","%d:%i:%Y:%y" if modtime else "%d:%i:%Z:%z",path,timeout=10).stdout.strip()
+    m=re.fullmatch(r"([0-9]+):([1-9][0-9]*):([0-9]+):[^\n]+[.]([0-9]{9})(?: ?(?:[+-][0-9]{4}|[+-][0-9]{2}:[0-9]{2}|[A-Z]+))?",raw)
+    assert m, "no exact device change stamp: "+raw
+    return tuple(map(int,m.groups()))
+
+
+def verify_creation(base,oldref,old_present=True):
+    name=path_for(oldref)
+    creation=base["base.creation"]
+    prefix=b"PG-CREATION-1\n"+oldref
+    assert creation.body.startswith(prefix) and stat.S_IMODE(creation.identity[0])==0o400
+    stamps=creation.body.removeprefix(prefix).splitlines(keepends=True)
+    assert len(stamps)==3
+    for index,(line,key) in enumerate(zip(stamps,(name,"readers.lock","writer.lock"))):
+        m=re.fullmatch(rb"(0|[1-9][0-9]*) ([1-9][0-9]*) (0|[1-9][0-9]*) (0|[1-9][0-9]*)\n",line)
+        assert m and int(m[4])<1_000_000_000
+        if index==0 and not old_present: continue
+        registered=base[key]
+        assert stat.S_IMODE(registered.identity[0])==(0o400 if index==0 else 0o600)
+        assert tuple(map(int,m.groups()[:2]))==registered.identity[1:3]
+        assert tuple(map(int,m.groups()))==creation_stamp(DIR+"/"+key), "different creation/lock identity: "+key
+
+
+def verify_issuance(job,newref,issuance,candidate,witness):
+    prefix=b"PG-ISSUANCE-1\n"+job.encode("ascii")+b"\n"+newref
+    assert issuance.body.startswith(prefix) and stat.S_IMODE(issuance.identity[0])==0o400 and issuance.identity[4]==1
+    lines=issuance.body.removeprefix(prefix).splitlines(keepends=True)
+    assert len(lines)==2
+    for idx,(line,actual,key) in enumerate(zip(lines,(candidate,witness),(path_for(newref),"retire.witness"))):
+        m=re.fullmatch(rb"(0|[1-9][0-9]*) ([1-9][0-9]*) (0|[1-9][0-9]*) (0|[1-9][0-9]*)\n",line)
+        assert m and int(m[4])<1_000_000_000
+        assert stat.S_IMODE(actual.identity[0])==0o400 and actual.identity[4]==idx+1
+        assert tuple(map(int,m.groups()[:2]))==actual.identity[1:3]
+        assert tuple(map(int,m.groups()))==creation_stamp(DIR+"/"+key,bool(idx)), "different registered successor/issuance: "+key
+
 
 def absent(path):
     assert adb("test", "-e", path, check=False, timeout=10).returncode == 1, path
@@ -98,10 +137,14 @@ def base_snapshot():
     _, size, pin = ref(oldref)
     assert (size,pin) == (TOTAL, OLD_PIN)
     name = path_for(oldref)
-    assert entries(DIR) == {"writer.lock", "base.owner", "active", name}
+    assert entries(DIR) == {"writer.lock", "readers.lock", "base.owner", "base.creation", "active", name}
     base = {"writer.lock": exact_record(DIR+"/writer.lock", b""),
+            "readers.lock": exact_record(DIR+"/readers.lock", b""),
             "base.owner": owner,
             name: exact_record(DIR+"/"+name, OLD)}
+    creation = record(DIR+"/base.creation")
+    base["base.creation"] = creation
+    verify_creation(base,oldref)
     pointer = exact_record(DIR+"/active", b"PG-ACTIVE-1\n"+oldref)
     return oldref, base, pointer
 
@@ -117,20 +160,27 @@ def phases(job, oldref, base, initial, phase, staged=None):
     ng, nsize, npin = ref(newref)
     assert (nsize, npin) == (TOTAL, PIN) and ng != ref(oldref)[0]
     newpath = path_for(newref)
-    expected = {*base, "active", newpath, newop}
+    expected = {*base, "active", newpath, newop, "retire.ready", "retire.witness", "retire.issuance"}
     if phase == "staged": expected.add("pointer.next")
     assert entries(DIR) == expected
     for k,v in base.items():
         assert record(DIR+"/"+k) == v, "old object/receipt mutated: " + k
+    verify_creation(base,oldref)
+    registration = b"PG-RETIRE-1\n" + job.encode("ascii") + b"\n" + oldref + newref
+    ready = exact_record(DIR+"/retire.ready",registration)
+    witness = exact_record(DIR+"/retire.witness",registration)
+    assert ready==witness and stat.S_IMODE(ready.identity[0])==0o400 and ready.identity[4]==2
     candidate = exact_record(DIR+"/"+newpath, BODY)
+    issuance=record(DIR+"/retire.issuance")
+    verify_issuance(job,newref,issuance,candidate,witness)
     assert candidate.identity[1:3] != base[name].identity[1:3]
     pointer = exact_record(DIR+"/active", b"PG-ACTIVE-1\n"+(oldref if phase == "staged" else newref))
     if phase == "staged":
         assert pointer == initial
         next_pointer = exact_record(DIR+"/pointer.next", b"PG-ACTIVE-1\n"+newref)
-        return newref, candidate, operation, next_pointer
+        return newref, candidate, operation, next_pointer, ready, witness, issuance
     assert staged is not None
-    assert (newref,candidate,operation,pointer) == staged, "not same verified candidate, receipt and committed pointer"
+    assert (newref,candidate,operation,pointer,ready,witness,issuance) == staged, "not same verified candidate, receipt and committed pointer"
     absent(DIR+"/pointer.next")
     return staged
 
