@@ -30,7 +30,7 @@ final class QualifiedCreation {
             throw new IOException("not an exact QA path");
         Path parent=p.getParent(), root;
         String n=p.getFileName().toString(), d=parent.getFileName().toString();
-        if(d.equals("studio-private-generations-v1") &&
+        if((d.equals("studio-private-generations-v1")||d.equals("studio-repeat-qa-v1-2")||d.equals("studio-repeat-qa-v1-3")) &&
                 (n.matches("g-"+UUID+"\\.bin")||n.equals("retire.ready")||n.equals("retire.intent")||n.equals("retired"))){
             root=parent.getParent();
         }else if(d.matches("studio-model-job-"+UUID)&&n.equals("chunks.sqlite")){

@@ -130,7 +130,8 @@ def verify_stable(line,actual,path):
     return fields
 
 
-def verify_creation(base,oldref,old_present=True):
+def verify_creation(base,oldref,old_present=True,directory=None):
+    directory=DIR if directory is None else directory
     name=path_for(oldref)
     creation=base["base.creation"]
     prefix=b"PG-CREATION-1\n"+oldref
@@ -144,22 +145,23 @@ def verify_creation(base,oldref,old_present=True):
         registered=base[key]
         assert stat.S_IMODE(registered.identity[0])==(0o400 if index==0 else 0o600)
         assert tuple(map(int,m.groups()[:2]))==registered.identity[1:3]
-        assert tuple(map(int,m.groups()))==creation_stamp(DIR+"/"+key), "different creation/lock identity: "+key
-    if old_present: verify_stable(stamps[3],base[name],DIR+"/"+name)
+        assert tuple(map(int,m.groups()))==creation_stamp(directory+"/"+key), "different creation/lock identity: "+key
+    if old_present: verify_stable(stamps[3],base[name],directory+"/"+name)
     else: stable_fields(stamps[3])
 
 
-def verify_issuance(job,newref,issuance,candidate,marker,marker_name="retire.ready",context=None):
+def verify_issuance(job,newref,issuance,candidate,marker,marker_name="retire.ready",context=None,directory=None):
+    directory=DIR if directory is None else directory
     prefix=b"PG-ISSUANCE-2\n"+job.encode("ascii")+b"\n"+newref
     assert issuance.body.startswith(prefix) and stat.S_IMODE(issuance.identity[0])==0o400 and issuance.identity[4]==1
     lines=issuance.body.removeprefix(prefix).splitlines(keepends=True)
     assert len(lines)==4 and re.fullmatch(rb"[a-f0-9]{64}\n",lines[3])
-    successor=verify_stable(lines[0],candidate,DIR+"/"+path_for(newref))
+    successor=verify_stable(lines[0],candidate,directory+"/"+path_for(newref))
     ctime=re.fullmatch(rb"(0|[1-9][0-9]*) ([1-9][0-9]*) (0|[1-9][0-9]*) (0|[1-9][0-9]*)\n",lines[1])
     assert ctime and int(ctime[4])<1000000000
-    assert tuple(map(int,ctime.groups()))==creation_stamp(DIR+"/"+path_for(newref)), "successor ctime changed"
+    assert tuple(map(int,ctime.groups()))==creation_stamp(directory+"/"+path_for(newref)), "successor ctime changed"
     assert tuple(map(int,ctime.groups()[:2]))==successor[:2]
-    retired_marker=verify_stable(lines[2],marker,DIR+"/"+marker_name)
+    retired_marker=verify_stable(lines[2],marker,directory+"/"+marker_name)
     assert retired_marker[:2]!=successor[:2]
     if context is not None: assert lines[3]==context+b"\n", "external issuance context changed"
 

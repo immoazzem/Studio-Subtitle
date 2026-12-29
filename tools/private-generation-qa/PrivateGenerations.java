@@ -370,9 +370,12 @@ final class PrivateGenerations {
         pin(p,r.pin);
     }
     /** Explicit, authorized bootstrap only. A preexisting non-store (even empty) is never claimed. */
-    void bootstrap(Source source,long ceiling)throws IOException{
+    void bootstrap(Source source,long ceiling)throws IOException{bootstrap(source,ceiling,true);}
+    void bootstrapFresh(Source source,long ceiling)throws IOException{bootstrap(source,ceiling,false);}
+    private void bootstrap(Source source,long ceiling,boolean allowExistingBase)throws IOException{
         Objects.requireNonNull(source);
         if(present(dir)){
+            need(allowExistingBase,"fresh registration cannot reuse an existing base");
             locked(()->{need(observe(null).state==State.BASE,"not virgin predecessor");source.recheck();return null;});return;
         }
         Path parent=dir.getParent();directory(parent);room(parent,ceiling,oldPin.size);source.recheck();
@@ -391,6 +394,17 @@ final class PrivateGenerations {
         });
     }
     State inspect(UUID job)throws IOException{return locked(()->observe(Objects.requireNonNull(job)).state);}
+    /** A follow-on synthetic fixture may depend only on the fully validated, original
+     * RETIRED state. Binding is evidence for reading/copying, never for deleting its source. */
+    String retiredBinding(UUID job)throws IOException{
+        return locked(()->{
+            Observed state=observe(Objects.requireNonNull(job));
+            need(state.state==State.RETIRED,"prior registered retirement not finished");
+            String raw="PG-RETIRED-BINDING-1\n"+job+"\n"+state.next.line()+
+                text(dir.resolve(CREATION))+text(dir.resolve("retire.issuance"))+text(dir.resolve(DONE));
+            return hex(sha().digest(raw.getBytes(StandardCharsets.US_ASCII)));
+        });
+    }
     /** Read-only inspection of a base before its first real Pipeline job is claimed. */
     void verifyBase()throws IOException{locked(()->{need(observe(null).state==State.BASE,"not a clean predecessor");return null;});}
     State publish(UUID job,Source source,long ceiling,Check beforePointer)throws IOException{

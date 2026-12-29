@@ -33,6 +33,27 @@ internal class QaRetireAction(private val ctx: Context, private val prefs: Share
     val busy = MutableStateFlow(false)
     private val arm = File(ctx.filesDir,"qa-retire-arm").toPath()
 
+    private val repeated = RepeatAction(ctx, prefs)
+    val repeatIndex = MutableStateFlow(0)
+    fun repeatEnabled() = repeated.enabled()
+
+    @Synchronized
+    fun repeatTap() {
+        val i = repeatIndex.value
+        if (busy.value || i >= RepeatAction.LABELS.size) return
+        busy.value = true
+        scope.launch {
+            try {
+                repeated.tap(i)
+                repeatIndex.value = i + 1
+            } catch (e: Exception) {
+                Log.i("QaRepeatAction", "REFUSED step=" + i + " type=" + e.javaClass.simpleName +
+                    " reason=" + (e.message ?: "").take(120))
+            } finally { busy.value = false }
+        }
+    }
+
+
     private fun receipt(result: String) {
         val file=AtomicFile(File(ctx.filesDir,"qa-retire-result"))
         val stream=file.startWrite()
@@ -106,5 +127,8 @@ internal class QaRetireAction(private val ctx: Context, private val prefs: Share
 @Composable
 internal fun QaRetireControl(action: QaRetireAction) {
     val working by action.busy.collectAsState()
-    Button(onClick=action::tap,enabled=!working) { Text("Retire QA predecessor") }
+    if (action.repeatEnabled()) {
+        val i by action.repeatIndex.collectAsState()
+        Button(onClick=action::repeatTap,enabled=!working && i < RepeatAction.LABELS.size) { Text(RepeatAction.label(i)) }
+    } else Button(onClick=action::tap,enabled=!working) { Text("Retire QA predecessor") }
 }

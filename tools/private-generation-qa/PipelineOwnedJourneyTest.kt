@@ -669,4 +669,49 @@ class PipelineOwnedJourneyTest {
         readerBarrier("retire-refused-$tag")
     }
 
+    @Test fun repeatOriginalQualifiedRetirement() {
+        setup(); ensureFreshPid()
+        assertTrue(pref.edit().putBoolean("holdBeforeRename",false).remove("qa_repeat_controls").commit())
+        launcher()
+        generationState("Verified QA model","Publish QA fixture")
+        tap("Publish QA fixture")
+        generationState("QA fixture published; owner held","Settle QA fixture")
+        tap("Settle QA fixture")
+        generationState("QA fixture settled")
+        readerBarrier("repeat-foundation-settled")
+        retire("RETIRED")
+        readerBarrier("repeat-foundation-retired")
+    }
+
+    @Test fun repeatTwoRegisteredUpdates() {
+        setup(); ensureFreshPid()
+        assertTrue(pref.edit().putBoolean("qa_repeat_controls",true).commit())
+        launcher(); generationState("QA fixture settled")
+        val labels=listOf("Check low budget 2","Publish fixture 2","Retire fixture 2","Close old reader 2","Retire fixture 2",
+            "Check low budget 3","Publish fixture 3","Retire fixture 3","Close old reader 3","Retire fixture 3","Check round limit")
+        val states=listOf("LOW","SETTLED","BUSY","CLOSED","RETIRED","LOW","SETTLED","BUSY","CLOSED","RETIRED","LIMIT")
+        val out=File(ctx.filesDir,"qa-repeat-result")
+        for ((i,label) in labels.withIndex()) {
+            tap(label)
+            waitFor("explicit repeat step $i " + states[i], 45_000) {
+                out.isFile && out.readText().startsWith("${Process.myPid()} $i ${states[i]} ")
+            }
+            assertLegacyUntouched()
+            readerBarrier("repeat-step-$i")
+        }
+        text("Repeat proof complete")
+    }
+
+    @Test fun repeatColdReadOnly() {
+        setup(); ensureFreshPid(); launcher(); generationState("QA fixture settled")
+        val g=UUID.fromString(publicationGeneration())
+        OwnedFixturePublication.repeat(ctx.noBackupFilesDir.toPath(),g) { q ->
+            assertEquals("RETIRED",q.inspect(2));assertEquals("RETIRED",q.inspect(3))
+            assertEquals("23553e3b9ef61d6ab256b3bdaa417395fe09624b472fef51d8cffcc7ce278eca",q.verify(2))
+            assertEquals("149e571485d20d117dfbede8fcdd9c53e099535fe44a488f1c498eb88ccca0ee",q.verify(3))
+        }
+        assertLegacyUntouched()
+        readerBarrier("repeat-cold")
+    }
+
 }

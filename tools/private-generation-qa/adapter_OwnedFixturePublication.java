@@ -268,6 +268,28 @@ final class OwnedFixturePublication {
             }
         });
     }
+    interface RepeatOperation {void run(RepeatFixture q)throws IOException;}
+    /** This callback is reached only by an explicit disposable Pipeline action; the
+     * original archived transfer keeps the original admission and job writer fences. */
+    static void repeat(Path root,UUID g,RepeatOperation action)throws IOException{
+        Path admission=root.resolve("studio-model-admission-v1.lock");
+        BasicFileAttributes a=Files.readAttributes(admission,BasicFileAttributes.class,NOFOLLOW_LINKS);
+        require(a.isRegularFile()&&a.size()==0,"missing original admission mutex");
+        new ExclusiveTransferSlot(root).legacy(()->{
+            require(!exists(owner(root)),"original transfer not archived");
+            Path receipt=archive(root,g);markerPin(receipt,g);
+            try(BoundModelJob j=new BoundModelJob(root,g,OwnedFixtureWorker.SPEC)){
+                OwnedFixtureChunks.closed(j,g,OwnedFixtureWorker.SPEC,true);
+                PrivateGenerations base=store(root);String before=base.retiredBinding(g);
+                RepeatFixture q=new RepeatFixture(root,g,base,new PrivateGenerations.Pin(SIZE,NEW),
+                    OwnedFixturePublication::creationStamp,QualifiedCreation::stable,new LegacyAndroid(),new RepeatAndroidSpace(),
+                    Arrays.asList(root.resolve(DIR),root.resolve(LEGACY_DIR),receipt,j.dir,admission));
+                action.run(q);
+                require(before.equals(base.retiredBinding(g)),"original retired context changed");
+                OwnedFixtureChunks.closed(j,g,OwnedFixtureWorker.SPEC,true);
+            }
+        });
+    }
     /** Caller holds admission and the original SQLite generation writer lease.
      * First persist local settlement, then release existing external owner by
      * atomic archive rename. Both local generations remain untouched. */
