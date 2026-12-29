@@ -26,7 +26,7 @@ public final class WitnessRun extends Instrumentation {
     static String hex(byte[] v){StringBuilder b=new StringBuilder();for(byte x:v)b.append(String.format(java.util.Locale.ROOT,"%02x",x&255));return b.toString();}
     static byte[] unhex(String h){check(h!=null&&h.matches("[0-9a-f]{64}"),"fixture label format");byte[] b=new byte[32];for(int i=0;i<32;i++)b[i]=(byte)Integer.parseInt(h.substring(i*2,i*2+2),16);return b;}
     static long[] previous(String text){String[] v=text.split(",",-1);check(v.length==14,"previous field count");long[] a=new long[v.length];for(int i=0;i<a.length;i++)a[i]=Long.parseLong(v[i]);return a;}
-    static void syncDir(Path d)throws Exception{FileDescriptor f=Os.open(d.toString(),OsConstants.O_DIRECTORY|OsConstants.O_RDONLY|OsConstants.O_CLOEXEC,0);try{Os.fsync(f);}finally{Os.close(f);}}
+    static void syncDir(Path d)throws Exception{try(java.nio.channels.FileChannel f=java.nio.channels.FileChannel.open(d,StandardOpenOption.READ,NOFOLLOW_LINKS)){f.force(true);}}
     static void make(Path path, byte[] label)throws Exception{
         Files.createFile(path); // exclusive; never opens an unknown file as our initial state
         try(FileOutputStream os=new FileOutputStream(path.toFile())){os.write(body());os.flush();Os.setxattr(path.toString(),ATTR,label,1);os.getFD().sync();}
