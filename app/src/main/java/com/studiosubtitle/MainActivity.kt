@@ -74,6 +74,7 @@ private fun StudioNavigation(section: StudioSection, onChange: (StudioSection) -
 @Composable
 fun StudioApp(vm: StudioViewModel) {
     val s by vm.state.collectAsState()
+    val owned = vm.ownedPipeline
     val batch by vm.batchEntries.collectAsState()
     val backupAssets by vm.modelAssets.collectAsState()
     var section by rememberSaveable { mutableStateOf(StudioSection.STUDIO) }
@@ -118,6 +119,7 @@ fun StudioApp(vm: StudioViewModel) {
     fun runMediaJob() { vm.start(); maybeAskForJobNotifications() }
     var confirmSpeechRepair by rememberSaveable { mutableStateOf(false) }
     fun startModelDownloads() {
+        if (owned != null) { vm.modelSetup(); return }
         if (s.damagedSpeechModels.isNotEmpty()) confirmSpeechRepair=true
         else { vm.modelSetup(); maybeAskForJobNotifications() }
     }
@@ -325,7 +327,9 @@ fun StudioApp(vm: StudioViewModel) {
                                 section = StudioSection.STUDIO
                             }
                         }
-                        if (!s.modelsReady) Button(onClick = ::startModelDownloads, enabled = available,
+                        if (owned != null) {
+                            StudioOwnedFixtureFactory.Controls(owned, available, ::startModelDownloads)
+                        } else if (!s.modelsReady) Button(onClick = ::startModelDownloads, enabled = available,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)) { Text(speechDownloadAction) }
                     }
                     SnackbarHost(editorSnackbar, Modifier.align(Alignment.BottomCenter))

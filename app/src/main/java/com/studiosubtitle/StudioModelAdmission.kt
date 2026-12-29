@@ -15,7 +15,7 @@ import java.util.UUID
 
 /** Process/OS ownership only, not byte accounting. Every Studio enqueue runs in its app's
  * default process; SharedPreferences is not a multiprocess database. Refuse an added process.
- * Only instrumentation requests the owned side: there is no user route or model worker. */
+ * Only an explicitly selected debug fixture has an owned Pipeline worker. */
 internal class StudioModelAdmission(private val ctx: Context, private val models: File) {
     internal val slot=ExclusiveTransferSlot(ctx.noBackupFilesDir.toPath())
     private fun held(reason:String): Nothing = throw ExclusiveTransferSlot.Held("Model download slot held: $reason.")
@@ -88,7 +88,9 @@ internal class StudioModelAdmission(private val ctx: Context, private val models
             val external=ctx.getExternalFilesDir(null) ?: held("unavailable model volume")
             if(Environment.getExternalStorageState(external)!=Environment.MEDIA_MOUNTED ||
                 models.canonicalFile!=File(external,"studio-models").canonicalFile) held("unconfirmed model volume")
-            noStage(models,true);noStage(File(ctx.filesDir,"studio/studio-models"),false)
+            noStage(models,true)
+            noStage(File(ctx.filesDir,"studio/models"),false) // StudioStore.legacyModels
+            noStage(File(ctx.filesDir,"studio/studio-models"),false) // older/fallback external-model location
             val dm=ctx.getSystemService(DownloadManager::class.java) ?: held("unavailable Android Downloads")
             val rows=dm.query(DownloadManager.Query()) ?: held("unknown Android inventory")
             rows.use { if(it.moveToFirst()) held("Android still lists a transfer") }

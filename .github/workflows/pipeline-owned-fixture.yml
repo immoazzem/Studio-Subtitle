@@ -1,0 +1,65 @@
+name: Debug Pipeline owned isolated fixture (no published artifacts)
+on:
+  push:
+    branches: ['qa/pipeline-owned-fixture']
+    paths:
+      - 'app/**'
+      - 'tools/model-pipeline-owned-qa/**'
+      - '.github/workflows/pipeline-owned-fixture.yml'
+permissions:
+  contents: read
+jobs:
+  android:
+    name: API 35 x86_64 · real Pipeline · owned Pause, kill and Resume
+    if: github.event_name == 'push' && github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/pipeline-owned-fixture'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 5}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Scope and host guard tests
+        run: |
+          set -euo pipefail
+          python3 -B tools/model-pipeline-owned-qa/preflight.py source
+          python3 -B tools/model-pipeline-owned-qa/test_prepare.py
+          python3 -B tools/model-pipeline-owned-qa/wiring_test.py
+          python3 -B tools/model-pipeline-owned-qa/test_controller.py
+          bash tools/model-pipeline-owned-qa/backend-host.sh
+      - name: Ordinary release and debug builds, host suite and lint, no model substitutions
+        run: |
+          set -euo pipefail
+          bash gradlew --no-daemon -PskipNative :app:testDebugUnitTest :app:testReleaseUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest
+          python3 -B tools/model-pipeline-owned-qa/preflight.py release app/build/outputs/apk/release/app-release-unsigned.apk
+          python3 -B tools/model-pipeline-owned-qa/preflight.py debug app/build/outputs/apk/debug/app-debug.apk
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          for variant in ('Debug','Release'):
+              docs=[E.parse(p).getroot() for p in Path('app/build/test-results/test'+variant+'UnitTest').glob('TEST-*.xml')]
+              assert docs
+              print('Unmodified catalog',variant,{k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')})
+          PY
+      - name: Build disposable null-provider baseline then unchanged-provider candidate
+        run: |
+          set -euo pipefail
+          python3 -B tools/model-pipeline-owned-qa/prepare.py "$RUNNER_TEMP/studio-pipeline-disposable"
+          cd "$RUNNER_TEMP/studio-pipeline-disposable"
+          factory="java/com/studiosubtitle/StudioOwnedFixtureFactory.kt"
+          cp "app/src/debug/$factory" "$RUNNER_TEMP/fixture-provider-original.kt"
+          cp "app/src/release/$factory" "app/src/debug/$factory"
+          cmp "app/src/release/$factory" "app/src/debug/$factory"
+          bash gradlew --no-daemon -PskipNative -PfidelityQaEmulator :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/fixture-null-baseline.apk"
+          python3 -B tools/model-pipeline-owned-qa/preflight.py baseline "$RUNNER_TEMP/fixture-null-baseline.apk"
+          cp "$RUNNER_TEMP/fixture-provider-original.kt" "app/src/debug/$factory"
+          cmp "$RUNNER_TEMP/fixture-provider-original.kt" "app/src/debug/$factory"
+          bash gradlew --no-daemon -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+          python3 -B tools/model-pipeline-owned-qa/preflight.py candidate app/build/outputs/apk/debug/app-debug.apk
+          if cmp -s "$RUNNER_TEMP/fixture-null-baseline.apk" app/build/outputs/apk/debug/app-debug.apk; then echo 'Null-provider baseline is identical to candidate'; exit 1; fi
+          sha256sum "$RUNNER_TEMP/fixture-null-baseline.apk" app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+      - name: Fresh emulator and genuine red-to-green Pipeline journey
+        run: bash tools/model-pipeline-owned-qa/emulator.sh

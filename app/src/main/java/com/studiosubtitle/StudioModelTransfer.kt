@@ -188,6 +188,8 @@ internal class StudioModelTransfer(private val context: Context, private val dir
         val worker = currentCoroutineContext()
         val checkTransfer = { worker.ensureActive(); checkStop() }
         checkTransfer()
+        // A dormant observer gets no authority over an app-owned transfer.
+        if (continueOnly) StudioOwnedFixtureFactory.legacyWrite(context, directory) { Unit }
         if (!continueOnly) {
             try { admission.legacy { enqueueMissing(models, replace, checkTransfer) } }
             catch (blocked: ExclusiveTransferSlot.Held) { throw blocked } // Never observe/clean a held owner as a failed enqueue.
@@ -486,6 +488,7 @@ internal class StudioModelTransfer(private val context: Context, private val dir
      * verification and destination-consent path accepts it. This worker never starts a GET. */
     suspend fun discardUnfinished(models: List<StudioModels.Model>, checking: (String) -> Unit,
                                   checkActive: () -> Unit): StopOutcome {
+        StudioOwnedFixtureFactory.legacyWrite(context, directory) { Unit }
         val removed = mutableListOf<StudioModels.Model>()
         val completed = mutableListOf<Pair<StudioModels.Model, Long>>()
         var unconfirmed = 0

@@ -1,0 +1,83 @@
+"""Local regression tests; no network, device, build, or model bytes."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import prepare
+import preflight
+
+ROOT = Path(__file__).resolve().parents[2]
+BASE = 'b6009e93abaff7da92f2a2516d141bf0aa34f8dc'
+JOBS = Path('app/src/main/java/com/studiosubtitle/StudioJobs.kt')
+
+
+class PreparationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.temp = Path(self.tmp.name)
+        self.event = self.temp / 'event.json'
+        self.event.write_text(json.dumps({'repository': {'full_name': 'immoazzem/Studio-Subtitle', 'private': False, 'visibility': 'public'}, 'ref': 'refs/heads/qa/pipeline-owned-fixture'}))
+        self.env = {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REPOSITORY': 'immoazzem/Studio-Subtitle', 'GITHUB_REF': 'refs/heads/qa/pipeline-owned-fixture', 'GITHUB_EVENT_PATH': str(self.event), 'GITHUB_SERVER_URL': 'https://github.com'}
+        self.src = subprocess.check_output(['git','show',f'{BASE}:{JOBS}'], cwd=ROOT).decode()
+
+    def test_guard_only_exact_public_repo_branch(self):
+        prepare.guard(self.env)
+        for k, val in [('GITHUB_ACTIONS','false'), ('GITHUB_EVENT_NAME','pull_request'), ('GITHUB_REPOSITORY','other/Studio-Subtitle'), ('GITHUB_REF','refs/heads/main'), ('GITHUB_REF','refs/tags/qa/pipeline-owned-fixture'), ('GITHUB_REF','refs/heads/qa/pipeline-owned-fixture-near'), ('GITHUB_SERVER_URL','https://example.com')]:
+            with self.subTest(k=k,val=val), self.assertRaises(ValueError):
+                prepare.guard(self.env | {k:val})
+        for repo in [{'full_name':'immoazzem/Studio-Subtitle', 'private':True, 'visibility':'private'}, {'full_name':'immoazzem/Studio-Subtitle'}, {'full_name':'other/Studio-Subtitle','private':False,'visibility':'public'}]:
+            self.event.write_text(json.dumps({'repository':repo,'ref':self.env['GITHUB_REF']}))
+            with self.assertRaises(ValueError): prepare.guard(self.env)
+
+    def tree(self):
+        return {p.relative_to(self.temp).as_posix(): p.read_bytes() for p in self.temp.rglob('*') if p.is_file()}
+
+    def test_exact_two_pins_only_and_second_run_refused(self):
+        (self.temp / JOBS).parent.mkdir(parents=True)
+        (self.temp / JOBS).write_text(self.src)
+        release = self.temp/'app/src/release/java/Sample.kt'
+        release.parent.mkdir(parents=True)
+        release.write_bytes(b'unchanged release')
+        before = self.tree()
+        prepare.rewrite(self.temp, self.src)
+        after = self.tree()
+        changed={p for p in before.keys()|after.keys() if before.get(p)!=after.get(p)}
+        self.assertEqual(changed,{str(JOBS),'app/src/debug/AndroidManifest.xml','app/src/debug/res/xml/qa_pipeline_owned_network.xml'})
+        rewritten = (self.temp / JOBS).read_text()
+        self.assertEqual(rewritten.count('http://127.0.0.1:37371/'),2)
+        self.assertEqual(rewritten.count('https://huggingface.co/'),self.src.count('https://huggingface.co/')-2)
+        self.assertEqual(prepare.restore_catalog(rewritten),self.src)
+        with self.assertRaises(ValueError): prepare.rewrite(self.temp, self.src)
+        self.assertEqual(after,self.tree())
+
+    def test_release_source_must_be_exact_null_and_passthrough(self):
+        release=(ROOT/'app/src/release'/prepare.FACTORY).read_bytes()
+        preflight.release_factory_guard(release)
+        for changed in [release.replace(b'= null',b'= injected()'), release.replace(b'= action()',b'= otherAction()'), release+b'\nval hidden = true\n']:
+            with self.assertRaises(ValueError):
+                preflight.release_factory_guard(changed)
+
+    def test_preexisting_policy_rejected_without_mutation(self):
+        (self.temp/JOBS).parent.mkdir(parents=True)
+        (self.temp/JOBS).write_text(self.src)
+        (self.temp/prepare.CONFIG).parent.mkdir(parents=True)
+        (self.temp/prepare.CONFIG).write_text("existing")
+        before=self.tree()
+        with self.assertRaises(ValueError): prepare.rewrite(self.temp,self.src)
+        self.assertEqual(before,self.tree())
+
+    def test_changed_catalog_or_duplicate_pin_refused_before_writes(self):
+        (self.temp / JOBS).parent.mkdir(parents=True)
+        for s in [self.src.replace('874188075','874188076'), self.src + '\n' + prepare.pinned_record(self.src,'speech')]:
+            (self.temp / JOBS).write_text(s)
+            before=self.tree()
+            with self.assertRaises(ValueError): prepare.rewrite(self.temp,self.src)
+            self.assertEqual(before,self.tree())
+
+
+if __name__ == '__main__':
+    unittest.main()

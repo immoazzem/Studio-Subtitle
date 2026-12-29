@@ -116,7 +116,10 @@ internal class StudioModelBackup(private val context: Context, private val store
         }
     }
 
-    fun restore(uri: Uri, checkCancelled: () -> Unit, progress: (Long, Long?) -> Unit): StudioModels.Model {
+    fun restore(uri: Uri, checkCancelled: () -> Unit, progress: (Long, Long?) -> Unit): StudioModels.Model =
+        StudioOwnedFixtureFactory.legacyWrite(context, store.models) { restoreVacant(uri, checkCancelled, progress) }
+
+    private fun restoreVacant(uri: Uri, checkCancelled: () -> Unit, progress: (Long, Long?) -> Unit): StudioModels.Model {
         val size = documentSize(uri)
         val name = documentName(uri)
         val named = name?.let { value -> catalog.filter { it.name.equals(value, ignoreCase = true) } }.orEmpty()
@@ -158,8 +161,14 @@ internal class StudioModelBackup(private val context: Context, private val store
     }
 
     fun cleanInterruptedRestore() {
-        store.models.listFiles()?.forEach { file ->
-            if (file.name.startsWith(".studio-model-restore-") && file.name.endsWith(".partial")) file.delete()
+        try {
+            StudioOwnedFixtureFactory.legacyWrite(context, store.models) {
+                store.models.listFiles()?.forEach { file ->
+                    if (file.name.startsWith(".studio-model-restore-") && file.name.endsWith(".partial")) file.delete()
+                }
+            }
+        } catch (_: ExclusiveTransferSlot.Held) {
+            // Cold inspection cannot claim or clean up another generation's storage.
         }
     }
 

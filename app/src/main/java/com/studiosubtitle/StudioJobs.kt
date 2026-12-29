@@ -421,6 +421,8 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
     private val store = StudioStore(ctx)
     private val transfers = StudioModelTransfer(ctx, store.models)
     private val backups = StudioModelBackup(ctx, store)
+    internal val ownedPipeline: StudioOwnedPipeline? = StudioOwnedFixtureFactory.create(ctx)
+    internal fun ownedBufferedForQa(): Long = ownedPipeline?.bufferedForQa() ?: 0L
     private val automaticAudio by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) StudioAutomaticAudio(ctx) else null
     }
@@ -775,6 +777,11 @@ class StudioViewModel internal constructor(app: Application, private val savedTr
         .associate { it.name to StudioSpeechFiles.repairSelection(File(store.models, it.name)) })
 
     fun modelSetup(replace: Map<String,String> = emptyMap()) {
+        ownedPipeline?.let { selected ->
+            // Never reinterpret a repair consent for an installed model as consent for a fixture.
+            if (replace.isEmpty() && !_state.value.running && !_state.value.downloading) selected.start()
+            return
+        }
         if (watchModels(restore = false, replace = replace))
             StudioBackgroundService.show(ctx, StudioBackgroundKind.DOWNLOAD)
     }
