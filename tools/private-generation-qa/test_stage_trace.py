@@ -1,6 +1,5 @@
 """Host checks for bounded publication and retirement diagnostics. No real model or Android.
-Compile the unchanged prior behavior plus diagnostic hooks; separate fault-injected copy
-models AccessDenied at exactly the metadata-link operation, not an Android diagnosis."""
+A separately compiled fault-control injects unavailable witness at the exact issuance registration boundary."""
 import subprocess,tempfile,unittest
 from pathlib import Path
 from test_generation import GenerationTest,HERE,JOB,OLD,BODY,compiler
@@ -8,7 +7,7 @@ from test_generation import GenerationTest,HERE,JOB,OLD,BODY,compiler
 PHASES=("PUB_ENTRY","PUB_LOCKED","PUB_OBSERVE_BEGIN","PUB_OBSERVED_BASE",
  "PUB_SOURCE_RECHECK","PUB_CAPACITY","PUB_CANDIDATE_BEGIN","PUB_CANDIDATE_VERIFIED",
  "PUB_OPERATION_BEGIN","PUB_OPERATION_WRITTEN","PUB_READY_BEGIN","PUB_READY_WRITTEN",
- "PUB_LINK_BEGIN","PUB_LINK_CREATED","PUB_ISSUANCE_BEGIN","PUB_ISSUANCE_WRITTEN",
+ "PUB_WITNESS_CHECK_BEGIN","PUB_WITNESS_VERIFIED","PUB_ISSUANCE_BEGIN","PUB_ISSUANCE_WRITTEN",
  "PUB_POINTER_NEXT_BEGIN","PUB_POINTER_NEXT_WRITTEN","PUB_STAGE_SYNC_BEGIN","PUB_STAGE_SYNCED",
  "PUB_STAGE_VERIFY_BEGIN","PUB_STAGE_VERIFIED","PUB_WAIT_BEGIN","PUB_WAIT_RETURN",
  "PUB_FINAL_VERIFY_BEGIN","PUB_FINAL_VERIFY_OK","PUB_FINAL_SOURCE_RECHECK",
@@ -21,13 +20,13 @@ class TraceControls(GenerationTest):
         cls.injection=tempfile.TemporaryDirectory()
         root=Path(cls.injection.name)
         s=(HERE/'PrivateGenerations.java').read_text()
-        link='Files.createLink(dir.resolve(WITNESS),dir.resolve(READY));'
-        assert s.count(link)==1
-        # Harness-only one-call mutation; no alternative app path/permission is introduced.
-        (root/'PrivateGenerations.java').write_text(s.replace(link,
-          'if(Boolean.getBoolean("test.qa.link.deny"))throw new java.nio.file.AccessDeniedException("synthetic metadata link");\n                '+link))
+        needle='String registered=issuance(job,next,READY);'
+        assert s.count(needle)==1
+        # Harness-only mutation; no fallback or privilege workaround in the app.
+        (root/'PrivateGenerations.java').write_text(s.replace(needle,
+          'if(Boolean.getBoolean("test.qa.link.deny"))throw new java.io.IOException("synthetic unavailable creation witness");\n                '+needle))
         subprocess.run([*compiler(),"-source","17","-target","17","-Xlint:all,-options","-Werror","-d",str(root),
-                        str(root/"PrivateGenerations.java"),str(HERE/"GenerationHost.java")],check=True)
+                        str(root/"PrivateGenerations.java"),str(HERE/"HostAuthority.java"),str(HERE/"GenerationHost.java")],check=True)
     @classmethod
     def tearDownClass(cls):
         cls.injection.cleanup();super().tearDownClass()
@@ -44,10 +43,10 @@ class TraceControls(GenerationTest):
         self.runop("base")
         seen=self.invoke("publish");self.assertEqual(seen,PHASES)
         self.assertEqual(self.runop("read")[0],"COMMITTED")
-    def test_link_denial_has_single_precise_boundary_and_retains_old(self):
+    def test_unavailable_witness_has_precise_boundary_and_retains_old(self):
         self.runop('base');before=self.snap()
         seen=self.invoke("publish",deny=True,code=9)
-        self.assertEqual(seen,PHASES[:PHASES.index("PUB_LINK_BEGIN")+1]+("PUB_LINK_DENIED","PUB_FAILED"))
+        self.assertEqual(seen,PHASES[:PHASES.index("PUB_WITNESS_CHECK_BEGIN")+1]+("PUB_FAILED",))
         final=self.snap()
         self.assertTrue(all(final[k]==v for k,v in before.items()))
         extra=set(final)-set(before);candidate=[x for x in extra if x.startswith('g-')]
@@ -55,7 +54,7 @@ class TraceControls(GenerationTest):
         self.assertEqual(final[candidate[0]][0],BODY)
         for op in ('read','publish','retire'):
             self.runop(op,hold=True);self.assertEqual(self.snap(),final)
-    def test_partial_input_distinguished_from_link_denial(self):
+    def test_partial_input_distinguished_from_unavailable_witness(self):
         self.runop('base');(self.root/'source').write_bytes(BODY[:-1]);before=self.snap()
         seen=self.invoke('publish',code=9)
         self.assertEqual(seen,PHASES[:PHASES.index("PUB_CANDIDATE_BEGIN")+1]+("PUB_FAILED",))

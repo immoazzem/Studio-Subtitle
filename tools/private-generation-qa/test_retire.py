@@ -18,9 +18,8 @@ class RetireTest(ActiveReaderTest):
         old=self.settled()
         self.assertTrue((self.store/"base.creation").is_file(),"no durable identity for the object to be removed")
         r=self.store/"retire.ready";w=self.store/"retire.witness"
-        self.assertTrue(r.is_file() and w.is_file(),"no pre-issued retirement receipt")
-        self.assertTrue(r.samefile(w))
-        self.assertEqual(r.stat().st_nlink,2)
+        self.assertTrue(r.is_file() and not w.exists(),"no link-free pre-issued retirement receipt")
+        self.assertEqual(r.stat().st_nlink,1)
         self.assertEqual(old.stat().st_nlink,1)
         base=(self.store/"base.owner").read_bytes().split(b'\n',1)[1]
         active=(self.store/"active").read_bytes().split(b'\n',1)[1]
@@ -65,12 +64,9 @@ class RetireTest(ActiveReaderTest):
         old=self.settled();r=self.store/'retire.ready';other=self.root/'different'
         other.write_bytes(r.read_bytes());other.chmod(0o400);os.replace(other,r)
         self.refusal();self.assertTrue(old.is_file());self.runop('read',hold=True)
-    def test_two_receipt_names_recreated_do_not_form_an_issued_pair(self):
+    def test_old_schema_two_receipt_names_cannot_be_adopted(self):
         self.settled();r=self.store/'retire.ready';w=self.store/'retire.witness'
-        raw=r.read_bytes()
-        r.rename(self.root/'driver-original-ready');w.rename(self.root/'driver-original-witness')
-        r.write_bytes(raw);r.chmod(0o400);os.link(r,w)
-        self.assertTrue(r.samefile(w));self.assertEqual(r.stat().st_nlink,2)
+        os.link(r,w) # independent legacy-shape fixture only, not store operation
         self.refusal()
     def test_matching_bytes_on_different_active_inode_are_not_approved_successor(self):
         self.settled();active=self.store/('g-'+(self.store/'active').read_text().splitlines()[1].split()[0]+'.bin')

@@ -51,7 +51,7 @@ public final class ActiveReaderHost {
     }
     public static void main(String[] a)throws Exception{
         Path dir=Path.of(a[0],"store");UUID job=UUID.fromString(a[1]);String mode=a[2];
-        var store=new PrivateGenerations(dir,GenerationHost.OLD,GenerationHost.NEW);
+        var store=HostAuthority.store(dir,GenerationHost.OLD,GenerationHost.NEW,mode,p->{});
         try(PrivateGenerations.ReadLease<Lease> handle=open(store,job,mode,dir)){
             Lease lease=handle.value();
             byte[] prefix=lease.read(PREFIX);

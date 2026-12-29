@@ -23,6 +23,8 @@ class ObserverControls(unittest.TestCase):
         self.patchers = [
             patch.object(j,"record",self.record),
             patch.object(j,"creation_stamp",self.creation_stamp),
+            patch.object(j,"owner_uid",lambda path:(self.root/path).stat().st_uid),
+            patch.object(j,"birthtime",lambda path:None),
             patch.object(j,"entries",lambda p:{x.name for x in (self.root/p).iterdir()}),
             patch.object(j,"absent",lambda p:self.assertFalse((self.root/p).exists()))
         ]
@@ -39,7 +41,7 @@ class ObserverControls(unittest.TestCase):
         def stamp(name):
             st=(self.store/name).stat()
             return f"{st.st_dev} {st.st_ino} {st.st_ctime_ns//10**9} {st.st_ctime_ns%10**9}\n".encode()
-        self.write("base.creation",b"PG-CREATION-1\n"+OLDREF+b"".join(map(stamp,(j.path_for(OLDREF),"readers.lock","writer.lock"))))
+        self.write("base.creation",b"PG-CREATION-1\n"+OLDREF+b"".join(map(stamp,(j.path_for(OLDREF),"readers.lock","writer.lock")))+self.stable(j.path_for(OLDREF)))
         (self.store/"base.creation").chmod(0o400)
         self.oldref,self.base,self.initial=j.base_snapshot()
         self.assertEqual(OLDREF,self.oldref)
@@ -47,7 +49,11 @@ class ObserverControls(unittest.TestCase):
         st=(self.root/path).stat()
         ns=st.st_mtime_ns if modtime else st.st_ctime_ns
         return st.st_dev,st.st_ino,ns//10**9,ns%10**9
-    def record(self,path,cap=j.CAP):
+    def stable(self,name):
+        # Deliberately synthetic witness values for testing observer parsing only, not a kernel capability claim.
+        st=(self.store/name).stat()
+        return f"{st.st_dev} {st.st_ino} 1 2 3 {st.st_uid} 61267\n".encode()
+    def record(self,path,cap=j.CAP,links=None):
         p=self.root/path
         st=p.lstat()
         b=p.read_bytes()
@@ -62,10 +68,7 @@ class ObserverControls(unittest.TestCase):
         self.write("pointer.next",b"PG-ACTIVE-1\n"+NEWREF)
         self.write("retire.ready",b"PG-RETIRE-1\n"+JOB.encode()+b"\n"+OLDREF+NEWREF)
         (self.store/"retire.ready").chmod(0o400)
-        os.link(self.store/"retire.ready",self.store/"retire.witness")
-        def stamp(name,modtime):
-            return (" ".join(map(str,self.creation_stamp(j.DIR+"/"+name,modtime)))+"\n").encode()
-        self.write("retire.issuance",b"PG-ISSUANCE-1\n"+JOB.encode()+b"\n"+NEWREF+stamp(j.path_for(NEWREF),False)+stamp("retire.ready",True))
+        self.write("retire.issuance",b"PG-ISSUANCE-2\n"+JOB.encode()+b"\n"+NEWREF+self.stable(j.path_for(NEWREF))+(" ".join(map(str,self.creation_stamp(j.DIR+"/"+j.path_for(NEWREF))))+"\n").encode()+self.stable("retire.ready")+b"1"*64+b"\n")
         (self.store/"retire.issuance").chmod(0o400)
     def observe(self,phase="staged",staged=None):
         return j.phases(JOB,self.oldref,self.base,self.initial,phase,staged)

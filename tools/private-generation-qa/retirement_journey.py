@@ -30,7 +30,6 @@ def exact_retirement(job, oldref, stage, before, phase, witness=None):
     oldname, newname = j.path_for(oldref), j.path_for(stage[0])
     expected = dict(before)
     original = expected.pop("retire.ready")
-    assert expected["retire.witness"] == original
     if phase in ("UNLINKED", "RETIRED"):
         del expected[oldname]
     marker = MARKER[phase]
@@ -38,7 +37,6 @@ def exact_retirement(job, oldref, stage, before, phase, witness=None):
     for name, prior in expected.items():
         assert j.record(j.DIR+"/"+name) == prior, "changed immutable active/receipt/lock: "+name
     j.verify_creation(expected,oldref,phase=="INTENT")
-    j.verify_issuance(job,stage[0],expected["retire.issuance"],expected[newname],expected["retire.witness"])
     assert expected[newname] == stage[1]
     assert expected["active"] == stage[3]
     assert expected["settled"] == stage[2]
@@ -46,7 +44,8 @@ def exact_retirement(job, oldref, stage, before, phase, witness=None):
         j.absent(j.DIR+"/"+oldname)
     seen = j.exact_record(j.DIR+"/"+marker, retire_body(job,oldref,stage[0]))
     assert stat.S_IMODE(seen.identity[0])==0o400, "unsealed retirement receipt"
-    assert seen==original and seen==expected["retire.witness"] and seen.identity[4]==2
+    assert seen==original and seen.identity[4]==1
+    j.verify_issuance(job,stage[0],expected["retire.issuance"],expected[newname],seen,marker)
     if witness is not None:
         assert seen==witness, "retirement receipt was replaced instead of atomic completion"
     return seen
@@ -78,7 +77,18 @@ def main(*, witness_factory=None, source_guard=source):
         j.advanced(checkpoint,db,j.PREFIX,j.TOTAL)
         assert j.base_snapshot()==(oldref,base,initial) and j.legacy_snapshot()==legacy
         if diagnostic: diagnostic.bind(job,oldref,base,initial,legacy,db)
-        stage=j.kill_phase("generationPrePointerKill",job,seen,lambda:j.phases(job,oldref,base,initial,"staged"),failure=failure)
+        qualified_context=None
+        def verify_staged():
+            nonlocal qualified_context
+            result=j.phases(job,oldref,base,initial,"staged")
+            if qualified_context is None:
+                pids=j.cold.package_pids();assert len(pids)==1
+                qualified_context=j.capture_external_context(pids[0])
+            context=j.verify_external_context(job,db,qualified_context)
+            j.verify_issuance(job,result[0],result[5],result[1],result[4],context=context)
+            print("EXTERNAL CONTEXT MATCH",context.decode(),flush=True)
+            return result
+        stage=j.kill_phase("generationPrePointerKill",job,seen,verify_staged,failure=failure)
         fresh=stage[1]
         archive=None
 
@@ -86,6 +96,8 @@ def main(*, witness_factory=None, source_guard=source):
             nonlocal archive
             assert j.legacy_snapshot()==legacy
             j.owner_and_wire(job,db,peer,settled)
+            # Same native witness identity corresponds to the live/archived owner and exact DB bytes.
+            assert j.verify_external_context(job,db,qualified_context,settled)==qualified_context[2]
             if settled:
                 now=j.record("no_backup/studio-private-settled-"+job)
                 if archive is None: archive=now
@@ -121,14 +133,14 @@ def main(*, witness_factory=None, source_guard=source):
             backup="files/qa-retirement-ready-control-backup"
             if tag=="copy":
                 j.absent(backup);j.adb("mv",path,backup)
-                assert j.record(backup,links=2)==settled[name]
+                assert j.record(backup,links=1)==settled[name]
             j.absent(path)
             if tag=="unknown": j.adb("touch",path)
             else:
                 wrong="00000000-0000-4000-8000-000000000001"
                 assert wrong!=job
                 body=retire_body(wrong,oldref,stage[0]) if tag=="receipt" else settled[name].body
-                # A foreign canonical receipt, or a byte-identical ready copy missing its registered inode witness.
+                # A foreign canonical receipt, or a byte-identical ready copy on a different registered file object.
                 prior=subprocess.run(["adb","shell","-T","run-as",j.cold.PACKAGE,"tee",path],
                   input=body,capture_output=True,timeout=15,check=True)
                 assert prior.stdout==body and not prior.stderr
@@ -143,7 +155,7 @@ def main(*, witness_factory=None, source_guard=source):
             assert {n:j.record(j.DIR+"/"+n, links=1 if n==name else None) for n in j.entries(j.DIR)}==before
             j.adb("rm",path);j.absent(path)
             if tag=="copy":
-                assert j.record(backup,links=2)==settled[name]
+                assert j.record(backup,links=1)==settled[name]
                 j.adb("mv",backup,path);j.absent(backup)
             assert r.readback_inventory()==settled
         marker=None

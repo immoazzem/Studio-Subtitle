@@ -18,7 +18,6 @@ class RetirementObserver(ObserverControls):
         self.ready=self.store/"retire.ready"
         self.intent=self.store/"retire.intent"
         self.retired=self.store/"retired"
-        self.witness=self.store/"retire.witness"
     def observe_retire(self,phase,witness=None):
         return r.exact_retirement(JOB,OLDREF,self.registration,self.before,phase,witness)
     def create_intent(self):
@@ -43,12 +42,10 @@ class RetirementObserver(ObserverControls):
         self.create_intent();self.old.unlink()
         self.write("temp",j.BODY);os.replace(self.store/"temp",self.new)
         with self.assertRaises(AssertionError):self.observe_retire("UNLINKED")
-    def test_same_bytes_and_hardlinks_but_wrong_registered_inode_refused(self):
-        self.create_intent();body=self.intent.read_bytes()
-        # Allocate replacement while original inode still pinned by both names.
-        self.write("temp",body);(self.store/"temp").chmod(0o400)
-        self.witness.unlink();os.replace(self.store/"temp",self.intent)
-        os.link(self.intent,self.witness)
+    def test_extra_link_to_marker_refused(self):
+        self.create_intent()
+        # Driver's synthetic hardlink is an invalid extra inventory, never an authorization.
+        os.link(self.intent,self.store/"extra")
         with self.assertRaises(AssertionError):self.observe_retire("INTENT")
     def test_same_bytes_but_single_link_replacement_intent_refused(self):
         self.create_intent();self.write("temp",self.intent.read_bytes());(self.store/"temp").chmod(0o400)

@@ -21,6 +21,8 @@ final class PrivateGenerations {
     enum State { BASE, STAGED, COMMITTED, SETTLED, RETIRE_INTENT, RETIRE_UNLINKED, RETIRED }
     interface TraceSink { void stage(String phase); }
     interface CreationStamp { String read(Path path,boolean metadataPair) throws IOException; }
+    interface StableStamp { String read(Path path) throws IOException; }
+    interface ExternalContext { String read(UUID job) throws IOException; }
     interface RetirementBoundary { void reached(State state) throws IOException; }
     static final class ReadersBusy extends IOException {
         private static final long serialVersionUID=1L;
@@ -47,8 +49,10 @@ final class PrivateGenerations {
     private static final String BASE="PG-BASE-1\n", ACTIVE="PG-ACTIVE-1\n", OP="PG-OP-1\n";
     private final Path dir; private final Pin oldPin,newPin;
     private final CreationStamp stamps;
+    private final StableStamp stableStamps;
+    private final ExternalContext external;
     private final TraceSink trace;
-    private static final String READY="retire.ready", INTENT="retire.intent", DONE="retired", WITNESS="retire.witness";
+    private static final String READY="retire.ready", INTENT="retire.intent", DONE="retired";
     private static final String READERS="readers.lock", WRITER="writer.lock", CREATION="base.creation";
     // Never open and close another descriptor for a locked inode in this JVM: classic POSIX
     // byte-range locks belong to the process, and an unrelated close can release them.
@@ -58,26 +62,11 @@ final class PrivateGenerations {
         final FileChannel fd; final FileLock lock; int count=1;
         ReaderGroup(FileChannel fd,FileLock lock){this.fd=fd;this.lock=lock;}
     }
-    // Linux host default only. Android explicitly supplies its plain app-UID Os.lstat backend.
-    private static String hostStamp(Path p,boolean metadataPair)throws IOException {
-        Map<String,Object> a=Files.readAttributes(p,"unix:dev,ino,ctime,lastModifiedTime,nlink,isRegularFile",NOFOLLOW_LINKS);
-        need(Boolean.TRUE.equals(a.get("isRegularFile"))&&((Number)a.get("nlink")).longValue()==(metadataPair?2:1),"invalid original object");
-        java.time.Instant t=((FileTime)a.get(metadataPair?"lastModifiedTime":"ctime")).toInstant();
-        return a.get("dev")+" "+a.get("ino")+" "+t.getEpochSecond()+" "+t.getNano();
-    }
-    PrivateGenerations(Path dir,Pin oldPin,Pin newPin) {
-        this(dir,oldPin,newPin,PrivateGenerations::hostStamp);
-    }
-    PrivateGenerations(Path dir,Pin oldPin,Pin newPin,TraceSink trace) {
-        this(dir,oldPin,newPin,PrivateGenerations::hostStamp,trace);
-    }
-    PrivateGenerations(Path dir,Pin oldPin,Pin newPin,CreationStamp stamps) {
-        this(dir,oldPin,newPin,stamps,p->{});
-    }
-    PrivateGenerations(Path dir,Pin oldPin,Pin newPin,CreationStamp stamps,TraceSink trace) {
+    PrivateGenerations(Path dir,Pin oldPin,Pin newPin,CreationStamp stamps,StableStamp stableStamps,
+                       ExternalContext external,TraceSink trace) {
         this.dir=Objects.requireNonNull(dir).toAbsolutePath().normalize();this.oldPin=Objects.requireNonNull(oldPin);this.newPin=Objects.requireNonNull(newPin);
-        this.stamps=Objects.requireNonNull(stamps);
-        this.trace=Objects.requireNonNull(trace);
+        this.stamps=Objects.requireNonNull(stamps);this.stableStamps=Objects.requireNonNull(stableStamps);
+        this.external=Objects.requireNonNull(external);this.trace=Objects.requireNonNull(trace);
     }
     // Fixed vocabulary only; never log inputs, paths or exception messages. No diagnostic may authorize a mutation.
     private void phase(String p){try{trace.stage(p);}catch(RuntimeException ignored){}}
@@ -161,7 +150,7 @@ final class PrivateGenerations {
     private Set<String> names() throws IOException {
         Set<String> s=new HashSet<>();
         try(DirectoryStream<Path> stream=Files.newDirectoryStream(dir)){
-            for(Path child:stream){need(s.size()<12,"unknown generation inventory");s.add(child.getFileName().toString());}
+            for(Path child:stream){need(s.size()<11,"unknown generation inventory");s.add(child.getFileName().toString());}
         }
         return s;
     }
@@ -170,24 +159,36 @@ final class PrivateGenerations {
         Path p=dir.resolve(ref.object());
         if(hash)pin(p,ref.pin);else {sealed(p);regular(p,ref.pin.size);}
     }
-    private String stamp(Path p)throws IOException {return stamp(p,false);}
-    private String stamp(Path p,boolean metadataPair)throws IOException{
-        String value=stamps.read(p,metadataPair);
+    private String stamp(Path p)throws IOException{
+        String value=stamps.read(p,false);
         need(canonicalStamp(value),"missing creation context");return value;
     }
     private static boolean canonicalStamp(String x) {
         if(x==null||!x.matches("(0|[1-9][0-9]{0,18}) [1-9][0-9]{0,18} (0|[1-9][0-9]{0,18}) (0|[1-9][0-9]{0,8})"))return false;
         try{for(String part:x.split(" "))Long.parseLong(part);return true;}catch(NumberFormatException e){return false;}
     }
+    private static boolean qualified(String x){
+        if(x==null||!x.matches("[1-9][0-9]{0,18} [1-9][0-9]{0,18} [1-9][0-9]{0,18} [1-9][0-9]{0,8} [1-9][0-9]{0,9} (0|[1-9][0-9]{0,9}) [1-9][0-9]{0,9}"))return false;
+        try{
+            long[] v=Arrays.stream(x.split(" ")).mapToLong(Long::parseLong).toArray();
+            return v.length==7&&v[3]<1000000000L&&v[4]<=0xffffffffL&&v[5]<=0xffffffffL&&v[6]<=0xffffffffL;
+        }catch(NumberFormatException e){return false;}
+    }
+    private String stable(Path p)throws IOException{
+        String v=stableStamps.read(p);need(qualified(v),"missing qualified original creation identity");return v;
+    }
+    private String context(UUID job)throws IOException {
+        String v=external.read(job);need(v!=null&&v.matches("[a-f0-9]{64}"),"unknown external authority context");return v;
+    }
     private String creation(Ref old)throws IOException {
         return "PG-CREATION-1\n"+old.line()+stamp(dir.resolve(old.object()))+"\n"+
-            stamp(dir.resolve(READERS))+"\n"+stamp(dir.resolve(WRITER))+"\n";
+            stamp(dir.resolve(READERS))+"\n"+stamp(dir.resolve(WRITER))+"\n"+stable(dir.resolve(old.object()))+"\n";
     }
     private void registered(Ref old,boolean hasBody)throws IOException {
         String[] a=text(dir.resolve(CREATION)).split("\n",-1);
-        need(a.length==6&&a[0].equals("PG-CREATION-1")&&(a[1]+"\n").equals(old.line())&&canonicalStamp(a[2])&&a[5].isEmpty(),"wrong creation receipt");
+        need(a.length==7&&a[0].equals("PG-CREATION-1")&&(a[1]+"\n").equals(old.line())&&canonicalStamp(a[2])&&qualified(a[5])&&a[6].isEmpty(),"wrong qualified creation receipt");
         need(a[3].equals(stamp(dir.resolve(READERS)))&&a[4].equals(stamp(dir.resolve(WRITER))),"registered mutex replaced");
-        if(hasBody) need(a[2].equals(stamp(dir.resolve(old.object()))),"not originally registered predecessor");
+        if(hasBody) need(a[2].equals(stamp(dir.resolve(old.object())))&&a[5].equals(stable(dir.resolve(old.object()))),"not originally registered predecessor");
     }
     private void lockShape(String name)throws IOException {
         Path p=dir.resolve(name);regular(p,0);
@@ -196,18 +197,17 @@ final class PrivateGenerations {
     private String receipt(UUID job,Ref old,Ref next){
         return "PG-RETIRE-1\n"+job+"\n"+old.line()+next.line();
     }
-    private String issuance(UUID job,Ref next)throws IOException{
-        // Capture the successor's original single-link creation stamp and the two-name
-        // receipt's stable inode/mtime immediately after issuing it. Rename changes ctime.
-        return "PG-ISSUANCE-1\n"+job+"\n"+next.line()+stamp(dir.resolve(next.object()))+"\n"+stamp(dir.resolve(WITNESS),true)+"\n";
+    private String issuance(UUID job,Ref next,String marker)throws IOException{
+        // Immutable independent registration; the marker's qualified original creation
+        // identity remains stable through both atomic renames. Never use equal bytes,
+        // inode+mtime, mutable ctime or a generated replacement as its authority.
+        return "PG-ISSUANCE-2\n"+job+"\n"+next.line()+stable(dir.resolve(next.object()))+"\n"+
+            stamp(dir.resolve(next.object()))+"\n"+stable(dir.resolve(marker))+"\n"+context(job)+"\n";
     }
     private void issued(String marker,UUID job,Ref old,Ref next)throws IOException{
-        String expected=receipt(job,old,next);
-        Path p=dir.resolve(marker),w=dir.resolve(WITNESS);
-        // Both names must be regular, sealed, and point to the same live issued metadata inode.
-        // An unrelated file containing every expected byte is still not our issued receipt.
-        need(text(p).equals(expected)&&text(w).equals(expected)&&Files.isSameFile(p,w)&&
-            text(dir.resolve("retire.issuance")).equals(issuance(job,next)),"unissued retirement receipt or successor");
+        Path p=dir.resolve(marker);
+        need(text(p).equals(receipt(job,old,next))&&
+            text(dir.resolve("retire.issuance")).equals(issuance(job,next,marker)),"unissued retirement receipt, successor or context");
     }
     private Observed observe(UUID job,boolean hashActive) throws IOException {
         Set<String> s=names();
@@ -227,7 +227,7 @@ final class PrivateGenerations {
         String prefix=OP+job+"\n"+base.line(),op=text(dir.resolve(journal));
         need(op.startsWith(prefix),"foreign operation receipt");
         Ref next=ref(op.substring(prefix.length()),newPin);
-        need(!next.id.equals(base.id),"generation reused");expected.add(journal);expected.add(next.object());expected.add(WITNESS);expected.add("retire.issuance");
+        need(!next.id.equals(base.id),"generation reused");expected.add(journal);expected.add(next.object());expected.add("retire.issuance");
         boolean staged=active.equals(ACTIVE+base.line());
         if(staged){need(!settled,"old pointer already settled");expected.add("pointer.next");}
         else need(active.equals(ACTIVE+next.line()),"unknown active pointer");
@@ -408,21 +408,9 @@ final class PrivateGenerations {
                 phase("PUB_CANDIDATE_BEGIN");object(next,source);phase("PUB_CANDIDATE_VERIFIED");
                 phase("PUB_OPERATION_BEGIN");immutableText(dir.resolve("operation"),OP+job+"\n"+initial.old.line()+next.line());phase("PUB_OPERATION_WRITTEN");
                 phase("PUB_READY_BEGIN");immutableText(dir.resolve(READY),receipt(job,initial.old,next));phase("PUB_READY_WRITTEN");
-                phase("PUB_LINK_BEGIN");
-                try{
-                    Files.createLink(dir.resolve(WITNESS),dir.resolve(READY));
-                }catch(AccessDeniedException e){phase("PUB_LINK_DENIED");throw e;}
-                catch(IOException|RuntimeException e){
-                    if(e instanceof FileSystemException){
-                        String reason=((FileSystemException)e).getReason();
-                        if("Operation not permitted".equals(reason))phase("PUB_LINK_ERRNO_EPERM");
-                        else if("Permission denied".equals(reason))phase("PUB_LINK_ERRNO_EACCES");
-                        else if("Operation not supported".equals(reason)||"Not supported".equals(reason))phase("PUB_LINK_ERRNO_UNSUPPORTED");
-                    }
-                    phase("PUB_LINK_FAILED");throw e;
-                }
-                phase("PUB_LINK_CREATED");
-                phase("PUB_ISSUANCE_BEGIN");immutableText(dir.resolve("retire.issuance"),issuance(job,next));phase("PUB_ISSUANCE_WRITTEN");
+                phase("PUB_WITNESS_CHECK_BEGIN");String registered=issuance(job,next,READY);
+                phase("PUB_WITNESS_VERIFIED");
+                phase("PUB_ISSUANCE_BEGIN");immutableText(dir.resolve("retire.issuance"),registered);phase("PUB_ISSUANCE_WRITTEN");
                 phase("PUB_POINTER_NEXT_BEGIN");immutableText(dir.resolve("pointer.next"),ACTIVE+next.line());phase("PUB_POINTER_NEXT_WRITTEN");
                 phase("PUB_STAGE_SYNC_BEGIN");syncDir(dir);phase("PUB_STAGE_SYNCED");
             }

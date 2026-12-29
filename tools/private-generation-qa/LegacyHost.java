@@ -78,9 +78,9 @@ public final class LegacyHost {
                 }
             }
             case "migrate" -> {
-                var store=new PrivateGenerations(root.getParent().resolve("private-copy"),
+                var store=HostAuthority.store(root.getParent().resolve("private-copy"),
                         new PrivateGenerations.Pin(BODY.length,PIN),
-                        new PrivateGenerations.Pin(1,sha(new byte[]{7})));
+                        new PrivateGenerations.Pin(1,sha(new byte[]{7})),"",p->{});
                 try(var source=open(root,Long.MAX_VALUE)){
                     store.bootstrap(source,Long.MAX_VALUE);
                     source.recheck();store.verifyBase();

@@ -47,7 +47,7 @@ class File(NamedTuple):
     identity: tuple[int, int, int, int, int, str]
 
 def record(path, cap=CAP, links=None):
-    expected_links = links if links is not None else (2 if path.rsplit("/",1)[-1] in ("retire.ready","retire.intent","retired","retire.witness") else 1)
+    expected_links = links if links is not None else 1
     """Bound reads and verify a regular file's stable independent identity before/after."""
     def identity():
         out = adb("stat", "-c", "%f:%d:%i:%s:%h:%Y", path, timeout=10).stdout.strip()
@@ -70,13 +70,73 @@ def creation_stamp(path,modtime=False):
     return tuple(map(int,m.groups()))
 
 
+def stable_fields(line):
+    """Canonical native witness receipt. Do not assert independent ioctl evidence from Toybox."""
+    m=re.fullmatch(rb"(0|[1-9][0-9]*) ([1-9][0-9]*) ([1-9][0-9]*) (0|[1-9][0-9]*) ([1-9][0-9]*) (0|[1-9][0-9]*) ([1-9][0-9]*)\n",line)
+    assert m,"noncanonical qualified creation witness"
+    values=tuple(map(int,m.groups()))
+    assert values[0]>0 and values[3]<1_000_000_000 and values[3]>0 and values[4]<=0xffffffff
+    assert all(v<=0x7fffffffffffffff for v in values) and values[6]<=0xffffffff
+    return values
+
+
+app_uid=None
+
+def owner_uid(path):
+    global app_uid
+    if app_uid is None:
+        u=adb("id","-u",timeout=10).stdout.strip()
+        assert re.fullmatch(r"[1-9][0-9]*",u) and int(u)>=10000
+        app_uid=int(u)
+        print("INDEPENDENT DISPOSABLE APP UID",app_uid,flush=True)
+    s=adb("stat","-c","%u",path,timeout=10).stdout.strip()
+    assert re.fullmatch(r"0|[1-9][0-9]*",s)
+    assert int(s)==app_uid,"private file not owned by disposable app UID"
+    return int(s)
+
+
+birth_support=None
+
+def birthtime(path):
+    """Optional second birth-time view. Toybox on the tested API may not expose %w/%W."""
+    global birth_support
+    if birth_support is False:return None
+    result=adb("stat","-c","%W:%w",path,check=False,timeout=10)
+    raw=result.stdout.strip()
+    m=re.fullmatch(r"([1-9][0-9]*):[^\n]+[.]([0-9]{9})(?: ?(?:[+-][0-9]{4}|[+-][0-9]{2}:[0-9]{2}|[A-Z]+))?",raw)
+    if m and result.returncode==0:
+        birth_support=True
+        return tuple(map(int,m.groups()))
+    assert birth_support is not True,"previously available independent birth-time view disappeared"
+    birth_support=False
+    print("INDEPENDENT TOYBOX BIRTHTIME UNAVAILABLE; native qualified birthtime/generation from exact receipt, not separate ioctl",flush=True)
+    return None
+
+
+reported_stamps=set()
+
+def verify_stable(line,actual,path):
+    fields=stable_fields(line)
+    assert stat.S_IMODE(actual.identity[0])==0o400 and actual.identity[4]==1
+    assert fields[:2]==actual.identity[1:3] and fields[5]==owner_uid(path), "witness does not identify actual sealed single-link object"
+    observed=birthtime(path)
+    if observed is not None:assert observed==fields[2:4],"different independently observed birth time"
+    key=(path,fields)
+    if key not in reported_stamps and len(reported_stamps)<12:
+        reported_stamps.add(key)
+        print("QUALIFIED NATIVE RECEIPT",path.rsplit("/",1)[-1],"stamp",fields,
+              "independent inode",actual.identity[1:3],"bytes",len(actual.body),"sha256",hashlib.sha256(actual.body).hexdigest(),
+              "birthtime independently matched" if observed is not None else "native birthtime/generation; inode independently matched",flush=True)
+    return fields
+
+
 def verify_creation(base,oldref,old_present=True):
     name=path_for(oldref)
     creation=base["base.creation"]
     prefix=b"PG-CREATION-1\n"+oldref
     assert creation.body.startswith(prefix) and stat.S_IMODE(creation.identity[0])==0o400
     stamps=creation.body.removeprefix(prefix).splitlines(keepends=True)
-    assert len(stamps)==3
+    assert len(stamps)==4
     for index,(line,key) in enumerate(zip(stamps,(name,"readers.lock","writer.lock"))):
         m=re.fullmatch(rb"(0|[1-9][0-9]*) ([1-9][0-9]*) (0|[1-9][0-9]*) (0|[1-9][0-9]*)\n",line)
         assert m and int(m[4])<1_000_000_000
@@ -85,19 +145,65 @@ def verify_creation(base,oldref,old_present=True):
         assert stat.S_IMODE(registered.identity[0])==(0o400 if index==0 else 0o600)
         assert tuple(map(int,m.groups()[:2]))==registered.identity[1:3]
         assert tuple(map(int,m.groups()))==creation_stamp(DIR+"/"+key), "different creation/lock identity: "+key
+    if old_present: verify_stable(stamps[3],base[name],DIR+"/"+name)
+    else: stable_fields(stamps[3])
 
 
-def verify_issuance(job,newref,issuance,candidate,witness):
-    prefix=b"PG-ISSUANCE-1\n"+job.encode("ascii")+b"\n"+newref
+def verify_issuance(job,newref,issuance,candidate,marker,marker_name="retire.ready",context=None):
+    prefix=b"PG-ISSUANCE-2\n"+job.encode("ascii")+b"\n"+newref
     assert issuance.body.startswith(prefix) and stat.S_IMODE(issuance.identity[0])==0o400 and issuance.identity[4]==1
     lines=issuance.body.removeprefix(prefix).splitlines(keepends=True)
-    assert len(lines)==2
-    for idx,(line,actual,key) in enumerate(zip(lines,(candidate,witness),(path_for(newref),"retire.witness"))):
-        m=re.fullmatch(rb"(0|[1-9][0-9]*) ([1-9][0-9]*) (0|[1-9][0-9]*) (0|[1-9][0-9]*)\n",line)
-        assert m and int(m[4])<1_000_000_000
-        assert stat.S_IMODE(actual.identity[0])==0o400 and actual.identity[4]==idx+1
-        assert tuple(map(int,m.groups()[:2]))==actual.identity[1:3]
-        assert tuple(map(int,m.groups()))==creation_stamp(DIR+"/"+key,bool(idx)), "different registered successor/issuance: "+key
+    assert len(lines)==4 and re.fullmatch(rb"[a-f0-9]{64}\n",lines[3])
+    successor=verify_stable(lines[0],candidate,DIR+"/"+path_for(newref))
+    ctime=re.fullmatch(rb"(0|[1-9][0-9]*) ([1-9][0-9]*) (0|[1-9][0-9]*) (0|[1-9][0-9]*)\n",lines[1])
+    assert ctime and int(ctime[4])<1000000000
+    assert tuple(map(int,ctime.groups()))==creation_stamp(DIR+"/"+path_for(newref)), "successor ctime changed"
+    assert tuple(map(int,ctime.groups()[:2]))==successor[:2]
+    retired_marker=verify_stable(lines[2],marker,DIR+"/"+marker_name)
+    assert retired_marker[:2]!=successor[:2]
+    if context is not None: assert lines[3]==context+b"\n", "external issuance context changed"
+
+
+def parse_external_log(content,pid):
+    """Only three canonical, bounded context messages from the actual live fixture PID."""
+    values={};triplets=[]
+    for line in content.splitlines()[-96:]:
+        m=re.fullmatch(r"\d\d-\d\d \d\d:\d\d:\d\d[.]\d{3}\s+([1-9][0-9]*)\s+[1-9][0-9]*\s+[VDIWEF]\s+OwnedPubDiag\s*:\s*CONTEXT_(OWNER|SQLITE|SHA)=(.{1,160})",line)
+        if not m or m[1]!=pid:continue
+        key,raw=m[2],m[3].encode("ascii")
+        if key=="OWNER": values={"OWNER":raw};stable_fields(raw+b"\n")
+        elif key=="SQLITE" and list(values)==["OWNER"]:values[key]=raw;stable_fields(raw+b"\n")
+        elif key=="SHA" and list(values)==["OWNER","SQLITE"]:
+            assert re.fullmatch(rb"[a-f0-9]{64}",raw)
+            triplets.append((values["OWNER"],values["SQLITE"],raw));values={}
+        else:values={}
+    assert triplets,"no qualified owner/SQLite context witness from actual publication PID"
+    assert all(t==triplets[0] for t in triplets),"inconsistent external context witnesses"
+    return triplets[0]
+
+
+def capture_external_context(pid):
+    assert re.fullmatch(r"[1-9][0-9]*",pid)
+    data=cold.adb("logcat","-d","-t","4096","-v","threadtime","OwnedPubDiag:V","*:S",timeout=10).stdout
+    return parse_external_log(data,pid)
+
+
+def verify_external_context(job,db,triplet,settled=False):
+    owner_path="no_backup/studio-private-settled-"+job if settled else pipeline.MARKER
+    db_path="no_backup/studio-model-job-"+job+"/chunks.sqlite"
+    owner=exact_record(owner_path,pipeline.marker_expected(job))
+    sql=record(db_path,cap=512*1024)
+    assert sql.body==db.blob
+    owner_stamp,db_stamp,declared=triplet
+    for raw,actual,path in ((owner_stamp,owner,owner_path),(db_stamp,sql,db_path)):
+        coords=stable_fields(raw+b"\n")
+        assert coords[:2]==actual.identity[1:3] and coords[5]==owner_uid(path) and actual.identity[4]==1
+        observed=birthtime(path)
+        if observed is not None:assert observed==coords[2:4]
+    recipe=b"PG-EXTERNAL-1\n"+job.encode("ascii")+b"\n"+owner_stamp+b"\n"+db_stamp+b"\n"+str(len(sql.body)).encode()+b"\n"+hashlib.sha256(owner.body).hexdigest().encode()+b"\n"+hashlib.sha256(sql.body).hexdigest().encode()+b"\n"
+    observed=hashlib.sha256(recipe).hexdigest().encode("ascii")
+    assert observed==declared,"external context digest mismatch"
+    return observed
 
 
 def absent(path):
@@ -160,7 +266,7 @@ def phases(job, oldref, base, initial, phase, staged=None):
     ng, nsize, npin = ref(newref)
     assert (nsize, npin) == (TOTAL, PIN) and ng != ref(oldref)[0]
     newpath = path_for(newref)
-    expected = {*base, "active", newpath, newop, "retire.ready", "retire.witness", "retire.issuance"}
+    expected = {*base, "active", newpath, newop, "retire.ready", "retire.issuance"}
     if phase == "staged": expected.add("pointer.next")
     assert entries(DIR) == expected
     for k,v in base.items():
@@ -168,19 +274,18 @@ def phases(job, oldref, base, initial, phase, staged=None):
     verify_creation(base,oldref)
     registration = b"PG-RETIRE-1\n" + job.encode("ascii") + b"\n" + oldref + newref
     ready = exact_record(DIR+"/retire.ready",registration)
-    witness = exact_record(DIR+"/retire.witness",registration)
-    assert ready==witness and stat.S_IMODE(ready.identity[0])==0o400 and ready.identity[4]==2
+    assert stat.S_IMODE(ready.identity[0])==0o400 and ready.identity[4]==1
     candidate = exact_record(DIR+"/"+newpath, BODY)
     issuance=record(DIR+"/retire.issuance")
-    verify_issuance(job,newref,issuance,candidate,witness)
+    verify_issuance(job,newref,issuance,candidate,ready)
     assert candidate.identity[1:3] != base[name].identity[1:3]
     pointer = exact_record(DIR+"/active", b"PG-ACTIVE-1\n"+(oldref if phase == "staged" else newref))
     if phase == "staged":
         assert pointer == initial
         next_pointer = exact_record(DIR+"/pointer.next", b"PG-ACTIVE-1\n"+newref)
-        return newref, candidate, operation, next_pointer, ready, witness, issuance
+        return newref, candidate, operation, next_pointer, ready, issuance
     assert staged is not None
-    assert (newref,candidate,operation,pointer,ready,witness,issuance) == staged, "not same verified candidate, receipt and committed pointer"
+    assert (newref,candidate,operation,pointer,ready,issuance) == staged, "not same verified candidate, receipt and committed pointer"
     absent(DIR+"/pointer.next")
     return staged
 

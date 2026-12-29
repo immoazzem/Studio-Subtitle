@@ -52,7 +52,7 @@ final class OwnedFixturePublication {
     private static PrivateGenerations store(Path root)throws IOException{
         return new PrivateGenerations(root.resolve(DIR),
             new PrivateGenerations.Pin(SIZE,OLD),new PrivateGenerations.Pin(SIZE,NEW),OwnedFixturePublication::creationStamp,
-            OwnedFixturePublication::traceStore);
+            QualifiedCreation::stable,g->externalContext(root,g),OwnedFixturePublication::traceStore);
     }
     private static void traceStore(String phase){
         // Only fixed diagnostic tokens from the disposable store; no path, raw error, or data.
@@ -62,9 +62,9 @@ final class OwnedFixturePublication {
     private static String creationStamp(Path p,boolean metadataPair)throws IOException{
         try{
             android.system.StructStat stat=android.system.Os.lstat(p.toString());
-            require(android.system.OsConstants.S_ISREG(stat.st_mode)&&stat.st_nlink==(metadataPair?2:1),"invalid private creation inode");
-            android.system.StructTimespec time=metadataPair?stat.st_mtim:stat.st_ctim;
-            return stat.st_dev+" "+stat.st_ino+" "+time.tv_sec+" "+time.tv_nsec;
+            require(!metadataPair&&android.system.OsConstants.S_ISREG(stat.st_mode)&&stat.st_nlink==1,
+                "invalid private creation inode");
+            return stat.st_dev+" "+stat.st_ino+" "+stat.st_ctim.tv_sec+" "+stat.st_ctim.tv_nsec;
         }catch(android.system.ErrnoException e){throw new IOException("private creation stamp unavailable",e);}
     }
     private static boolean exists(Path p)throws IOException{return ExclusiveTransferSlot.attributes(p)!=null;}
@@ -80,6 +80,60 @@ final class OwnedFixturePublication {
             while(count<actual.length){int n=in.read(actual,count,actual.length-count);require(n>0,"short external owner");count+=n;}
             require(in.read()==-1&&Arrays.equals(expected,actual),"external owner identity changed");
         }
+    }
+    /** Context registered with the operation only after the worker's original terminal
+     * SQLite checks. Read raw bytes boundedly after SQL close; this never opens SQLite
+     * or its mutex. Unknown/dirty inventory holds. The owner rename preserves its tuple. */
+    private static long sqliteExtent(Path db)throws IOException{
+        require(OwnedFixtureChunks.NAME.equals(db.getFileName().toString()),"unexpected terminal name");
+        Set<String> want=new HashSet<>(Arrays.asList("writer.lock",OwnedFixtureChunks.NAME));
+        try(DirectoryStream<Path> entries=Files.newDirectoryStream(db.getParent())){
+            for(Path child:entries)require(want.remove(child.getFileName().toString()),"unknown terminal inventory");
+        }
+        require(want.isEmpty(),"incomplete terminal inventory");
+        BasicFileAttributes a=Files.readAttributes(db,BasicFileAttributes.class,NOFOLLOW_LINKS);
+        require(a.isRegularFile()&&a.size()>0&&a.size()<=OwnedFixtureChunks.FILE_ALLOWANCE,"invalid terminal extent");
+        return a.size();
+    }
+    private static String sqliteDigest(Path db,long n)throws IOException{
+        java.security.MessageDigest digest=BoundModelJob.sha();
+        try(InputStream in=Files.newInputStream(db,READ,NOFOLLOW_LINKS)){
+            byte[] chunk=new byte[4096];long count=0;
+            while(count<n){
+                int r=in.read(chunk,0,(int)Math.min(chunk.length,n-count));
+                require(r>0,"short terminal SQLite");
+                count+=r;digest.update(chunk,0,r);
+            }
+            require(in.read()==-1,"unexpected terminal extent");
+        }
+        return BoundModelJob.hex(digest.digest());
+    }
+    private static String externalContext(Path root,UUID g)throws IOException{
+        Objects.requireNonNull(g);
+        boolean live=exists(owner(root)), archived=exists(archive(root,g));
+        require(live!=archived,"ambiguous external context");
+        Path receipt=live?owner(root):archive(root,g);
+        Path db=BoundModelJob.location(root,g).resolve(OwnedFixtureChunks.NAME);
+        markerPin(receipt,g);
+        String ownerStamp=QualifiedCreation.stable(receipt);
+        long dbSize=sqliteExtent(db);
+        String dbStamp=QualifiedCreation.stable(db);
+        String dbHash=sqliteDigest(db,dbSize);
+        require(dbSize==sqliteExtent(db)&&dbStamp.equals(QualifiedCreation.stable(db)),"terminal SQLite changed");
+        markerPin(receipt,g);
+        require(live==exists(owner(root))&&archived==exists(archive(root,g))&&
+            ownerStamp.equals(QualifiedCreation.stable(receipt)),"owner context changed");
+        String canonical="PG-EXTERNAL-1\n"+g+"\n"+ownerStamp+"\n"+dbStamp+"\n"+dbSize+"\n"+
+            BoundModelJob.digest(marker(g))+"\n"+dbHash+"\n";
+        String context=BoundModelJob.digest(canonical.getBytes(StandardCharsets.US_ASCII));
+        // Independent host test compares only these bounded synthetic fixture tuples
+        // against its own raw owner/SQLite readbacks. No path or source data is logged.
+        try{
+            android.util.Log.i("OwnedPubDiag","CONTEXT_OWNER="+ownerStamp);
+            android.util.Log.i("OwnedPubDiag","CONTEXT_SQLITE="+dbStamp);
+            android.util.Log.i("OwnedPubDiag","CONTEXT_SHA="+context);
+        }catch(RuntimeException ignored){}
+        return context;
     }
     /** Called only by an explicit instrumentation seed under the real empty-inventory
      * Android admission mutex. No legacy file is ever adopted by path/tag/hash. */
@@ -103,14 +157,25 @@ final class OwnedFixturePublication {
     }
     static <T extends Closeable> PrivateGenerations.ReadLease<T> acquireReader(Path root,UUID g,PrivateGenerations.Opener<T> acquire)throws IOException{
         Objects.requireNonNull(g);Objects.requireNonNull(acquire);
-        return store(root).openActive(g,(path,size,digest)->{
-            readerOwner(root,g,digest);
-            T held=Objects.requireNonNull(acquire.open(path,size,digest));
-            try { readerOwner(root,g,digest);return held; }
-            catch(IOException|RuntimeException|Error e){
-                try{held.close();}catch(IOException close){e.addSuppressed(close);}throw e;
-            }
-        });
+        // The raw terminal-context read must not open/close a SQLite inode while a
+        // cooperative job transaction owns it. Hold the original job lease only
+        // through selection, never through the caller's subsequent model consumption.
+        PrivateGenerations.ReadLease<T> result=null;
+        try(BoundModelJob j=new BoundModelJob(root,g,OwnedFixtureWorker.SPEC)){
+            require(j.dir.equals(BoundModelJob.location(root,g)),"wrong reader context");
+            result=store(root).openActive(g,(path,size,digest)->{
+                readerOwner(root,g,digest);
+                T held=Objects.requireNonNull(acquire.open(path,size,digest));
+                try { readerOwner(root,g,digest);return held; }
+                catch(IOException|RuntimeException|Error e){
+                    try{held.close();}catch(IOException close){e.addSuppressed(close);}throw e;
+                }
+            });
+        }catch(IOException|RuntimeException|Error e){
+            if(result!=null)try{result.close();}catch(IOException close){e.addSuppressed(close);}
+            throw e;
+        }
+        return result;
     }
     static boolean fresh(Path root)throws IOException{
         if(!exists(root.resolve(DIR))) return !exists(root.resolve(LEGACY_DIR));

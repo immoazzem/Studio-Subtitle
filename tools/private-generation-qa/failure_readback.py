@@ -90,13 +90,11 @@ def describe(found,job=None,oldref=None):
     marker_names=[name for name in ("retire.ready","retire.intent","retired") if name in found]
     if len(marker_names)==1:
         marker=marker_names[0];m=found[marker];w=found.get("retire.witness")
-        if m.body==expected and w is None and marker=="retire.ready" and m.identity[4]==1:
-            result["receipt"]="UNPAIRED_READY"
-        elif m.body==expected and w==m and m.identity[4]==2 and stat.S_IMODE(m.identity[0])==0o400:
-            result["receipt"]="EXACT_PAIR"
+        if m.body==expected and w is None and m.identity[4]==1 and stat.S_IMODE(m.identity[0])==0o400:
+            result["receipt"]="SINGLE_SEALED_MARKER"
         else:result["receipt"]="MISMATCH"
     elif marker_names:result["receipt"]="MISMATCH"
-    if all((result["pointer"]=="OLD",result["target"]=="EXACT_NEW",result["receipt"]=="EXACT_PAIR",
+    if all((result["pointer"]=="OLD",result["target"]=="EXACT_NEW",result["receipt"]=="SINGLE_SEALED_MARKER",
             result["pre_pointer"]=="EXACT_NEXT","retire.issuance" in found)):
         result["stage_shape"]="ALL_PUBLICATION_FILES_PRESENT_NOT_VALIDATED"
     return result
@@ -109,7 +107,7 @@ def filter_log(content):
         m=re.fullmatch(r"\d\d-\d\d \d\d:\d\d:\d\d[.]\d{3}\s+([1-9][0-9]*)\s+[1-9][0-9]*\s+[VDIWEF]\s+([A-Za-z]+)\s*:\s*(.{1,192})",line)
         if not m or m[2] not in TAGS:continue
         pid,tag,msg=m.groups()
-        if tag=="OwnedPubDiag" and re.fullmatch(r"(?:STORE=[A-Z][A-Z0-9_]{0,47}|PHASE=[A-Z][A-Z0-9_]{0,47}|REFUSE=[A-Z][A-Z0-9_]{0,47} TYPE="+TOKEN+r" ROOT="+TOKEN+r")",msg):
+        if tag=="OwnedPubDiag" and re.fullmatch(r"(?:STORE=[A-Z][A-Z0-9_]{0,47}|PHASE=[A-Z][A-Z0-9_]{0,47}|REFUSE=[A-Z][A-Z0-9_]{0,47} TYPE="+TOKEN+r" ROOT="+TOKEN+r"|CONTEXT_(?:OWNER|SQLITE)=(?:[0-9]{1,19} ){6}[0-9]{1,19}|CONTEXT_SHA=[a-f0-9]{64})",msg):
             out.append((pid,tag,msg))
         elif tag=="QaPipelineStage" and re.fullmatch(r"PANEL_PRESENT (?:[A-Z][A-Z0-9_]{0,47})(?:,[A-Z][A-Z0-9_]{0,47})*",msg):out.append((pid,tag,msg))
         elif tag=="QaRetireAction":

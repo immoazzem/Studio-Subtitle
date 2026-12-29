@@ -20,6 +20,16 @@ OTHER='c19d24e1-9280-4583-b18a-da8ce2861e38'
 
 def sha(data):return hashlib.sha256(data).hexdigest()
 
+def host_probe(folder):
+    exe=str(Path(folder)/"qualified-probe")
+    subprocess.run(["cc","-std=c11","-Wall","-Wextra","-Werror","-O2",str(HERE/"host_qualified.c"),"-ldl","-o",exe],check=True)
+    return exe
+
+def test_root():
+    # These positive qualified-witness controls require the repository filesystem,
+    # not temporary tmpfs. A separate negative test exercises unavailable identity.
+    return tempfile.TemporaryDirectory(prefix=".qa-qualified-",dir=HERE.parents[1])
+
 def compiler():
     exe=shutil.which("javac")
     return [exe] if exe else ["java","-m","jdk.compiler/com.sun.tools.javac.Main"]
@@ -27,17 +37,19 @@ def compiler():
 class GenerationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.out=tempfile.TemporaryDirectory()
+        cls.out=tempfile.TemporaryDirectory(); cls.probe=host_probe(cls.out.name)
         subprocess.run([*compiler(),"-source","17","-target","17","-Xlint:all,-options","-Werror","-d",cls.out.name,
-                        str(HERE/"PrivateGenerations.java"),str(HERE/"GenerationHost.java")],check=True)
+                        str(HERE/"PrivateGenerations.java"),str(HERE/"HostAuthority.java"),str(HERE/"GenerationHost.java")],check=True)
     @classmethod
     def tearDownClass(cls):cls.out.cleanup()
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.tmp=test_root();self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name);self.store=self.root/"store"
         (self.root/"source").write_bytes(BODY);(self.root/"legacy").write_bytes(OLD)
+        (self.root/"external.owner").write_bytes(b"host owner fixture")
+        (self.root/"terminal.proof").write_bytes(BODY)
     def cmd(self,op,mode="",job=JOB,ceiling=MAX):
-        return ["java","-XX:-UsePerfData","-cp",self.out.name,"com.studiosubtitle.GenerationHost",str(self.root),op,job,mode,str(ceiling)]
+        return ["java","-XX:-UsePerfData","-Dstudio.qa.creation.probe="+self.probe,"-cp",self.out.name,"com.studiosubtitle.GenerationHost",str(self.root),op,job,mode,str(ceiling)]
     def runop(self,op,*,mode="",job=JOB,ceiling=MAX,hold=False):
         r=subprocess.run(self.cmd(op,mode,job,ceiling),capture_output=True,text=True,timeout=10)
         self.assertEqual(r.returncode,9 if hold else 0,(r.stdout,r.stderr))
@@ -77,7 +89,7 @@ class GenerationTest(unittest.TestCase):
         self.runop("base")
         base=self.ref("active","PG-ACTIVE-1",OLD)
         p=self.waiting("stage")
-        stage=self.snap();self.assertEqual(len(stage),12)
+        stage=self.snap();self.assertEqual(len(stage),11)
         new=self.ref("pointer.next","PG-ACTIVE-1",BODY);self.assertNotEqual(base.split()[0],new.split()[0])
         self.assertEqual(self.ref("active","PG-ACTIVE-1",OLD),base)
         receipt=f"PG-OP-1\n{JOB}\n{base}\n{new}\n".encode()
@@ -88,7 +100,7 @@ class GenerationTest(unittest.TestCase):
             self.assertEqual(self.runop("read"),["STAGED","CALLS 0 0"]);self.assertEqual(self.snap(),stage)
         self.runop("read",job=OTHER,hold=True);self.runop("settle",hold=True)
         p=self.waiting("commit");self.assertNotIn("settled",self.snap());self.kill(p)
-        committed=self.snap();self.assertEqual(len(committed),11);self.assertNotIn("pointer.next",committed)
+        committed=self.snap();self.assertEqual(len(committed),10);self.assertNotIn("pointer.next",committed)
         self.assertEqual(self.ref("active","PG-ACTIVE-1",BODY),new)
         self.assertEqual(committed["active"][1],stage["pointer.next"][1])
         for _ in range(2):

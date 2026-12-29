@@ -4,16 +4,16 @@ import subprocess
 import tempfile
 from pathlib import Path
 import unittest
-from test_generation import HERE, OLD, BODY, JOB, OTHER, sha, compiler, GenerationTest
+from test_generation import HERE, OLD, BODY, JOB, OTHER, sha, compiler, GenerationTest, host_probe
 
 class ActiveReaderTest(GenerationTest):
     @classmethod
     def setUpClass(cls):
-        cls.out=tempfile.TemporaryDirectory()
+        cls.out=tempfile.TemporaryDirectory();cls.probe=host_probe(cls.out.name)
         subprocess.run([*compiler(),"-source","17","-target","17","-Xlint:-options","-d",cls.out.name,
-                       *map(lambda n:str(HERE/n),["PrivateGenerations.java","GenerationHost.java","LegacyInput.java","LegacyHost.java","ActiveReaderHost.java"])],check=True)
+                       *map(lambda n:str(HERE/n),["PrivateGenerations.java","HostAuthority.java","GenerationHost.java","LegacyInput.java","LegacyHost.java","ActiveReaderHost.java"])],check=True)
     def cmd_reader(self,mode="normal",job=JOB):
-        return ["java","-XX:-UsePerfData","--add-opens=java.base/sun.nio.ch=ALL-UNNAMED","--add-opens=java.base/java.io=ALL-UNNAMED","-cp",self.out.name,"com.studiosubtitle.ActiveReaderHost",str(self.root),job,mode]
+        return ["java","-XX:-UsePerfData","-Dstudio.qa.creation.probe="+self.probe,"--add-opens=java.base/sun.nio.ch=ALL-UNNAMED","--add-opens=java.base/java.io=ALL-UNNAMED","-cp",self.out.name,"com.studiosubtitle.ActiveReaderHost",str(self.root),job,mode]
     def identity_body(self,body):
         for file in self.store.glob("g-*.bin"):
             if file.read_bytes()==body:

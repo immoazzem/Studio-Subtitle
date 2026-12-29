@@ -26,7 +26,7 @@ public final class GenerationHost {
         Path root=Paths.get(a[0]); String op=a[1],mode=a[3];UUID job=UUID.fromString(a[2]);
         long ceiling=Long.parseLong(a[4]);
         boolean traced=mode.contains("trace");
-        PrivateGenerations store=new PrivateGenerations(root.resolve("store"),OLD,NEW,(PrivateGenerations.TraceSink)phase->{
+        PrivateGenerations store=HostAuthority.store(root.resolve("store"),OLD,NEW,mode,phase->{
             if(mode.equals("trace-throws"))throw new IllegalStateException("diagnostic sink deliberately unavailable");
             if(traced)System.err.println("STORE="+phase);
         });

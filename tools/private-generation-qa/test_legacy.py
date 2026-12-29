@@ -8,9 +8,11 @@ import sys
 import tempfile
 import unittest
 
+from test_generation import test_root, host_probe
 CLASSES=sys.argv[1]
+PROBE=host_probe(CLASSES)
 sys.argv=[sys.argv[0]]
-JAVA=["java","-XX:-UsePerfData","--add-opens=java.base/sun.nio.ch=ALL-UNNAMED","--add-opens=java.base/java.io=ALL-UNNAMED","-cp", CLASSES,"com.studiosubtitle.LegacyHost"]
+JAVA=["java","-XX:-UsePerfData","-Dstudio.qa.creation.probe="+PROBE,"--add-opens=java.base/sun.nio.ch=ALL-UNNAMED","--add-opens=java.base/java.io=ALL-UNNAMED","-cp", CLASSES,"com.studiosubtitle.LegacyHost"]
 
 def run(root,phase):
     p=subprocess.run(JAVA+[str(root),phase],check=True,capture_output=True,text=True,timeout=30)
@@ -18,7 +20,7 @@ def run(root,phase):
 
 class Legacy(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory()
+        self.tmp=test_root()
         self.root=pathlib.Path(self.tmp.name)/"synthetic-legacy"
         run(self.root,"seed")
         self.body=self.root/"legacy.bin"
