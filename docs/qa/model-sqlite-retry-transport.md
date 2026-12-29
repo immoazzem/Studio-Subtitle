@@ -1,0 +1,32 @@
+# Single full readback after an interrupted private model copy
+
+**Pass for this synthetic recovery gate; keep manual download Pause off.** After a real Android process kill, a host read **all 33,554,469 bytes** of the new, explicitly requested retry and compared them byte-for-byte against its original source. This was a private fixture candidate, not an installed model or a shipping Pause/Resume feature.
+
+[Successful standard public run 52457940247 / job 162279607673](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52457940247/job/162279607673) · [exact tested 855c00c736eb1e3c184efd859af275f6f7d5240b](https://github.com/immoazzem/Studio-Subtitle/commit/855c00c736eb1e3c184efd859af275f6f7d5240b) · branch `qa/model-sqlite-retry-transport` · Android 15 / API 35 x86_64 on one standard `ubuntu-24.04` runner. All changes since [the previous proof c6eca8c8](https://github.com/immoazzem/Studio-Subtitle/commit/c6eca8c8e79561adf0460247a5ae5b7f8943e62d) are confined to QA, its workflow, and documentation; the tracked `app/` tree remains `d1bf52695c35f190069018f14bf2548414bfe17a`.
+
+## What happened on the fresh emulator
+
+- The loopback origin served the first 8,388,608 bytes and saw the first connection close while the rest was withheld. One explicit conditional request fetched `bytes=8388608-33554468` (25,165,861 bytes). The history was still exactly two GETs after the kill, explicit retry, external comparison, and final cold hold. Nothing fetched a real model.
+- The writer forced the 8 MiB private output, acknowledged its generation and PID, and was still alive when the outside controller sent SIGKILL to **2852**. The controller observed that PID disappear and instrumentation report **Process crashed**. Fresh PID **3218** checked the retained prefix, owner and installed sentinels and refused overwrite, release and ordinary transfer admission.
+- The predecessor's behavior failed the intended **no distinct retry candidate** assertion. Explicit retry refused the wrong owner and a planning ceiling one byte short before the same-owner positive case. PID **3586** verified the sealed SQLite source, wrote a different CREATE_NEW private file, forced/closed/reopened it, and checked its full pin without touching the interrupted output. After the external readback another cold PID, **3754**, checked both hashes, refused a duplicate retry/release/ordinary admission, and found the owner and installed sentinels unchanged.
+- One shell-v2, no-PTY binary command read only the retry. A separate deliberate remote exit returned **47**, with zero stdout/stderr bytes, verifying remote-status propagation. The host compared each incoming block with its separately generated, pinned source, required exact EOF on both, and made **no second read attempt**. Result: **33,554,469 received and equal, no differing byte, rc 0, zero stderr bytes, 370 ms**; SHA-256 `7e39e7bc161be926590e8964169a5e78492e2c1f8878c20eec287cb3a1fff9ce`.
+
+| Object | Logical / allocated bytes | Device : inode | Evidence in this run |
+| --- | ---: | --- | --- |
+| Sealed DB | 33,878,016 / 33,882,112 | 65070 : 492081 | Same metadata and SHA before kill, at cold hold and after retry. No host DB copy. |
+| Original partial | 8,388,608 / 8,392,704 | 65070 : 492671 | Same metadata and prefix SHA at cold hold and after retry. No host partial copy. |
+| Explicit retry | 33,554,469 / 33,562,624 | 65070 : 492407 | Matching metadata and full hash immediately before/after the **one** independent full stream. |
+
+DB SHA-256 `149e4ad9d273378bbe36e5523e187fd5d6508834a66a73adcc40328c7058f245`; partial SHA-256 `1e6db8b80f4a476c50322ae441cdec5555820e110ca2417bd23d2058cf91cfa8`. Allocation is observed blocks, not reserved space.
+
+## Transport, earlier failures, and scope
+
+Across 38 runner samples ADB answered `device` and the same QEMU PID **3203** (Linux start tick **45873**) was present. Available runner memory immediately before/after transfer: **5,849,676 / 5,844,816 KiB**; QEMU RSS **3,807,176 KiB** at both boundaries. Sampled host and service-cgroup OOM kill counters stayed at zero; no matching kernel OOM/emulator fault was reported and no natural launcher exit had been recorded before teardown. These are samples from this successful job, **not a diagnosis of the previous emulator**.
+
+[Previous interrupted-copy run](model-sqlite-interrupted-copy.md) independently read the sealed DB and original 8 MiB prefix in its own generation; its retry stopped at **1,941,504** host bytes with rc 255 and ADB offline. This new job independently captured only the retry (no bulk SQLite/prefix transfers ahead of it). Do not pool the two jobs as three full observations in the same generation. The previous disconnect's cause is still unknown.
+
+[First transport run 52457302539 / job 162277505479](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52457302539/job/162277505479) at [924e2cab167c58ee6fa0e8a4ba6256983bcdec5a](https://github.com/immoazzem/Studio-Subtitle/commit/924e2cab167c58ee6fa0e8a4ba6256983bcdec5a) was **red before Android**: the existing preparer allowed only the two earlier QA refs. That failure reproduced locally. The correction added this one exact branch; three allowed refs produced byte-identical sets of eight overlay files, while main, a near-match, a tag and two non-Actions cases all refused without writing output. The corrective push was a distinct run, not a retry of the old SHA. Each run had a single standard public job, attempt 1, **zero uploaded artifacts**.
+
+Corrective accounting: **4 positive Android instrumentation invocations**; one deliberately failing baseline and one externally killed invocation are not counted as passes. Host: **341 app tests passed, 1 skipped (342 total)**; **8 preparation + 16 streaming/liveness + 10 observer + 11 path/status** host checks passed. Debug lint and both disposable debug/test builds succeeded. No signing, distribution, production route, new UI, merge, release or deployment.
+
+**Next bounded gate:** interrupt the retry itself and test an explicitly requested, same-owner discard on a disposable generation: after a cold restart, preserve the installed sentinel and unrelated jobs; only release the matching generation once its private data is safely settled. No automatic cleanup or publication is established here. Real ENOSPC/capacity, power loss, real-model verification, final installation, compatible signing and physical Galaxy S24 Ultra acceptance remain open.
