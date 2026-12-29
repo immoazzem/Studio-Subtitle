@@ -483,4 +483,104 @@ class PipelineOwnedJourneyTest {
         assertFalse(ownerMarker.exists())
         assertFalse(visible("Publish QA fixture") || visible("Settle QA fixture"))
     }
+    // Host observes app-private proof while instrumentation and the live UI stay
+    // in the SAME process. Releases are test-driver-only barriers, never a
+    // substitute for the Pipeline read/publish/settle buttons.
+    private fun readerBarrier(label: String, kill: Boolean = false) {
+        val witness = File(ctx.filesDir, "qa-reader-barrier-$label")
+        val release = File(ctx.filesDir, "qa-reader-release-$label")
+        assertFalse(witness.exists() || release.exists())
+        witness.outputStream().use { out ->
+            out.write(("${Process.myPid()}\n").toByteArray(Charsets.US_ASCII)); out.fd.sync()
+        }
+        if (kill) awaitKill()
+        waitFor("host readback at reader boundary $label", 120_000) { release.isFile }
+    }
+
+    private fun openQaReader(lane: String) {
+        tap("Read QA $lane")
+        text("Finish QA $lane")
+    }
+
+    private fun finishQaReader(lane: String) {
+        tap("Finish QA $lane")
+        text("QA $lane done")
+    }
+
+    private fun readerLiveSwitch(old: String, fresh: String, oldFirst: Boolean, staged: Boolean) {
+        setup(); ensureFreshPid()
+        assertTrue(pref.edit().putBoolean("holdBeforeRename", !staged).commit())
+        launcher()
+        generationState(if (staged) "QA candidate staged" else "Verified QA model", "Publish QA fixture")
+        openQaReader(old)
+        readerBarrier("old-held")
+        // Only the user-visible Publish button switches the active pointer.
+        tap("Publish QA fixture")
+        if (!staged) {
+            generationState("QA candidate waiting before rename")
+            readerBarrier("candidate")
+            assertTrue(pref.edit().remove("holdBeforeRename").commit())
+        }
+        generationState("QA fixture published; owner held", "Settle QA fixture")
+        readerBarrier("committed")
+        openQaReader(fresh)
+        readerBarrier("both-held")
+        // One orientation settles before either read completes. The other
+        // leaves the owner held for a separate cold-reader process-death case.
+        if (oldFirst) {
+            tap("Settle QA fixture")
+            generationState("QA fixture settled")
+            readerBarrier("settled-both-held")
+        }
+        finishQaReader(if (oldFirst) old else fresh)
+        readerBarrier("first-done")
+        finishQaReader(if (oldFirst) fresh else old)
+        readerBarrier("both-done")
+        generationState(if (oldFirst) "QA fixture settled" else "QA fixture published; owner held")
+    }
+
+    @Test fun readerLiveSwitchOldA() = readerLiveSwitch("A", "B", true, true)
+    @Test fun readerLiveSwitchOldB() = readerLiveSwitch("B", "A", false, false)
+
+    @Test fun readerColdStaged() {
+        setup(); ensureFreshPid()
+        assertTrue(pref.edit().remove("holdBeforeRename").commit())
+        launcher()
+        generationState("QA candidate staged", "Publish QA fixture")
+        openQaReader("A")
+        readerBarrier("cold-staged-reader", true)
+    }
+
+    @Test fun readerColdCommitted() {
+        setup(); ensureFreshPid()
+        assertTrue(pref.edit().remove("holdBeforeRename").commit())
+        launcher()
+        generationState("QA fixture published; owner held", "Settle QA fixture")
+        openQaReader("A")
+        readerBarrier("cold-committed-reader", true)
+    }
+
+    @Test fun readerColdSettled() {
+        setup(); ensureFreshPid(); launcher()
+        generationState("QA fixture settled")
+        openQaReader("A")
+        readerBarrier("cold-settled-held")
+        finishQaReader("A")
+        readerBarrier("cold-settled-done")
+        generationState("QA fixture settled")
+    }
+
+    @Test fun readerColdHeld() {
+        setup(); ensureFreshPid(); launcher()
+        generationState("QA transfer held")
+        tap("Read QA A"); text("QA A refused")
+        tap("Read QA B"); text("QA B refused")
+        assertFalse(visible("Publish QA fixture") || visible("Settle QA fixture"))
+        // Separate process invocations/fixtures use a private distinguishing tag
+        // supplied by the independent host; UI and reader never consume it.
+        val condition = requireNotNull(InstrumentationRegistry.getArguments().getString("readerCondition"))
+        assertTrue(condition in setOf("unknown", "pointer"))
+        readerBarrier("cold-held-$condition")
+    }
+
 }

@@ -79,6 +79,25 @@ final class OwnedFixturePublication {
         }
         store(root).verifyBase();
     }
+    /** The external owner hint is not authority. Check the exact existing transfer or archive
+     * while the store lock is held, in addition to its local receipt and active-pointer checks. */
+    private static void readerOwner(Path root,UUID g,String digest)throws IOException{
+        boolean live=exists(owner(root)), archived=exists(archive(root,g));
+        require(live!=archived,"missing or duplicate read authority");
+        if(archived) require(NEW.equals(digest)&&exists(root.resolve(DIR).resolve("settled")),"premature archive for active reader");
+        markerPin(live?owner(root):archive(root,g),g);
+    }
+    static <T extends Closeable> T acquireReader(Path root,UUID g,PrivateGenerations.Opener<T> acquire)throws IOException{
+        Objects.requireNonNull(g);Objects.requireNonNull(acquire);
+        return store(root).openActive(g,(path,size,digest)->{
+            readerOwner(root,g,digest);
+            T held=Objects.requireNonNull(acquire.open(path,size,digest));
+            try { readerOwner(root,g,digest);return held; }
+            catch(IOException|RuntimeException|Error e){
+                try{held.close();}catch(IOException close){e.addSuppressed(close);}throw e;
+            }
+        });
+    }
     static boolean fresh(Path root)throws IOException{
         if(!exists(root.resolve(DIR))) return !exists(root.resolve(LEGACY_DIR));
         store(root).verifyBase();

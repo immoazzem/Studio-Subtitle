@@ -24,6 +24,9 @@ final class PrivateGenerations {
         void recheck() throws IOException;
     }
     interface Check { void run() throws IOException; }
+    /** Trusted reader opens, verifies and retains the exact read-only descriptor before returning.
+     * The handle, never a later pathname lookup, is the consumer's authority. */
+    interface Opener<T extends Closeable> { T open(Path object,long size,String sha) throws IOException; }
     static final class Pin {
         final long size; final String hex;
         Pin(long size,String hex) {
@@ -123,7 +126,12 @@ final class PrivateGenerations {
         }
         return s;
     }
-    private Observed observe(UUID job) throws IOException {
+    private Observed observe(UUID job) throws IOException { return observe(job,true); }
+    private void validateObject(Ref ref,boolean hash)throws IOException {
+        Path p=dir.resolve(ref.object());
+        if(hash)pin(p,ref.pin);else {sealed(p);regular(p,ref.pin.size);}
+    }
+    private Observed observe(UUID job,boolean hashActive) throws IOException {
         Set<String> s=names();
         String bo=text(dir.resolve("base.owner"));need(bo.startsWith(BASE),"base receipt absent");
         Ref base=ref(bo.substring(BASE.length()),oldPin);
@@ -133,7 +141,7 @@ final class PrivateGenerations {
         boolean pending=s.contains("operation"),settled=s.contains("settled");
         if(!pending&&!settled){
             need(s.equals(expected) && active.equals(ACTIVE+base.line()),"unregistered private inventory or predecessor");
-            pin(dir.resolve(base.object()),oldPin);return new Observed(State.BASE,base,null);
+            validateObject(base,hashActive);return new Observed(State.BASE,base,null);
         }
         need(job!=null && pending!=settled,"ambiguous transaction authority");
         String journal=settled?"settled":"operation";
@@ -146,7 +154,7 @@ final class PrivateGenerations {
         else need(active.equals(ACTIVE+next.line()),"unknown active pointer");
         need(s.equals(expected),"unknown or incomplete generation inventory");
         if(staged)need(text(dir.resolve("pointer.next")).equals(ACTIVE+next.line()),"wrong pending pointer");
-        pin(dir.resolve(base.object()),oldPin);pin(dir.resolve(next.object()),newPin);
+        validateObject(base,hashActive||!staged);validateObject(next,hashActive||staged);
         return new Observed(settled?State.SETTLED:staged?State.STAGED:State.COMMITTED,base,next);
     }
     private interface Locked<T>{T run() throws IOException;}
@@ -157,6 +165,33 @@ final class PrivateGenerations {
             try{got=ch.tryLock();}catch(OverlappingFileLockException e){throw new IOException("writer busy");}
             need(got!=null,"writer busy");
             try(FileLock lease=got){need(lease.isValid(),"invalid writer lease");return body.run();}
+        }
+    }
+    private static Ref active(Observed o) {
+        return o.state==State.BASE||o.state==State.STAGED?o.old:o.next;
+    }
+    /** The selection linearizes under the same cooperative writer lock as publication.
+     * Hash inactive objects independently; the trusted opener hashes the selected object on
+     * the one retained descriptor. The lock is released before the consumer works, and this
+     * bounded store has no predecessor-deletion path, even after settlement. */
+    <T extends Closeable> T openActive(UUID job,Opener<T> acquire)throws IOException {
+        Objects.requireNonNull(job);Objects.requireNonNull(acquire);
+        final class Handoff { T value; }
+        Handoff result=new Handoff();
+        try {
+            return locked(()->{
+                Observed before=observe(job,false);Ref selected=active(before);
+                result.value=acquire.open(dir.resolve(selected.object()),selected.pin.size,selected.pin.hex);
+                need(result.value!=null,"no verified read handle");
+                Observed after=observe(job,false);
+                need(before.state==after.state&&before.old.line().equals(after.old.line())&&
+                    Objects.equals(before.next==null?null:before.next.line(),after.next==null?null:after.next.line())&&
+                    selected.line().equals(active(after).line()),"active generation changed during acquisition");
+                return result.value;
+            });
+        }catch(IOException|RuntimeException|Error e){
+            if(result.value!=null)try{result.value.close();}catch(IOException|RuntimeException close){e.addSuppressed(close);}
+            throw e;
         }
     }
     /** If a failed copy or a crash leaves an unreceipted object, retain it and HOLD rather than
