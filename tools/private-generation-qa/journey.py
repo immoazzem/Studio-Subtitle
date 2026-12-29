@@ -199,7 +199,7 @@ def owner_and_wire(job, db, peer, settled=False):
     pipeline.unchanged_installed()
     assert peer.requests == EXPECTED_WIRE and peer.offered == [(0,0,PREFIX),(1,PREFIX,TOTAL-PREFIX)]
 
-def kill_phase(method, job, seen, verify):
+def kill_phase(method, job, seen, verify, *, failure=None):
     proc = subprocess.Popen(pipeline.command(method), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         def ack():
@@ -222,6 +222,9 @@ def kill_phase(method, job, seen, verify):
         print("LITERAL SIGKILL",method,pid,job,output,flush=True)
         assert verify() == state, "kill itself changed pinned store"
         return state
+    except Exception as err:
+        if failure is not None: failure(method,err)
+        raise
     finally:
         if proc.poll() is None:
             proc.terminate()

@@ -51,7 +51,13 @@ final class OwnedFixturePublication {
     private static Path archive(Path root,UUID g){return root.resolve("studio-private-settled-"+g);}
     private static PrivateGenerations store(Path root)throws IOException{
         return new PrivateGenerations(root.resolve(DIR),
-            new PrivateGenerations.Pin(SIZE,OLD),new PrivateGenerations.Pin(SIZE,NEW),OwnedFixturePublication::creationStamp);
+            new PrivateGenerations.Pin(SIZE,OLD),new PrivateGenerations.Pin(SIZE,NEW),OwnedFixturePublication::creationStamp,
+            OwnedFixturePublication::traceStore);
+    }
+    private static void traceStore(String phase){
+        // Only fixed diagnostic tokens from the disposable store; no path, raw error, or data.
+        String token=phase!=null&&phase.matches("[A-Z][A-Z0-9_]{0,47}")?phase:"UNRECOGNIZED_PHASE";
+        try{android.util.Log.i("OwnedPubDiag","STORE="+token);}catch(RuntimeException ignored){}
     }
     private static String creationStamp(Path p,boolean metadataPair)throws IOException{
         try{

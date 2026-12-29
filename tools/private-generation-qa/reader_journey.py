@@ -62,7 +62,7 @@ def readback_inventory():
     return {name: j.record(j.DIR+"/"+name) for name in j.entries(j.DIR)}
 
 
-def reader_case(case, boundaries, seen, *, kill=False, condition=None):
+def reader_case(case, boundaries, seen, *, kill=False, condition=None, failure=None):
     """Require a unique real UI PID, matching witness file and precise driver
     acknowledgment at every stage, with process still alive at observation."""
     command = j.pipeline.command(case)
@@ -105,6 +105,9 @@ def reader_case(case, boundaries, seen, *, kill=False, condition=None):
             out = proc.communicate(timeout=45)[0]
             j.pipeline.verdict(case, out, proc.returncode)
         return pid
+    except Exception as err:
+        if failure is not None: failure(case,err)
+        raise
     finally:
         if proc.poll() is None:
             proc.terminate()

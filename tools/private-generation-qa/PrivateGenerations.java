@@ -19,6 +19,7 @@ import static java.nio.file.StandardOpenOption.*;
  * model hard links, implicit cleanup, production paths or exception-to-rename fallbacks. */
 final class PrivateGenerations {
     enum State { BASE, STAGED, COMMITTED, SETTLED, RETIRE_INTENT, RETIRE_UNLINKED, RETIRED }
+    interface TraceSink { void stage(String phase); }
     interface CreationStamp { String read(Path path,boolean metadataPair) throws IOException; }
     interface RetirementBoundary { void reached(State state) throws IOException; }
     static final class ReadersBusy extends IOException {
@@ -46,6 +47,7 @@ final class PrivateGenerations {
     private static final String BASE="PG-BASE-1\n", ACTIVE="PG-ACTIVE-1\n", OP="PG-OP-1\n";
     private final Path dir; private final Pin oldPin,newPin;
     private final CreationStamp stamps;
+    private final TraceSink trace;
     private static final String READY="retire.ready", INTENT="retire.intent", DONE="retired", WITNESS="retire.witness";
     private static final String READERS="readers.lock", WRITER="writer.lock", CREATION="base.creation";
     // Never open and close another descriptor for a locked inode in this JVM: classic POSIX
@@ -66,10 +68,19 @@ final class PrivateGenerations {
     PrivateGenerations(Path dir,Pin oldPin,Pin newPin) {
         this(dir,oldPin,newPin,PrivateGenerations::hostStamp);
     }
+    PrivateGenerations(Path dir,Pin oldPin,Pin newPin,TraceSink trace) {
+        this(dir,oldPin,newPin,PrivateGenerations::hostStamp,trace);
+    }
     PrivateGenerations(Path dir,Pin oldPin,Pin newPin,CreationStamp stamps) {
+        this(dir,oldPin,newPin,stamps,p->{});
+    }
+    PrivateGenerations(Path dir,Pin oldPin,Pin newPin,CreationStamp stamps,TraceSink trace) {
         this.dir=Objects.requireNonNull(dir).toAbsolutePath().normalize();this.oldPin=Objects.requireNonNull(oldPin);this.newPin=Objects.requireNonNull(newPin);
         this.stamps=Objects.requireNonNull(stamps);
+        this.trace=Objects.requireNonNull(trace);
     }
+    // Fixed vocabulary only; never log inputs, paths or exception messages. No diagnostic may authorize a mutation.
+    private void phase(String p){try{trace.stage(p);}catch(RuntimeException ignored){}}
     private static void need(boolean ok,String why) throws IOException { if(!ok)throw new IOException(why); }
     private static boolean present(Path p) throws IOException {
         try { Files.readAttributes(p,BasicFileAttributes.class,NOFOLLOW_LINKS);return true; }
@@ -384,26 +395,45 @@ final class PrivateGenerations {
     void verifyBase()throws IOException{locked(()->{need(observe(null).state==State.BASE,"not a clean predecessor");return null;});}
     State publish(UUID job,Source source,long ceiling,Check beforePointer)throws IOException{
         Objects.requireNonNull(job);Objects.requireNonNull(source);Objects.requireNonNull(beforePointer);
-        return locked(()->{
-            Observed initial=observe(job);
+        phase("PUB_ENTRY");
+        try{return locked(()->{
+            phase("PUB_LOCKED");phase("PUB_OBSERVE_BEGIN");
+            Observed initial=observe(job);phase("PUB_OBSERVED_"+initial.state.name());
             if(initial.state!=State.BASE&&initial.state!=State.STAGED)return initial.state;
-            source.recheck();room(dir,ceiling,initial.state==State.BASE?newPin.size:0L);
+            phase("PUB_SOURCE_RECHECK");source.recheck();
+            phase("PUB_CAPACITY");room(dir,ceiling,initial.state==State.BASE?newPin.size:0L);
             if(initial.state==State.BASE){
                 Ref next=new Ref(UUID.randomUUID(),newPin);
                 need(!initial.old.id.equals(next.id),"random generation collision");
-                object(next,source);
-                immutableText(dir.resolve("operation"),OP+job+"\n"+initial.old.line()+next.line());
-                immutableText(dir.resolve(READY),receipt(job,initial.old,next));
-                Files.createLink(dir.resolve(WITNESS),dir.resolve(READY));
-                immutableText(dir.resolve("retire.issuance"),issuance(job,next));
-                immutableText(dir.resolve("pointer.next"),ACTIVE+next.line());syncDir(dir);
+                phase("PUB_CANDIDATE_BEGIN");object(next,source);phase("PUB_CANDIDATE_VERIFIED");
+                phase("PUB_OPERATION_BEGIN");immutableText(dir.resolve("operation"),OP+job+"\n"+initial.old.line()+next.line());phase("PUB_OPERATION_WRITTEN");
+                phase("PUB_READY_BEGIN");immutableText(dir.resolve(READY),receipt(job,initial.old,next));phase("PUB_READY_WRITTEN");
+                phase("PUB_LINK_BEGIN");
+                try{
+                    Files.createLink(dir.resolve(WITNESS),dir.resolve(READY));
+                }catch(AccessDeniedException e){phase("PUB_LINK_DENIED");throw e;}
+                catch(IOException|RuntimeException e){
+                    if(e instanceof FileSystemException){
+                        String reason=((FileSystemException)e).getReason();
+                        if("Operation not permitted".equals(reason))phase("PUB_LINK_ERRNO_EPERM");
+                        else if("Permission denied".equals(reason))phase("PUB_LINK_ERRNO_EACCES");
+                        else if("Operation not supported".equals(reason)||"Not supported".equals(reason))phase("PUB_LINK_ERRNO_UNSUPPORTED");
+                    }
+                    phase("PUB_LINK_FAILED");throw e;
+                }
+                phase("PUB_LINK_CREATED");
+                phase("PUB_ISSUANCE_BEGIN");immutableText(dir.resolve("retire.issuance"),issuance(job,next));phase("PUB_ISSUANCE_WRITTEN");
+                phase("PUB_POINTER_NEXT_BEGIN");immutableText(dir.resolve("pointer.next"),ACTIVE+next.line());phase("PUB_POINTER_NEXT_WRITTEN");
+                phase("PUB_STAGE_SYNC_BEGIN");syncDir(dir);phase("PUB_STAGE_SYNCED");
             }
-            need(observe(job).state==State.STAGED,"stage not pinned");beforePointer.run();
-            need(observe(job).state==State.STAGED,"predecessor or candidate changed");room(dir,ceiling,0L);
-            source.recheck(); // terminal SQLite or selected legacy authority still held by caller
-            Files.move(dir.resolve("pointer.next"),dir.resolve("active"),ATOMIC_MOVE,REPLACE_EXISTING);syncDir(dir);
-            State result=observe(job).state;need(result==State.COMMITTED,"pointer commit unverified");return result;
-        });
+            phase("PUB_STAGE_VERIFY_BEGIN");need(observe(job).state==State.STAGED,"stage not pinned");phase("PUB_STAGE_VERIFIED");
+            phase("PUB_WAIT_BEGIN");beforePointer.run();phase("PUB_WAIT_RETURN");
+            phase("PUB_FINAL_VERIFY_BEGIN");need(observe(job).state==State.STAGED,"predecessor or candidate changed");room(dir,ceiling,0L);phase("PUB_FINAL_VERIFY_OK");
+            phase("PUB_FINAL_SOURCE_RECHECK");source.recheck(); // terminal SQLite or selected legacy authority still held by caller
+            phase("PUB_SWITCH_BEGIN");Files.move(dir.resolve("pointer.next"),dir.resolve("active"),ATOMIC_MOVE,REPLACE_EXISTING);phase("PUB_SWITCH_MOVED");
+            syncDir(dir);phase("PUB_SWITCH_SYNCED");
+            State result=observe(job).state;need(result==State.COMMITTED,"pointer commit unverified");phase("PUB_COMMITTED");return result;
+        });}catch(IOException|RuntimeException e){phase("PUB_FAILED");throw e;}
     }
     /** The only destructive route. Caller opts in on every cold continuation. Under cooperative
      * admission, archived terminal authority, slot writer and exclusive reader lock, advance only
@@ -411,36 +441,39 @@ final class PrivateGenerations {
      * A process death only drops kernel locks; cold observe/open never move, delete or publish. */
     State retire(UUID job,Check authority,RetirementBoundary boundary)throws IOException {
         Objects.requireNonNull(job);Objects.requireNonNull(authority);Objects.requireNonNull(boundary);
-        return locked(()->{
-            Observed start=observe(job);
+        phase("RET_ENTRY");
+        try{return locked(()->{
+            phase("RET_LOCKED");Observed start=observe(job);phase("RET_OBSERVED_"+start.state.name());
             need(start.state==State.SETTLED||start.state==State.RETIRE_INTENT||
                 start.state==State.RETIRE_UNLINKED||start.state==State.RETIRED,"no settled successor");
             if(start.state==State.RETIRED){authority.run();return State.RETIRED;}
+            phase("RET_EXCLUSIVE_BEGIN");
             try(Closeable guard=noReaders()){
+                phase("RET_EXCLUSIVE_ACQUIRED");
                 // Referencing guard makes the lifetime explicit, also for strict javac resource lint.
                 need(guard!=null,"missing retirement exclusivity");
                 State current=start.state;
                 if(current==State.SETTLED){
-                    authority.run();need(observe(job).state==State.SETTLED,"settlement changed");
-                    Files.move(dir.resolve(READY),dir.resolve(INTENT),ATOMIC_MOVE);syncDir(dir);
-                    current=observe(job).state;need(current==State.RETIRE_INTENT,"intent not durable");boundary.reached(current);
+                    phase("RET_INTENT_AUTHORITY");authority.run();need(observe(job).state==State.SETTLED,"settlement changed");
+                    phase("RET_INTENT_MOVE");Files.move(dir.resolve(READY),dir.resolve(INTENT),ATOMIC_MOVE);syncDir(dir);phase("RET_INTENT_SYNCED");
+                    current=observe(job).state;need(current==State.RETIRE_INTENT,"intent not durable");phase("RET_INTENT_VERIFIED");boundary.reached(current);
                 }
                 if(current==State.RETIRE_INTENT){
-                    authority.run();Observed verified=observe(job);
+                    phase("RET_UNLINK_AUTHORITY");authority.run();Observed verified=observe(job);
                     need(verified.state==State.RETIRE_INTENT&&verified.old.id.equals(start.old.id)&&
                         verified.next.id.equals(start.next.id)&&!verified.old.id.equals(active(verified).id),"unregistered cleanup target");
                     // The canonical registered old name is the only path ever removed.
-                    Files.delete(dir.resolve(verified.old.object()));syncDir(dir);
-                    current=observe(job).state;need(current==State.RETIRE_UNLINKED,"target not unlinked");boundary.reached(current);
+                    phase("RET_UNLINK_BEGIN");Files.delete(dir.resolve(verified.old.object()));syncDir(dir);phase("RET_UNLINK_SYNCED");
+                    current=observe(job).state;need(current==State.RETIRE_UNLINKED,"target not unlinked");phase("RET_UNLINK_VERIFIED");boundary.reached(current);
                 }
                 if(current==State.RETIRE_UNLINKED){
-                    authority.run();need(observe(job).state==State.RETIRE_UNLINKED,"unlinked state changed");
-                    Files.move(dir.resolve(INTENT),dir.resolve(DONE),ATOMIC_MOVE);syncDir(dir);
-                    current=observe(job).state;need(current==State.RETIRED,"retirement not committed");boundary.reached(current);
+                    phase("RET_FINAL_AUTHORITY");authority.run();need(observe(job).state==State.RETIRE_UNLINKED,"unlinked state changed");
+                    phase("RET_FINAL_MOVE");Files.move(dir.resolve(INTENT),dir.resolve(DONE),ATOMIC_MOVE);syncDir(dir);phase("RET_FINAL_SYNCED");
+                    current=observe(job).state;need(current==State.RETIRED,"retirement not committed");phase("RET_FINAL_VERIFIED");boundary.reached(current);
                 }
                 return current;
             }
-        });
+        });}catch(IOException|RuntimeException e){phase("RET_FAILED");throw e;}
     }
     State settle(UUID job)throws IOException{
         Objects.requireNonNull(job);

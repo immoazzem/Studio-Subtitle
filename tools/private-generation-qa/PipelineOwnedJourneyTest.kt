@@ -419,7 +419,20 @@ class PipelineOwnedJourneyTest {
         launcher()
         generationState("Verified QA model", "Publish QA fixture")
         tap("Publish QA fixture")
-        generationState("QA candidate waiting before rename")
+        try {
+            generationState("QA candidate waiting before rename")
+        } catch (e: AssertionError) {
+            // Preserve the original failing assertion and inspect only known UI labels.
+            val known = linkedMapOf(
+                "QA transfer held" to "HELD", "Publishing QA fixture" to "PUBLISHING",
+                "Verified QA model" to "VERIFIED", "QA candidate staged" to "STAGED",
+                "QA candidate waiting before rename" to "WAITING",
+                "QA fixture published; owner held" to "PUBLISHED", "QA fixture settled" to "SETTLED",
+                "Publish QA fixture" to "PUBLISH_BUTTON", "Settle QA fixture" to "SETTLE_BUTTON")
+            val present = known.filterKeys { visible(it) }.values.joinToString(",").ifEmpty { "NONE" }
+            android.util.Log.i("QaPipelineStage", "PANEL_PRESENT $present")
+            throw e
+        }
         assertTrue(ownerMarker.isFile)
         writeAck(publicationGeneration())
         awaitKill()

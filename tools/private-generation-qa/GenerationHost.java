@@ -25,7 +25,11 @@ public final class GenerationHost {
     public static void main(String[] a)throws Exception{
         Path root=Paths.get(a[0]); String op=a[1],mode=a[3];UUID job=UUID.fromString(a[2]);
         long ceiling=Long.parseLong(a[4]);
-        PrivateGenerations store=new PrivateGenerations(root.resolve("store"),OLD,NEW);
+        boolean traced=mode.contains("trace");
+        PrivateGenerations store=new PrivateGenerations(root.resolve("store"),OLD,NEW,(PrivateGenerations.TraceSink)phase->{
+            if(mode.equals("trace-throws"))throw new IllegalStateException("diagnostic sink deliberately unavailable");
+            if(traced)System.err.println("STORE="+phase);
+        });
         Input src=new Input(root.resolve(op.equals("base")?"legacy":"source"),
                             mode.equals("refuse")?2:-1);
         try{
@@ -41,7 +45,7 @@ public final class GenerationHost {
                     boolean ready=Files.exists(root.resolve("store/retire.ready"));
                     boolean done=Files.exists(root.resolve("store/retired"));
                     Path old=root.resolve("store/g-"+Files.readAllLines(root.resolve("store/base.owner")).get(1).split(" ")[0]+".bin");
-                    if((ready&&mode.equals("deny-intent"))||(!ready&&!done&&Files.exists(old)&&mode.equals("deny-unlink"))||
+                    if((ready&&mode.equals("deny-intent"))||(!ready&&!done&&Files.exists(old)&&(mode.equals("deny-unlink")||mode.equals("deny-unlink-trace")))||
                         (!ready&&!done&&!Files.exists(old)&&mode.equals("deny-finalize")))throw new IOException("external authority withheld at boundary "+call);
                 },state->{if(mode.equals(state.name())) waitHere(state.name());}));
             } else if(op.equals("publish")){

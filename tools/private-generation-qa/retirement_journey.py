@@ -6,6 +6,7 @@ and forced process death only. No automatic continuation is ever authorized.
 import re
 import subprocess
 import stat
+from contextlib import nullcontext
 
 import journey as j
 import reader_journey as r
@@ -51,20 +52,22 @@ def exact_retirement(job, oldref, stage, before, phase, witness=None):
     return seen
 
 
-def main():
-    source()
+def main(*, witness_factory=None, source_guard=source):
+    source_guard()
     devices=subprocess.check_output(["adb","devices"], text=True, timeout=10)
     assert [l for l in devices.splitlines()[1:] if l.strip()]==["emulator-5554\tdevice"]
     assert any(j.cold.adb("shell","getprop",k).stdout.strip()=="1" for k in ("ro.boot.qemu","ro.kernel.qemu"))
     assert j.cold.adb("shell","getprop","ro.build.version.sdk").stdout.strip()=="35"
     assert j.cold.adb("shell","getprop","ro.product.cpu.abi").stdout.strip()=="x86_64"
     j.pipeline.reset()
-    with j.Peer([j.Response(0,j.PREFIX,"hold"),j.Response(j.PREFIX,j.TOTAL-j.PREFIX)]) as peer, j.prior.reverse(37372,peer.server.server_port):
+    with j.Peer([j.Response(0,j.PREFIX,"hold"),j.Response(j.PREFIX,j.TOTAL-j.PREFIX)]) as peer, j.prior.reverse(37372,peer.server.server_port), (witness_factory(peer) if witness_factory else nullcontext()) as diagnostic:
+        failure=diagnostic.capture if diagnostic else None
         job, checkpoint, pid=j.pipeline.pause(peer,j.PREFIX,j.PREFIX)
         seen={pid}
         legacy=j.legacy_snapshot()
         oldref,base,initial=j.base_snapshot()
         old=base[j.path_for(oldref)]
+        if diagnostic: diagnostic.bind(job,oldref,base,initial,legacy)
         assert old.identity[1:3]!=legacy["legacy.bin"].identity[1:3]
         j.pipeline.run("coldPausedNoAutoResume",j.PREFIX)
         j.pipeline.unique_cold_pid(seen)
@@ -74,7 +77,8 @@ def main():
         db=j.pipeline.snapshot(job,j.TOTAL,j.PREFIX)
         j.advanced(checkpoint,db,j.PREFIX,j.TOTAL)
         assert j.base_snapshot()==(oldref,base,initial) and j.legacy_snapshot()==legacy
-        stage=j.kill_phase("generationPrePointerKill",job,seen,lambda:j.phases(job,oldref,base,initial,"staged"))
+        if diagnostic: diagnostic.bind(job,oldref,base,initial,legacy,db)
+        stage=j.kill_phase("generationPrePointerKill",job,seen,lambda:j.phases(job,oldref,base,initial,"staged"),failure=failure)
         fresh=stage[1]
         archive=None
 
@@ -106,7 +110,7 @@ def main():
           ("retire-busy-both",lambda p:live(p,"HOLD","HOLD",True)),
           ("retire-busy-new",lambda p:live(p,"DONE","HOLD",True)),
           ("retire-both-closed",lambda p:live(p,"DONE","DONE")),
-        ],seen)
+        ],seen,failure=failure)
         phase("settled")
         settled=r.readback_inventory()
         # Neither close nor cold open has permission to reclaim old bytes.
@@ -134,7 +138,7 @@ def main():
                 status(j.record(STATUS,cap=512).body,pid,"REFUSED")
                 assert {n:j.record(j.DIR+"/"+n, links=1 if n==name else None) for n in j.entries(j.DIR)}==before
                 common(True)
-            r.reader_case("retireColdUnknownRefuses",[("retire-refused-"+tag,refuse)],seen,condition=tag)
+            r.reader_case("retireColdUnknownRefuses",[("retire-refused-"+tag,refuse)],seen,condition=tag,failure=failure)
             j.quiet_stop()
             assert {n:j.record(j.DIR+"/"+n, links=1 if n==name else None) for n in j.entries(j.DIR)}==before
             j.adb("rm",path);j.absent(path)
@@ -154,7 +158,7 @@ def main():
                 status(j.record(STATUS,cap=512).body,pid,state)
                 j.exact_record(ARM,(state+"\n").encode("ascii"))
                 retired_phase()
-            r.reader_case("retireInterruptedAtBoundary",[("retire-kill-"+state,interrupted)],seen,kill=True,condition=state)
+            r.reader_case("retireInterruptedAtBoundary",[("retire-kill-"+state,interrupted)],seen,kill=True,condition=state,failure=failure)
             retired_phase()
             prior_status=j.record(STATUS,cap=512)
             retained=r.readback_inventory()
@@ -168,7 +172,7 @@ def main():
                 retired_phase()
             label="retire-cold-"+state
             r.reader_case("retireColdNoAutomaticCleanup",[(label,lambda p:cold(p)),
-              (label+"-held",lambda p:cold(p,"HOLD")),(label+"-done",lambda p:cold(p,"DONE"))],seen,condition=state)
+              (label+"-held",lambda p:cold(p,"HOLD")),(label+"-done",lambda p:cold(p,"DONE"))],seen,condition=state,failure=failure)
             retired_phase()
         print("FINAL explicit retirement: old-only, both and new-only live refusals; wrong inventory/receipt refusals; three durable retirement boundary SIGKILLs; new generation cold readers; exact two GETs and unchanged legacy, SQLite, archive, active and installed sentinels; PIDs",sorted(seen),flush=True)
 
