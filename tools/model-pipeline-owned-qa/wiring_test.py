@@ -28,4 +28,17 @@ class Boundary(unittest.TestCase):
  def test_backup_and_stale_legacy_actions_check_owner(self):
   self.assertGreaterEqual(text(SRC+"StudioModelBackup.kt").count("StudioOwnedFixtureFactory.legacyWrite("),2)
   self.assertGreaterEqual(text(SRC+"StudioModelTransfer.kt").count("StudioOwnedFixtureFactory.legacyWrite("),2)
+ def test_explicit_platform_floor_and_supported_sqlite_modes(self):
+  d="app/src/debug/java/com/studiosubtitle/"
+  chunks=text(d+"OwnedFixtureChunks.java")
+  start=chunks.index("private static SQLiteDatabase connect(")
+  connect=chunks[start:chunks.index("static SQLiteDatabase connectExisting(",start)]
+  self.assertIn("Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU",connect,"no older-Android guard before SQLite modes")
+  self.assertLess(connect.index("Build.VERSION.SDK_INT"),connect.index("new SQLiteDatabase.OpenParams.Builder"))
+  self.assertIn(".setJournalMode(SQLiteDatabase.JOURNAL_MODE_DELETE)",connect)
+  self.assertIn(".setSynchronousMode(SQLiteDatabase.SYNC_MODE_FULL)",connect)
+  worker=text(d+"OwnedFixtureWorker.java")
+  claim=worker[worker.index("UUID claim()"):worker.index("long inspect(")]
+  self.assertIn("requireSupported(android.os.Build.VERSION.SDK_INT)",claim)
+  self.assertLess(claim.index("requireSupported("),claim.index("admission.acquireOwned("))
 if __name__=="__main__":unittest.main()

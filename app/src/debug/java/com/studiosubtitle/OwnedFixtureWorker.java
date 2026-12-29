@@ -20,13 +20,22 @@ final class OwnedFixtureWorker {
     OwnedFixtureWorker(Context context){
         Context c=context.getApplicationContext();admission=new StudioModelAdmission(c,new StudioStore(c).getModels());
     }
-    UUID claim()throws IOException{return admission.acquireOwned(SPEC);}
+    static void requireSupported(int runtimeApi)throws IOException {
+        if(runtimeApi < android.os.Build.VERSION_CODES.TIRAMISU)
+            throw new IOException("Local QA transfer requires Android 13 or later");
+    }
+    UUID claim()throws IOException{
+        requireSupported(android.os.Build.VERSION.SDK_INT); // before taking ownership or creating any journal
+        return admission.acquireOwned(SPEC);
+    }
     long inspect(UUID generation)throws IOException{
+        requireSupported(android.os.Build.VERSION.SDK_INT);
         try(var job=admission.open(generation,SPEC)){
             return OwnedFixtureChunks.inspect(job,generation,SPEC);
         }
     }
     Capture start(UUID generation)throws IOException{
+        requireSupported(android.os.Build.VERSION.SDK_INT);
         BoundModelJob job=admission.open(generation,SPEC);
         try{
             OwnedFixtureChunks.admit(job,Long.MAX_VALUE,false);
@@ -132,6 +141,7 @@ final class OwnedFixtureWorker {
         c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("Connection","close");return c;
     }
     void resume(UUID generation,long ceiling)throws IOException{
+        requireSupported(android.os.Build.VERSION.SDK_INT);
         try(var job=admission.open(generation,SPEC)){
             OwnedFixtureChunks.admit(job,ceiling,true);
             var receipt=OwnedFixtureChunks.closed(job,generation,SPEC,false);

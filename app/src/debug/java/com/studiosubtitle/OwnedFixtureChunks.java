@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteDatabaseCorruptException;
 import android.database.sqlite.SQLiteException;
 import android.os.StatFs;
+import android.os.Build;
 import android.system.Os;
 import android.system.StructStat;
 import android.util.Log;
@@ -69,11 +70,15 @@ final class OwnedFixtureChunks {
         }catch(android.system.ErrnoException|ArithmeticException e){throw new IOException("inconclusive file allocation",e);}
     }
     private static SQLiteDatabase connect(Path path,boolean fresh)throws IOException {
+        // The named SQLite mode constants exist from API 33. A privately armed QA
+        // fixture must hold on older systems, not choose a weaker database mode.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU)
+            throw new Reject("local SQLite fixture requires Android 13 or later");
         var a=ExclusiveTransferSlot.attributes(path);need(a!=null && a.isRegularFile(),"missing or nonregular DB");
         int flags=SQLiteDatabase.OPEN_READWRITE|SQLiteDatabase.NO_LOCALIZED_COLLATORS;
         if(fresh)flags|=SQLiteDatabase.CREATE_IF_NECESSARY;
         var params=new SQLiteDatabase.OpenParams.Builder().setOpenFlags(flags)
-            .setJournalMode("DELETE").setSynchronousMode("FULL")
+            .setJournalMode(SQLiteDatabase.JOURNAL_MODE_DELETE).setSynchronousMode(SQLiteDatabase.SYNC_MODE_FULL)
             .setErrorHandler(db->{throw new SQLiteDatabaseCorruptException("damaged fixture kept, not deleted");}).build();
         SQLiteDatabase db=null;
         try{
