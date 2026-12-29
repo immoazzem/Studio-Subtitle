@@ -20,13 +20,13 @@ class PreparationTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.temp = Path(self.tmp.name)
         self.event = self.temp / 'event.json'
-        self.event.write_text(json.dumps({'repository': {'full_name': 'immoazzem/Studio-Subtitle', 'private': False, 'visibility': 'public'}, 'ref': 'refs/heads/qa/pipeline-owned-fixture'}))
-        self.env = {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REPOSITORY': 'immoazzem/Studio-Subtitle', 'GITHUB_REF': 'refs/heads/qa/pipeline-owned-fixture', 'GITHUB_EVENT_PATH': str(self.event), 'GITHUB_SERVER_URL': 'https://github.com'}
+        self.event.write_text(json.dumps({'repository': {'full_name': 'immoazzem/Studio-Subtitle', 'private': False, 'visibility': 'public'}, 'ref': 'refs/heads/qa/pipeline-owned-repeat-pause'}))
+        self.env = {'GITHUB_ACTIONS': 'true', 'GITHUB_EVENT_NAME': 'push', 'GITHUB_REPOSITORY': 'immoazzem/Studio-Subtitle', 'GITHUB_REF': 'refs/heads/qa/pipeline-owned-repeat-pause', 'GITHUB_EVENT_PATH': str(self.event), 'GITHUB_SERVER_URL': 'https://github.com'}
         self.src = subprocess.check_output(['git','show',f'{BASE}:{JOBS}'], cwd=ROOT).decode()
 
     def test_guard_only_exact_public_repo_branch(self):
         prepare.guard(self.env)
-        for k, val in [('GITHUB_ACTIONS','false'), ('GITHUB_EVENT_NAME','pull_request'), ('GITHUB_REPOSITORY','other/Studio-Subtitle'), ('GITHUB_REF','refs/heads/main'), ('GITHUB_REF','refs/tags/qa/pipeline-owned-fixture'), ('GITHUB_REF','refs/heads/qa/pipeline-owned-fixture-near'), ('GITHUB_SERVER_URL','https://example.com')]:
+        for k, val in [('GITHUB_ACTIONS','false'), ('GITHUB_EVENT_NAME','pull_request'), ('GITHUB_REPOSITORY','other/Studio-Subtitle'), ('GITHUB_REF','refs/heads/main'), ('GITHUB_REF','refs/heads/qa/pipeline-owned-fixture'), ('GITHUB_REF','refs/tags/qa/pipeline-owned-repeat-pause'), ('GITHUB_REF','refs/heads/qa/pipeline-owned-repeat-pause-near'), ('GITHUB_SERVER_URL','https://example.com')]:
             with self.subTest(k=k,val=val), self.assertRaises(ValueError):
                 prepare.guard(self.env | {k:val})
         for repo in [{'full_name':'immoazzem/Studio-Subtitle', 'private':True, 'visibility':'private'}, {'full_name':'immoazzem/Studio-Subtitle'}, {'full_name':'other/Studio-Subtitle','private':False,'visibility':'public'}]:
@@ -60,6 +60,28 @@ class PreparationTests(unittest.TestCase):
         for changed in [release.replace(b'= null',b'= injected()'), release.replace(b'= action()',b'= otherAction()'), release+b'\nval hidden = true\n']:
             with self.assertRaises(ValueError):
                 preflight.release_factory_guard(changed)
+
+    def test_prior_worker_substitution_is_exact_and_disposable_only(self):
+        (self.temp / JOBS).parent.mkdir(parents=True)
+        (self.temp / JOBS).write_text(self.src)
+        for path in prepare.PRIOR_FILES:
+            (self.temp/path).parent.mkdir(parents=True,exist_ok=True)
+            (self.temp/path).write_bytes(b'candidate stand-in')
+        (self.temp/prepare.PRIOR_REMOVE).write_bytes(b'candidate-only body')
+        before=self.tree()
+        with self.assertRaises((ValueError, FileNotFoundError)):
+            prepare.restore_prior(ROOT,self.temp)
+        self.assertEqual(before,self.tree())
+        prepare.rewrite(self.temp,self.src)
+        before=self.tree()
+        with self.assertRaises(ValueError): prepare.restore_prior(ROOT,self.temp,prepare.BASE)
+        self.assertEqual(before,self.tree())
+        prepare.restore_prior(ROOT,self.temp)
+        after=self.tree()
+        self.assertEqual({p for p in before.keys()|after.keys() if before.get(p)!=after.get(p)},
+                         {str(p) for p in (*prepare.PRIOR_FILES,prepare.PRIOR_REMOVE)})
+        for path in prepare.PRIOR_FILES:
+            self.assertEqual((self.temp/path).read_bytes(),prepare.git(ROOT,'show',f'{prepare.PRIOR}:{path}'))
 
     def test_preexisting_policy_rejected_without_mutation(self):
         (self.temp/JOBS).parent.mkdir(parents=True)

@@ -8,7 +8,7 @@ import re
 import tempfile
 from zipfile import ZipFile
 
-from prepare import BASE,JOBS,FACTORY,CONFIG,MANIFEST,PINNED,guard,catalog,git,require
+from prepare import BASE,PRIOR,PRIOR_FILES,PRIOR_REMOVE,JOBS,FACTORY,CONFIG,MANIFEST,PINNED,guard,catalog,git,require
 import os
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +23,7 @@ PIN = b'6f9073902d18081233fe8745c5bb0ae12411ab08988e79dbdd74a4913ed49e1b'
 FIXTURE_URL = b'http://127.0.0.1:37372/model'
 DEAD_URL = b'http://127.0.0.1:37371/'
 DEBUG_ONLY = [b'Lcom/studiosubtitle/'+n for n in (b'OwnedFixtureWorker', b'OwnedFixtureChunks', b'OwnedFixtureHeaders', b'StudioOwnedFixtureController')]
+BODY_DESC = b'Lcom/studiosubtitle/OwnedFixtureBody;'
 FACTORY_DESC = b'Lcom/studiosubtitle/StudioOwnedFixtureFactory;'
 DEBUG_LABELS = [b'Local QA model selected', b'Receiving QA model', b'Paused QA model', b'Verified QA model', b'QA transfer held', b'studio_owned_fixture_qa']
 RELEASE_FACTORY_SHA = 'ffcae93197b5f41dd10b8c890a1f7d18e99bd4201213cf29e29ac0914691bed1'
@@ -39,6 +40,12 @@ def source_guard(root):
     require(ref==os.environ['GITHUB_SHA'],'Unexpected checkout SHA')
     subprocess.run(['git','-C',str(root),'merge-base','--is-ancestor',BASE,ref],check=True)
     require(not git(root,'status','--porcelain','--untracked-files=normal'),'Unclean checkout')
+    # This follow-up may change only the release-excluded worker or its instrumentation.
+    # Compare against its precise predecessor as well as the cumulative original catalog.
+    subprocess.run(['git','-C',str(root),'merge-base','--is-ancestor',PRIOR,ref],check=True)
+    repeat=set(git(root,'diff','--name-only','--no-renames',PRIOR,ref,'--','app').decode().splitlines())
+    expect={str(p) for p in (*PRIOR_FILES,PRIOR_REMOVE)} | {'app/src/androidTest/'+JAVA+'PipelineOwnedJourneyTest.kt'}
+    require(repeat==expect,'Unexpected repeat-gate app diff, including default/release: '+str(sorted(repeat^expect)))
     changed=git(root,'diff','--name-status','--no-renames',BASE,ref,'--','app').decode().splitlines()
     for item in changed:
         status,path=item.split('\t')
@@ -81,13 +88,15 @@ def dex_guard(path,variant):
         require(dex and FACTORY_DESC in definitions, f'{variant}: missing actual factory class')
         owned_defs = [n+b';' in definitions for n in DEBUG_ONLY]
         if variant=='release':
-            require(not any(owned_defs) and not any(needle in dex for needle in DEBUG_ONLY+DEBUG_LABELS+[PIN,FIXTURE_URL,DEAD_URL]), 'Fixture classes or local fixture pins in actual release DEX')
+            require(not any(owned_defs) and not any(needle in dex for needle in DEBUG_ONLY+DEBUG_LABELS+[BODY_DESC,PIN,FIXTURE_URL,DEAD_URL]), 'Fixture classes or local fixture pins in actual release DEX')
         elif variant=='debug':
             require(all(owned_defs) and FIXTURE_URL in dex and PIN in dex and DEAD_URL not in dex,
                     'Ordinary debug APK lacks owned classes/pin or has disposable legacy pin')
-        elif variant in ('baseline','candidate'):
+        elif variant in ('baseline','prior-worker','candidate'):
             require(all(owned_defs) and FIXTURE_URL in dex and PIN in dex and DEAD_URL in dex,
                     'Candidate missing debug classes/local pins')
+        require((BODY_DESC in definitions)==(variant in ('debug','baseline','candidate')),
+                'Unexpected candidate-only body class disposition')
         if variant in ('release','debug'):
             require('res/xml/qa_pipeline_owned_network.xml' not in names, 'Disposable cleartext policy leaked into ordinary APK')
             for record in PINNED.values():
@@ -102,7 +111,7 @@ def dex_guard(path,variant):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('mode',choices=['source','release','debug','baseline','candidate'])
+    parser.add_argument('mode',choices=['source','release','debug','baseline','prior-worker','candidate'])
     parser.add_argument('apk',type=Path,nargs='?')
     args=parser.parse_args()
     if args.mode=='source': source_guard(ROOT)

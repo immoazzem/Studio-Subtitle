@@ -26,7 +26,7 @@ internal class StudioOwnedFixtureController(
     override val panel = view.asStateFlow()
     private var generation: UUID? = null
     @Volatile private var capture: OwnedFixtureWorker.Capture? = null
-    private enum class Phase { CHECKING, READY, STARTING, RECEIVING, PAUSING, PAUSED, RESUMING, VERIFIED, HELD }
+    private enum class Phase { CHECKING, READY, STARTING, RECEIVING, PAUSING, PAUSED, RESUMING, SETTLING, VERIFIED, HELD }
     private var phase = Phase.CHECKING
     private fun set(next: Phase, heading: String, position: Long?,
                     action: StudioOwnedPanel.Action = StudioOwnedPanel.Action.NONE, issue: String? = null) {
@@ -66,6 +66,49 @@ internal class StudioOwnedFixtureController(
         }
     }
 
+    private fun refusal(id: UUID, previous: Long): Boolean =
+        previous > 0 && runCatching { ownerHint() == id && worker.inspect(id) == previous }.getOrDefault(false)
+
+    private fun failed(previous: Long, retained: Boolean) {
+        capture = null
+        if (retained) observed(previous, "Resume refused; checkpoint kept") else held()
+    }
+
+    /** Cold inspection does not call track. A track is born only from an explicit Start/Resume. */
+    private suspend fun track(id: UUID, previous: Long, active: OwnedFixtureWorker.Capture) {
+        val running = if (previous == 0L) Phase.RECEIVING else Phase.RESUMING
+        val title = if (previous == 0L) "Receiving QA model" else "Resuming QA model"
+        synchronized(lock) {
+            generation = id
+            capture = active
+            set(running, title, previous)
+        }
+        while (true) {
+            val finished = synchronized(lock) {
+                if (phase != running || capture !== active) return
+                val done = !active.alive()
+                // Atomically transfer ownership of the terminal reopen to this monitor.
+                // Otherwise a queued Pause can race result() and contend with our own generation lock.
+                if (done) set(Phase.SETTLING, "Checking QA transfer", previous)
+                else if (active.hasReceivedPrefix() && view.value.action != StudioOwnedPanel.Action.PAUSE)
+                    set(running, title, previous, StudioOwnedPanel.Action.PAUSE)
+                done
+            }
+            if (finished) {
+                // File/SQLite reopens run off the UI thread and outside the command lock.
+                val durable = runCatching { active.result() }.getOrNull()
+                val retained = durable == null && refusal(id, previous)
+                synchronized(lock) {
+                    if (phase == Phase.SETTLING && capture === active) {
+                        capture = null
+                        if (durable == total) observed(durable) else failed(previous, retained)
+                    }
+                }
+                return
+            }
+            delay(60)
+        }
+    }
     override fun start() {
         synchronized(lock) {
             if (phase != Phase.READY) return
@@ -75,40 +118,20 @@ internal class StudioOwnedFixtureController(
             try {
                 check(ownerHint() == null)
                 val id = worker.claim()
-                // If persistence fails, keep the exact marker. Never retry a claim or guess.
                 check(prefs.edit().putString("generation", id.toString()).commit() && ownerHint() == id)
-                val active = worker.start(id)
-                synchronized(lock) {
-                    generation = id
-                    capture = active
-                    set(Phase.RECEIVING, "Receiving QA model", 0L)
-                }
-                while (true) {
-                    val watching = synchronized(lock) {
-                        if (phase != Phase.RECEIVING || capture !== active) false
-                        else if (!active.alive()) {
-                            capture = null
-                            held()
-                            false
-                        } else {
-                            if (active.hasReceivedPrefix() && view.value.action != StudioOwnedPanel.Action.PAUSE)
-                                set(Phase.RECEIVING, "Receiving QA model", 0L, StudioOwnedPanel.Action.PAUSE)
-                            true
-                        }
-                    }
-                    if (!watching) break
-                    delay(80)
-                }
+                track(id, 0L, worker.start(id))
             } catch (_: Exception) { synchronized(lock) { held() } }
         }
     }
 
     override fun pause() {
-        val active = synchronized(lock) {
-            if (phase != Phase.RECEIVING || view.value.action != StudioOwnedPanel.Action.PAUSE) return
+        val (active, previous, id) = synchronized(lock) {
+            if ((phase != Phase.RECEIVING && phase != Phase.RESUMING) || view.value.action != StudioOwnedPanel.Action.PAUSE) return
             val c = capture ?: return
-            set(Phase.PAUSING, "Saving QA checkpoint", 0L)
-            c
+            val last = view.value.position ?: return
+            val g = generation ?: return
+            set(Phase.PAUSING, "Saving QA checkpoint", last)
+            Triple(c, last, g)
         }
         scope.launch {
             try {
@@ -116,7 +139,8 @@ internal class StudioOwnedFixtureController(
                 synchronized(lock) { capture = null; observed(n) }
             } catch (_: Exception) {
                 runCatching { active.close() }
-                synchronized(lock) { capture = null; held() }
+                val retained = refusal(id, previous)
+                synchronized(lock) { failed(previous, retained) }
             }
         }
     }
@@ -132,15 +156,10 @@ internal class StudioOwnedFixtureController(
         scope.launch {
             try {
                 check(ownerHint() == id)
-                worker.resume(id, prefs.getLong("ceiling", Long.MAX_VALUE))
-                val n = worker.inspect(id)
-                check(n == total)
-                synchronized(lock) { observed(n) }
+                track(id, previous, worker.resume(id, previous, prefs.getLong("ceiling", Long.MAX_VALUE)))
             } catch (_: Exception) {
-                val retained = runCatching { ownerHint() == id && worker.inspect(id) == previous }.getOrDefault(false)
-                synchronized(lock) {
-                    if (retained) observed(previous, "Resume refused; checkpoint kept") else held()
-                }
+                val retained = refusal(id, previous)
+                synchronized(lock) { failed(previous, retained) }
             }
         }
     }

@@ -97,9 +97,24 @@ final class OwnedFixtureChunks {
         return connect(p,true);
     }
     static void schema(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE receipt(k INTEGER PRIMARY KEY CHECK(k=1),identity TEXT NOT NULL,stream TEXT NOT NULL,tag TEXT NOT NULL,prefix INTEGER NOT NULL,psum TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase IN (1,2)))");
+        db.execSQL("CREATE TABLE receipt(k INTEGER PRIMARY KEY CHECK(k=1),identity TEXT NOT NULL,stream TEXT NOT NULL,tag TEXT NOT NULL,prefix INTEGER NOT NULL,psum TEXT NOT NULL,phase INTEGER NOT NULL CHECK(phase IN (1,2)),original INTEGER NOT NULL,osum TEXT NOT NULL)");
         db.execSQL("CREATE TABLE chunk(pos INTEGER PRIMARY KEY CHECK(pos>=0),kind TEXT NOT NULL CHECK(kind IN ('P','R')),stream TEXT NOT NULL,body BLOB NOT NULL CHECK(length(body) BETWEEN 1 AND 4096),proof TEXT NOT NULL)");
-        db.execSQL("PRAGMA user_version=1");
+        db.execSQL("PRAGMA user_version=2");
+    }
+    // Caller has already verified the partial receipt under this same write transaction.
+    // SQLite rolls these DDL changes and the receipt/row append back together on failure.
+    // An inspection alone never migrates a stored generation.
+    static void ensureCurrentForAppend(SQLiteDatabase db)throws IOException {
+        need(db.inTransaction(),"schema upgrade without write transaction");
+        int version=db.getVersion();
+        need(version==1 || version==2,"unknown schema");
+        if(version==2)return;
+        need(DatabaseUtils.longForQuery(db,"SELECT count(*) FROM receipt WHERE k=1 AND phase=1",null)==1,
+            "only verified partial receipt can migrate");
+        db.execSQL("ALTER TABLE receipt ADD COLUMN original INTEGER NOT NULL DEFAULT 0");
+        db.execSQL("ALTER TABLE receipt ADD COLUMN osum TEXT NOT NULL DEFAULT ''");
+        db.execSQL("UPDATE receipt SET original=prefix,osum=psum");
+        db.execSQL("PRAGMA user_version=2");
     }
     static String digest(String identity,String stream,String kind,long pos,byte[] body){
         MessageDigest h=BoundModelJob.sha();
@@ -113,29 +128,52 @@ final class OwnedFixtureChunks {
             new Object[]{pos,role,stream,data,digest(id,stream,role,pos,data)});
     }
     static Receipt verify(SQLiteDatabase db,UUID g,BoundModelJob.Spec spec,boolean terminal)throws IOException{
-        need(spec.total==FIXTURE && db.getVersion()==1,"wrong schema or extent");
-        String id=spec.identity(g),stream,tag,psum;long prefix;
-        try(Cursor c=db.rawQuery("SELECT k,identity,stream,tag,prefix,psum,phase FROM receipt",null)){
+        return verify(db,g,spec,terminal,null);
+    }
+    // A rolling digest receives the verified durable representation in byte order, only
+    // after all checks have passed. The fixture size bounds this temporary buffer.
+    static Receipt verify(SQLiteDatabase db,UUID g,BoundModelJob.Spec spec,boolean terminal,MessageDigest seed)throws IOException{
+        int version=db.getVersion();
+        need(spec.total==FIXTURE && (version==1 || version==2),"wrong schema or extent");
+        String id=spec.identity(g),stream,tag,psum,osum;long prefix,original,count;
+        String selected=version==1?"prefix,psum":"original,osum";
+        try(Cursor c=db.rawQuery("SELECT k,identity,stream,tag,prefix,psum,phase,"+selected+
+            ",typeof(prefix),typeof("+ (version==1?"prefix":"original") +"),typeof(phase) FROM receipt",null)){
             need(c.moveToFirst() && c.getLong(0)==1 && id.equals(c.getString(1)),"wrong generation or model");
             stream=c.getString(2);tag=c.getString(3);prefix=c.getLong(4);psum=c.getString(5);
+            original=c.getLong(7);osum=c.getString(8);
             need(stream!=null && stream.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}") &&
-                OwnedFixtureHeaders.TAG.equals(tag) && prefix>0 && prefix<spec.total && psum!=null && psum.matches("[0-9a-f]{64}") &&
-                c.getInt(6)==(terminal?2:1) && !c.moveToNext(),"wrong receipt state");
+                OwnedFixtureHeaders.TAG.equals(tag) && original>0 && original<=prefix &&
+                prefix>0 && prefix<=spec.total && psum!=null && psum.matches("[0-9a-f]{64}") &&
+                osum!=null && osum.matches("[0-9a-f]{64}") &&
+                "integer".equals(c.getString(9)) && "integer".equals(c.getString(10)) &&
+                "integer".equals(c.getString(11)) &&
+                c.getLong(6)==(terminal?2:1) && !c.moveToNext(),"wrong receipt state");
         }
+        // Legacy receipts always recorded the initial GET prefix, even on completion.
+        // Current receipts record exactly the durable count at every checkpoint.
+        need(version==1 ? prefix<spec.total : (terminal?prefix==spec.total:prefix<spec.total),
+            "receipt extent does not match phase");
+        count=terminal?spec.total:prefix;
         long pos=0;int rows=0;MessageDigest all=BoundModelJob.sha(),first=BoundModelJob.sha();
+        ByteArrayOutputStream verified=seed==null?null:new ByteArrayOutputStream(FIXTURE);
         try(Cursor c=db.rawQuery("SELECT pos,kind,stream,length(body),CASE WHEN typeof(body)='blob' AND length(body) BETWEEN 1 AND 4096 THEN body END,proof FROM chunk ORDER BY pos",null)){
             while(c.moveToNext()){
-                String kind=pos<prefix?"P":"R";int n=c.getInt(3);
+                String kind=pos<original?"P":"R";int n=c.getInt(3);
                 need(++rows<=MAX_ROWS && c.getLong(0)==pos && kind.equals(c.getString(1)) &&
                     stream.equals(c.getString(2)) && !c.isNull(4) && n>0 && n<=CHUNK &&
-                    n<=(pos<prefix?prefix:spec.total)-pos,"noncontiguous, substituted or oversized chunk");
+                    n<=(pos<original?original:count)-pos,"noncontiguous, substituted or oversized chunk");
                 byte[] body=c.getBlob(4);need(body.length==n && digest(id,stream,kind,pos,body).equals(c.getString(5)),"chunk receipt");
-                if(pos<prefix)first.update(body);all.update(body);pos+=n;
+                if(pos<original)first.update(body);
+                all.update(body);if(verified!=null)verified.write(body,0,n);pos+=n;
             }
         }
-        need(pos==(terminal?spec.total:prefix) && BoundModelJob.hex(first.digest()).equals(psum),"original prefix");
-        if(terminal)need(BoundModelJob.hex(all.digest()).equals(spec.pin),"whole pin");
-        return new Receipt(prefix,tag,stream);
+        need(pos==count && BoundModelJob.hex(first.digest()).equals(osum),"original prefix");
+        String whole=BoundModelJob.hex(all.digest());
+        if(version==2)need(whole.equals(psum),"durable checkpoint digest");
+        if(terminal)need(whole.equals(spec.pin),"whole pin");
+        if(seed!=null)seed.update(verified.toByteArray());
+        return new Receipt(count,tag,stream);
     }
     static Receipt closed(BoundModelJob job,UUID g,BoundModelJob.Spec s,boolean terminal)throws IOException {
         inventory(job,true);

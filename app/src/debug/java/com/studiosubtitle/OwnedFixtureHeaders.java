@@ -41,9 +41,12 @@ final class OwnedFixtureHeaders {
         return first(c.getResponseCode(),c.getHeaderFields());
     }
     static void suffix(HttpURLConnection c,long offset,String tag)throws IOException{
+        suffix(c.getResponseCode(), c.getHeaderFields(), offset, tag);
+    }
+    private static void suffix(int code,Map<String,List<String>> fields,long offset,String tag)throws IOException{
         need(offset>0 && offset<TOTAL && TAG.equals(tag),"receipt");
-        need(c.getResponseCode()==206,"suffix status");
-        var fields=c.getHeaderFields();need(tag.equals(single(fields,"ETag")),"returned validator");
+        need(code==206,"suffix status");
+        need(tag.equals(single(fields,"ETag")),"returned validator");
         encoding(fields);
         String value=single(fields,"Content-Range");Matcher m=RANGE.matcher(value==null?"":value);
         try{
@@ -57,7 +60,11 @@ final class OwnedFixtureHeaders {
     // Read a bounded literal HTTP/1.x header without buffered body prefetch. Socket read
     // timeouts are recoverable for raw payload reads, unlike platform HTTP implementations.
     static String first(InputStream in)throws IOException{
-        String status=line(in);need(status.matches("HTTP/1\\.[01] 200(?: [ -~]*)?"),"first status line");
+        return accept(in,0,null);
+    }
+    static String accept(InputStream in,long start,String tag)throws IOException{
+        int code=start==0?200:206;
+        String status=line(in);need(status.matches("HTTP/1\\.[01] "+code+"(?: [ -~]*)?"),"status line");
         Map<String,List<String>> fields=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         int bytes=status.length()+2;
         while(true){
@@ -68,7 +75,12 @@ final class OwnedFixtureHeaders {
             String value=l.substring(colon+1).trim();
             fields.computeIfAbsent(name,k->new ArrayList<>()).add(value);
         }
-        return first(200,fields);
+        if(start==0){need(tag==null,"fresh validator");return first(200,fields);}
+        suffix(code,fields,start,tag);
+        // This deliberately tiny raw reader handles literal fixed-length bytes only.
+        // Never interpret chunk framing, a redirect, or an unknown-length body as model data.
+        need(single(fields,"Transfer-Encoding")==null && Long.toString(TOTAL-start).equals(single(fields,"Content-Length")),"fixed suffix extent");
+        return tag;
     }
     private static String line(InputStream in)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();

@@ -41,4 +41,12 @@ class Boundary(unittest.TestCase):
   claim=worker[worker.index("UUID claim()"):worker.index("long inspect(")]
   self.assertIn("requireSupported(android.os.Build.VERSION.SDK_INT)",claim)
   self.assertLess(claim.index("requireSupported("),claim.index("admission.acquireOwned("))
+ def test_finished_monitor_claims_settlement_before_any_disk_inspection(self):
+  s=text("app/src/debug/java/com/studiosubtitle/StudioOwnedFixtureController.kt")
+  monitor=s[s.index("private suspend fun track("):s.index("override fun start()")]
+  poll=monitor[monitor.index("val finished = synchronized(lock)"):monitor.index("if (finished)")]
+  self.assertIn("set(Phase.SETTLING,",poll,"finished monitor and a racing Pause may both reopen the same generation lock")
+  settle=monitor[monitor.index("if (finished)"):]
+  self.assertIn("phase == Phase.SETTLING && capture === active",settle)
+  self.assertNotIn("Phase.SETTLING",s[s.index("override fun pause()"):s.index("scope.launch",s.index("override fun pause()"))])
 if __name__=="__main__":unittest.main()

@@ -11,8 +11,13 @@ import subprocess
 import tarfile
 
 BASE = 'b6009e93abaff7da92f2a2516d141bf0aa34f8dc'
+PRIOR = '9d6cc55f5a6ae5ecacbfd0fff032b6e8669f3d3c'
+PRIOR_TREE = 'f12e2c1f30cd315858f06af9cb59a43ee6a51e1a'
+PRIOR_FILES = tuple(Path('app/src/debug/java/com/studiosubtitle')/name for name in
+                    ('OwnedFixtureWorker.java','OwnedFixtureHeaders.java','OwnedFixtureChunks.java','StudioOwnedFixtureController.kt'))
+PRIOR_REMOVE = Path('app/src/debug/java/com/studiosubtitle/OwnedFixtureBody.java')
 REPO = 'immoazzem/Studio-Subtitle'
-REF = 'refs/heads/qa/pipeline-owned-fixture'
+REF = 'refs/heads/qa/pipeline-owned-repeat-pause'
 JOBS = Path('app/src/main/java/com/studiosubtitle/StudioJobs.kt')
 MANIFEST = Path('app/src/debug/AndroidManifest.xml')
 CONFIG = Path('app/src/debug/res/xml/qa_pipeline_owned_network.xml')
@@ -92,9 +97,32 @@ def git(root,*args):
     return subprocess.check_output(['git', '-C', str(root), *args])
 
 
+def restore_prior(root, target, revision=PRIOR):
+    require(git(root,'rev-parse',revision+'^{tree}').decode().strip()==PRIOR_TREE,
+            'Prior worker tree differs from reviewed source')
+    require((target/MANIFEST).read_text()==DEBUG_MANIFEST and (target/CONFIG).read_text()==NETWORK,
+            'Prior worker replacement requires prepared disposable network policy')
+    require(catalog(restore_catalog((target/JOBS).read_text()))==catalog(git(root,'show',f'{BASE}:{JOBS}').decode()),
+            'Prior worker replacement requires exact two-pin catalog')
+    files = {p: git(root,'show',f'{revision}:{p}') for p in PRIOR_FILES}
+    require(all((target/p).is_file() and not (target/p).is_symlink() for p in files),
+            'Prior worker replacement paths are not fresh regular files')
+    require((target/PRIOR_REMOVE).is_file() and not (target/PRIOR_REMOVE).is_symlink(),
+            'Candidate-only body must exist before prior worker replacement')
+    require(not git(root,'ls-tree',revision,str(PRIOR_REMOVE)),
+            'Body actually existed in prior worker tree')
+    for path, data in files.items():
+        (target/path).write_bytes(data)
+        require((target/path).read_bytes()==data, 'Prior worker source copy mismatch')
+        print('Prior worker file', path, hashlib.sha256(data).hexdigest())
+    (target/PRIOR_REMOVE).unlink()
+    print('Removed candidate-only body from prior worker build:',PRIOR_REMOVE)
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('destination', type=Path)
+    parser.add_argument('--prior-worker', action='store_true')
     args=parser.parse_args()
     guard(os.environ)
     root=Path(__file__).resolve().parents[2]
@@ -104,8 +132,13 @@ def main():
     require(not git(root,'status','--porcelain','--untracked-files=normal'), 'Checkout is not clean')
     target=args.destination.resolve()
     runner=Path(os.environ['RUNNER_TEMP']).resolve()
-    require(target.parent == runner and target.name == 'studio-pipeline-disposable' and not target.exists(),
-            'Expected fresh named disposable runner directory')
+    require(target.parent == runner and target.name == 'studio-pipeline-disposable',
+            'Expected named disposable runner directory')
+    if args.prior_worker:
+        require(target.is_dir() and not args.destination.is_symlink(),'Missing disposable checkout')
+        restore_prior(root,target)
+        return
+    require(not target.exists(),'Expected fresh disposable runner directory')
     target.mkdir()
     archive=git(root,'archive','--format=tar',ref)
     with tarfile.open(fileobj=io.BytesIO(archive),mode='r:') as tar:
