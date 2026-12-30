@@ -16,6 +16,7 @@ import volume_witness as volume
 import stage_oracle
 import claimant_oracle
 import successor_oracle
+import preparing_oracle
 import successor_peer
 import watcher_oracle
 from dataclasses import asdict
@@ -101,7 +102,7 @@ def guard():
     expected = {"GITHUB_ACTIONS":"true", "GITHUB_EVENT_NAME":"push",
         "GITHUB_REPOSITORY":"immoazzem/Studio-Subtitle",
         "GITHUB_SERVER_URL":"https://github.com",
-        "GITHUB_REF":"refs/heads/qa/rolling-successor-auto-watcher"}
+        "GITHUB_REF":"refs/heads/qa/rolling-successor-preparing-crash"}
     assert all(os.environ.get(k)==v for k,v in expected.items()), "not the authorized isolated public push"
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     assert event["ref"]==expected["GITHUB_REF"] and event["after"]==os.environ["GITHUB_SHA"]
@@ -467,11 +468,15 @@ def successor_journal():
 def provider_admitted():
     raw=marker_text("provider-id");assert raw and re.fullmatch(r"[1-9][0-9]*",raw)
     rowid=int(raw);token=marker_text("provider-token");assert token and str(uuid.UUID(token))==token
-    rows=provider_journal()
-    assert rows=={PROVIDER_NAME:rowid,"stage:"+PROVIDER_NAME:token,"request-source:"+PROVIDER_NAME:PROVIDER_URL},rows
+    # ID returned by the actual Android enqueue call must agree with the sole
+    # independently queried binder row, despite durable journal still at -2.
+    before=successor_journal()
+    preparing_oracle.checked_journal(before,rowid=rowid,token=token,preparing=True)
     live=stage_view("stage",token,rowid)
-    print("PROVIDER_JOURNAL_AND_STAGE","row",rowid,"token",token,"real prefix",live.prefix,flush=True)
-    return live,token,rowid
+    assert successor_journal()==before,"PREPARING changed during independent Android row read"
+    print("ACTUAL_ACCEPTED_ENQUEUE_WITH_PREPARING","row",rowid,"token",token,
+          "journal",before,"stage",live.identity,"actual prefix",live.prefix,"row counter",live.count,flush=True)
+    return live,token,rowid,before
 
 
 def provider_completed(staged):
@@ -694,44 +699,61 @@ def main():
             else:successor.assert_held()
             successor_oracle.verify_peer(successor.connections,len(successor.requests),successor.flushed,complete=complete)
             print("SUCCESSOR_HTTP",successor.connections,successor.requests,"offered",successor.flushed,flush=True)
-        def original_frozen():
+        def original_frozen(*,held_by_enqueue=None):
             frozen()
             assert retirement_snapshot(job,pg.key,origin,bank_ticket,True)==committed
-            probe(ready);probe(terminal,job=job)
+            # Exact qualification wraps the real enqueue callback. Its genuine
+            # bank and source job WRITE fences stay held across this boundary
+            # and both become FREE on literal death. No resumed old writer.
+            kind="WRITE" if held_by_enqueue else None
+            probe(ready,held_by_enqueue,kind);probe(terminal,held_by_enqueue,kind,job=job)
         with case("coldRetiredThenProvider") as proc:
             killed=barrier(proc,"provider-admitted",seen,seconds=240)
             assert successor.held.wait(10)
-            check_wire();original_frozen()
-            initial,token,rowid=provider_admitted()
+            check_wire();original_frozen(held_by_enqueue=killed)
+            initial,token,rowid,before=provider_admitted()
             assert initial.size==PROVIDER_TOTAL and initial.prefix==successor_peer.PREFIX
-            before=successor_journal()
             assert alive(killed,proc)
             check_wire()
-            kill("live-successor-ui",proc,killed);seen.add(killed)
+            # Recheck both actual fences and the raw journal immediately before
+            # literal SIGKILL, never signal the instrumented enqueue barrier.
+            original_frozen(held_by_enqueue=killed)
+            assert successor_journal()==before
+            kill("accepted-enqueue-before-positive-ID-persistence",proc,killed);seen.add(killed)
         assert not j.cold.package_pids(),"a default UI process is already alive"
         original_frozen();check_wire()
         missing=stage_view("stage",token,rowid);middle=successor_journal()
-        assert successor_oracle.same_held(initial,missing,before_journal=before,after_journal=middle,old_pid=killed)==(rowid,token)
+        assert preparing_oracle.same_preparing(initial,missing,before_journal=before,after_journal=middle,
+            rowid=rowid,token=token,old_pid=killed)==(rowid,token)
         assert not j.cold.package_pids()
-        print("SUCCESSOR_AFTER_LITERAL_KILL",killed,"same row",rowid,"same inode",missing.identity,"journal",middle[1],flush=True)
+        print("PREPARING_AFTER_LITERAL_KILL",killed,"same row",rowid,"same inode",missing.identity,
+              "journal",middle,"actual prefix",missing.prefix,flush=True)
         with case("continueRetiredSuccessorAfterKill") as proc:
             pid=barrier(proc,"cold-successor-held",seen,seconds=180)
             original_frozen();check_wire()
             cold_stage=stage_view("stage",token,rowid);cold_journal=successor_journal()
-            assert successor_oracle.same_held(missing,cold_stage,before_journal=middle,after_journal=cold_journal,old_pid=killed,new_pid=pid)==(rowid,token)
+            assert preparing_oracle.same_preparing(missing,cold_stage,before_journal=middle,after_journal=cold_journal,
+                rowid=rowid,token=token,old_pid=killed,new_pid=pid)==(rowid,token)
             before_ui=watcher_oracle.parse_snapshot(marker_text("cold-before-ui-evidence"))
-            print("SUCCESSOR_COLD_OLD_GUARD_REFUSED",pid,"row",rowid,"inode",cold_stage.identity,"UI",before_ui,flush=True)
+            print("PREPARING_COLD_OLD_GUARD_REFUSED",pid,"row",rowid,"inode",cold_stage.identity,
+                  "journal",cold_journal,"actual prefix",cold_stage.prefix,"UI",before_ui,flush=True)
             signal("allow-successor-observe")
             barrier(proc,"cold-successor-observing",seen,pid)
             original_frozen();check_wire()
             reattached=stage_view("stage",token,rowid);reattached_journal=successor_journal()
-            assert successor_oracle.same_held(cold_stage,reattached,before_journal=cold_journal,after_journal=reattached_journal,old_pid=killed,new_pid=pid)==(rowid,token)
+            assert preparing_oracle.promoted_once(cold_stage,reattached,before_journal=cold_journal,
+                after_journal=reattached_journal,rowid=rowid,token=token,old_pid=killed,new_pid=pid)==(rowid,token)
             observing_ui=watcher_oracle.parse_snapshot(marker_text("cold-ui-observing-evidence"))
             assert watcher_oracle.verify_live(before_ui,observing_ui,old_pid=killed,new_pid=pid,rowid=rowid,token=token)==(rowid,token)
-            print("SUCCESSOR_COLD_OBSERVER",pid,"row",rowid,"inode",reattached.identity,"journal",reattached_journal[1],"UI",observing_ui,flush=True)
+            print("PREPARING_PROMOTED_BY_COLD_PIPELINE",pid,"original row",rowid,"inode",reattached.identity,
+                  "journal before",cold_journal,"journal after",reattached_journal,"actual prefix",reattached.prefix,
+                  "UI",observing_ui,flush=True)
             # No app process sends or stages payload bytes. Release the original host
             # HTTP socket only after the normal observe callback actually saw Downloading.
             assert alive(pid,proc)
+            # The host never writes the model journal; ensure the newly bound
+            # positive record remains exactly as independently read up to release.
+            assert successor_journal()==reattached_journal
             signal("allow-provider-completion");successor.release.set()
             assert successor.complete.wait(60),"same successor HTTP body did not finish"
             check_wire(complete=True)
@@ -747,7 +769,7 @@ def main():
         watcher_oracle.verify_job_trace(trace)
         print("ORDINARY_COLD_PIPELINE_UI_PASS",json.dumps([before_ui,observing_ui,after_ui],sort_keys=True),"actual jobTrace",trace,flush=True)
         print("PROVIDER_FINAL_READBACK",final.size,final.digest,final.identity,"same staged inode",flush=True)
-        print("SUCCESSOR_COLD_CONTINUATION_PASS","killed",killed,"cold",pid,"row",rowid,"token",token,
+        print("PREPARING_COLD_CONTINUATION_PASS","killed",killed,"cold",pid,"original row",rowid,"token",token,
               "prefix",initial.prefix,"final",final.size,"connections",successor.connections,"GETs",len(successor.requests),flush=True)
     assert not j.cold.adb("reverse","--list",timeout=5).stdout.strip()
     print("HTTP_NATIVE_OWNER_RETIREMENT_OBSERVER_PASS", "terminal",len(model),sha(model).decode(),

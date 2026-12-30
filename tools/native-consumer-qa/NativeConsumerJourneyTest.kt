@@ -436,47 +436,83 @@ class NativeConsumerJourneyTest {
         failIo{QaNativeLease.retired(app,key,"0".repeat(64))}
         failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
         quietProvider()
-        // External host peer survives this default app process. No socket server is
-        // started inside this successor invocation, no cancellation/finish callback runs.
+        // External host peer survives this default app process. The only barrier is
+        // immediately after the actual enqueue returns, before its positive-ID commit.
+        // No in-process server, cancellation, synthesized journal or completion callback.
+        QaPreparingBoundary.arm()
         val task=FutureTask<Unit>{transfer()}
         thread(isDaemon=true,name="qa-provider-before-kill"){task.run()}
+        val accepted=QaPreparingBoundary.awaitAccepted(150)
+        val id=accepted.id; val token=accepted.token
         val deadline=SystemClock.elapsedRealtime()+150_000L
-        var id=-1L
-        var token=""
+        var running=false
         while(SystemClock.elapsedRealtime()<deadline){
             if(task.isDone) task.get()
-            id=journal.getLong(providerName,-1)
-            token=journal.getString("stage:"+providerName,null).orEmpty()
-            if(id>0L && token.isNotEmpty()){
-                val row=requireNotNull(dm.query(DownloadManager.Query().setFilterById(id))).use { c ->
-                    if(!c.moveToFirst()) false else {
-                        val status=c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                        val count=c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                        assertEquals(providerUrl,c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI)))
-                        status==DownloadManager.STATUS_RUNNING && count in 1L until providerPayload.size.toLong()
-                    }
-                }
-                if(row) break
-            }
+            assertPreparingJournal(token)
+            if(soleProviderRunning(id,token)) {running=true;break}
             SystemClock.sleep(25)
         }
-        assertTrue("No observed real provider transfer",SystemClock.elapsedRealtime()<deadline)
+        assertTrue("No observed real provider transfer",running)
+        assertFalse(task.isDone)
         assertEquals(UUID.fromString(token).toString(),token)
-        assertEquals(providerUrl,journal.getString("request-source:"+providerName,null))
+        assertPreparingJournal(token)
         assertFalse(providerFile.exists())
         assertTrue(File(disk.models,providerName+"."+token+".part").isFile)
-        refuseWhileProviderLive(id,token)
+        // The worker is still inside the old retirement admission/fences. Do not
+        // synchronously enter those locks. Host probes and then kills this exact PID.
         mark("provider-id",id.toString());mark("provider-token",token);mark("provider-admitted")
-        // No normal completion is possible at this held network prefix.
         SystemClock.sleep(90_000);fail("independent live process kill was not exercised")
     }
 
-    private fun refuseWhileProviderLive(id:Long,token:String) {
+    private fun soleProviderRunning(id:Long,token:String):Boolean {
+        return requireNotNull(dm.query(DownloadManager.Query())).use { c ->
+            if(!c.moveToFirst()) false else {
+                assertEquals(id,c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)))
+                assertEquals(providerUrl,c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI)))
+                assertEquals("Download continues if you leave the app. Ref: "+token,
+                    c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_DESCRIPTION)))
+                val status=c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                val count=c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                if(status==DownloadManager.STATUS_RUNNING && count in 1L until providerPayload.size.toLong()) {
+                    assertEquals(providerPayload.size.toLong(),c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)))
+                    assertEquals(Uri.fromFile(File(disk.models,providerName+"."+token+".part")).toString(),
+                        c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)))
+                    assertFalse("Unexpected second provider row",c.moveToNext())
+                    true
+                } else {
+                    assertFalse("Unexpected second provider row",c.moveToNext())
+                    false
+                }
+            }
+        }
+    }
+
+    private fun assertPreparingJournal(token:String) {
+        assertEquals(mapOf(providerName to -2L,"stage:"+providerName to token,
+            "request-source:"+providerName to providerUrl),journal.all)
+        val xml=File(app.dataDir,"shared_prefs/studio_model_downloads_v1.xml")
+        assertTrue("Missing durable PREPARING record",xml.isFile)
+        val raw=xml.readText()
+        val parser=android.util.Xml.newPullParser().apply{setInput(java.io.StringReader(raw))}
+        var ids=0
+        while(parser.next()!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if(parser.eventType==org.xmlpull.v1.XmlPullParser.START_TAG &&
+                parser.name=="long" && parser.getAttributeValue(null,"name")==providerName) {
+                assertEquals("Durable journal is not PREPARING","-2",parser.getAttributeValue(null,"value"))
+                ids++
+            }
+        }
+        assertEquals("Missing or duplicate durable PREPARING ID",1,ids)
+        assertTrue(raw.contains(token)&&raw.contains(providerUrl))
+        for(suffix in listOf(".bak",".new",".tmp")) assertFalse(File(xml.path+suffix).exists())
+    }
+
+    private fun refuseWhileProviderLive(id:Long,token:String,expectedStored:Long=id) {
         failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
         failIo{StudioModelAdmission(app,disk.models).acquireOwned(OwnedFixtureWorker.SPEC)}
         try { transfer();fail("duplicate neutral provider transfer admitted while first is running") }
         catch(expected:ExclusiveTransferSlot.Held){assertTrue(expected.message.orEmpty().isNotEmpty())}
-        assertEquals(id,journal.getLong(providerName,-1))
+        assertEquals(expectedStored,journal.getLong(providerName,-1))
         assertEquals(token,journal.getString("stage:"+providerName,null))
         assertFalse(providerFile.exists())
     }
@@ -487,6 +523,9 @@ class NativeConsumerJourneyTest {
         val id=requireNotNull(get("provider-id")).toLong();val token=requireNotNull(get("provider-token"))
         val stage=File(disk.models,providerName+"."+token+".part")
         val bankInode=Os.stat(bank.path).st_ino
+        assertPreparingJournal(token)
+        assertTrue(soleProviderRunning(id,token))
+        val rawPreparing=File(app.dataDir,"shared_prefs/studio_model_downloads_v1.xml").readBytes()
         // Existing continuation's ordinary legacy entry is still held. No broadening
         // the old route, no new enqueue or restore; preserve the exact issued row.
         try { runBlocking { StudioModelTransfer(app,disk.models).fetch(listOf(providerModel),
@@ -497,24 +536,32 @@ class NativeConsumerJourneyTest {
             continueOnly=false,qaColdSuccessor=true,checkStop={},report={_,_->}) }}
         failIo{runBlocking { StudioModelTransfer(app,disk.models).fetch(listOf(providerModel.copy(sha="0".repeat(64))),
             continueOnly=true,qaColdSuccessor=true,checkStop={},report={_,_->}) }}
-        refuseWhileProviderLive(id,token)
-        // Get a real read-only grant before Activity exists, exercise mismatched
-        // row/token refusal, then retire this lease. No observer or enqueue is started.
+        refuseWhileProviderLive(id,token,-2L)
+        // Preview requalifies the actual retirement handoff without settling the
+        // PREPARING ID. Cursor-projection negatives must also be strictly read-only.
+        QaSuccessorContinuation.assertPreparingRefusals(app,disk.models)
         val stale=QaSuccessorContinuation.enter()
         val staleGrant=try {
-            val positive=StudioModelAdmission(app,disk.models).qaRetiredColdSuccessor(stale)
-            assertEquals(id,positive.id);assertEquals(token,positive.token)
-            QaSuccessorContinuation.checkCurrent(app,disk.models,stale,positive)
-            failIo{QaSuccessorContinuation.checkSelection(app,disk.models,stale,positive,id+1,token)}
-            failIo{QaSuccessorContinuation.checkSelection(app,disk.models,stale,positive,id,
+            val preview=StudioModelAdmission(app,disk.models).qaPreviewPreparing(stale)
+            assertEquals(id,preview.id);assertEquals(token,preview.token)
+            QaSuccessorContinuation.checkCurrent(app,disk.models,stale,preview)
+            failIo{QaSuccessorContinuation.checkSelection(app,disk.models,stale,preview,id+1,token)}
+            failIo{QaSuccessorContinuation.checkSelection(app,disk.models,stale,preview,id,
                 UUID.fromString(token).let{UUID(it.mostSignificantBits,it.leastSignificantBits xor 1L).toString()})}
-            positive
+            preview
         } finally { QaSuccessorContinuation.leave(stale) }
+        assertPreparingJournal(token)
+        assertArrayEquals(rawPreparing,File(app.dataDir,"shared_prefs/studio_model_downloads_v1.xml").readBytes())
+        assertTrue(soleProviderRunning(id,token))
         // No app.studio or vm access above: the actual app's lazy ViewModel has not
         // initialized. Both ordinary legacy and wrong identity remain closed.
         uiEvidence("cold-before-ui-evidence","pid" to pid,"phase" to "cold-before-ui","watcher" to "absent")
         mark("cold-successor-held")
-        waitFor("host confirmed original issued row and stage after process death",90_000){File(marks,"allow-successor-observe").isFile}
+        val hostDeadline=SystemClock.elapsedRealtime()+90_000L
+        while(!File(marks,"allow-successor-observe").isFile && SystemClock.elapsedRealtime()<hostDeadline)
+            SystemClock.sleep(12)
+        assertTrue("Host did not qualify PREPARING journal before Activity",File(marks,"allow-successor-observe").isFile)
+        assertPreparingJournal(token)
         // This is the only positive cold entry: real Activity launch, then regular
         // Pipeline tab. ViewModel.init restores the normal watcher automatically.
         // Never directly call a positive fetch from this test.
@@ -524,6 +571,8 @@ class NativeConsumerJourneyTest {
             show("Downloading qa-retirement-provider")
             show("Stop downloads")
             val observed=vm.state.value
+            assertEquals(id,journal.getLong(providerName,-1))
+            assertTrue(soleProviderRunning(id,token))
             assertTrue(observed.downloading)
             assertEquals("Downloading qa-retirement-provider",observed.stage)
             val fraction=requireNotNull(observed.progress)

@@ -12,8 +12,8 @@ import linkfree_prepare as qualified
 sys.path.insert(0,str(ROOT/"tools/owner-retirement-qa"))
 import retirement_overlay as retirement
 old=qualified.reader.prior.previous
-REF="refs/heads/qa/rolling-successor-auto-watcher"
-BASE="fb1c732bdc954d60e05045347274b78bf5c21c25"
+REF="refs/heads/qa/rolling-successor-preparing-crash"
+BASE="261846f0f3b0af0e80f0178e1e101fa855061820"
 MAIN=Path("app/src/main/java/com/studiosubtitle")
 DEBUG=Path("app/src/debug/java/com/studiosubtitle")
 TEST=Path("app/src/androidTest/java/com/studiosubtitle")
@@ -43,6 +43,12 @@ def trace_final_refresh(s):
 def successor_admission(s):
     return rep(s,"    fun acquireOwned(",'''    // The committed retirement and exact issued row bind the already-owned
     // observer lease under admission, without a new enqueue callback.
+    internal fun qaPreviewPreparing(lease:QaSuccessorContinuation.Lease):QaSuccessorContinuation.Grant {
+        inDefaultProcess()
+        var grant:QaSuccessorContinuation.Grant?=null
+        slot.qaRetiredProvider({ grant=QaSuccessorContinuation.previewPreparing(ctx,models,lease) }, { Unit })
+        return checkNotNull(grant)
+    }
     internal fun qaRetiredColdSuccessor(lease:QaSuccessorContinuation.Lease):QaSuccessorContinuation.Grant {
         inDefaultProcess()
         var grant:QaSuccessorContinuation.Grant?=null
@@ -51,6 +57,10 @@ def successor_admission(s):
     }
     fun acquireOwned(''')
 def successor_observation(s):
+    # Execute at the accepted binder return inside the real original handoff.
+    # Only the throwaway, synthetic successor invokes this one-shot nonreturning gate.
+    s=rep(s,"            val id = downloads.enqueue(request)",
+        "            val id = downloads.enqueue(request)\n            if(qaProvider(model))QaPreparingBoundary.afterEnqueue(id,token)")
     s=rep(s,"        continueOnly: Boolean,\n","        continueOnly: Boolean,\n        qaColdSuccessor: Boolean = false,\n")
     s=rep(s,"        if (continueOnly) StudioOwnedFixtureFactory.legacyWrite(context, directory) { Unit }",
         '''        val qaLease=if(qaColdSuccessor) {
@@ -72,8 +82,8 @@ def successor_observation(s):
             if(qaLease!=null)QaSuccessorContinuation.checkCurrent(context,directory,qaLease,checkNotNull(qaGrant))
         }
         qaCurrent()
-        val id = trackedId(model)
-        if(qaGrant!=null && id!=qaGrant.id)
+        val id = qaGrant?.id ?: trackedId(model)
+        if(qaGrant!=null && preferences.getLong(model.name,-1L)!=id)
             throw ExclusiveTransferSlot.Held("The issued neutral successor no longer matches")
         check(completedAtStopId''')
     # Interpose no cleanup on candidate mismatch/failure; existing behavior for
@@ -189,7 +199,7 @@ def prepare(target):
 ''',"")
     # Never place generated detector bytes in an APK source asset or app storage.
     (target/DEBUG/"QaModelCatalog.kt").write_text("package com.studiosubtitle\ninternal object QaModelCatalog { const val SIZE: Long = "+str(len(data))+"L; const val SHA = \""+digest(data)+"\" }\n")
-    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaJobTrace.java",DEBUG),(Q/"QaCleanupTrace.kt",DEBUG),(Q/"QaSuccessorContinuation.kt",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),(Q/"VolumeWitness.kt",TEST),(Q/"StageWitnessReceiver.kt",DEBUG),
+    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaJobTrace.java",DEBUG),(Q/"QaCleanupTrace.kt",DEBUG),(Q/"QaSuccessorContinuation.kt",DEBUG),(Q/"QaPreparingBoundary.kt",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),(Q/"VolumeWitness.kt",TEST),(Q/"StageWitnessReceiver.kt",DEBUG),
                     (ROOT/"core/rolling-ownership/RollingBanks.java",DEBUG)):
         destination=target/dst/src.name
         assert not destination.exists()
@@ -236,7 +246,7 @@ def apk(app,tests):
             assert fixture not in raw and b"neutral-http-v1 "*128 not in raw,item.filename
     with ZipFile(app) as z:
         definitions,data=dex(z)
-        for n in ("StageWitnessReceiver","QaJobTrace","QaCleanupTrace","QaSuccessorContinuation","QaNativeLease","QaSqlTerminal","OwnerRetirement","QaOwnerHandoff","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
+        for n in ("StageWitnessReceiver","QaJobTrace","QaCleanupTrace","QaSuccessorContinuation","QaPreparingBoundary","QaNativeLease","QaSqlTerminal","OwnerRetirement","QaOwnerHandoff","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
             assert ("Lcom/studiosubtitle/"+n+";").encode() in definitions
         for needle in old.all_model_needles(ROOT): assert needle not in data,"live catalog origin in APK"
         assert b"http://127.0.0.1:37372/model" in data and model_pin in data

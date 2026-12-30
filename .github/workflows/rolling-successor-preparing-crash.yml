@@ -1,0 +1,115 @@
+name: Actual accepted enqueue crash before positive ID persistence on cold Pipeline
+on:
+  push:
+    branches: ['qa/rolling-successor-preparing-crash']
+    paths:
+      - '.github/workflows/rolling-successor-preparing-crash.yml'
+      - 'core/rolling-ownership/RollingBanks.java'
+      - 'tools/native-consumer-qa/**'
+      - 'tools/owner-retirement-qa/**'
+      - 'tools/model-pipeline-owned-qa/repeat_peer.py'
+permissions:
+  contents: read
+jobs:
+  android:
+    if: github.event_name == 'push' && github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/rolling-successor-preparing-crash'
+    name: API 35 x86_64 · PREPARING crash, original OS row and ordinary cold Pipeline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 8}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Host reader lifecycle, retained rolling recovery and unchanged product unit suite
+        run: |
+          set -euo pipefail
+          python3 -B tools/native-consumer-qa/native_prepare.py source
+          python3 -B tools/native-consumer-qa/test_preparing_oracle.py
+          python3 -B tools/native-consumer-qa/test_watcher_oracle.py
+          python3 -B tools/native-consumer-qa/test_successor_peer.py
+          python3 -B tools/native-consumer-qa/test_successor_oracle.py
+          python3 -B tools/native-consumer-qa/test_successor_wiring.py
+          python3 -B tools/native-consumer-qa/test_claimant_oracle.py
+          python3 -B tools/native-consumer-qa/test_claimant_order.py
+          python3 -B tools/native-consumer-qa/test_stage_inventory.py
+          python3 -B tools/native-consumer-qa/test_stage_oracle.py
+          python3 -B tools/native-consumer-qa/test_volume_witness.py
+          python3 -B tools/native-consumer-qa/test_volume_oracle.py
+          python3 -B tools/owner-retirement-qa/test_wiring.py
+          python3 -B tools/owner-retirement-qa/test_observer.py
+          python3 -B tools/owner-retirement-qa/test_retirement.py
+          python3 -B tools/native-consumer-qa/test_bridge_oracle.py
+          python3 -B tools/native-consumer-qa/test_native_lease.py
+          python3 -B tools/rolling-ownership-qa/test_banks.py
+          python3 -B tools/rolling-ownership-qa/test_intents.py
+          # Keep the pristine source that authenticates the Android overlay separate from
+          # normal compiler output, including Kotlin's persistent recovered-error reports.
+          git status --porcelain --untracked-files=normal
+          python3 -B tools/native-consumer-qa/native_prepare.py source
+          product_host="$(mktemp -d "$RUNNER_TEMP/studio-owner-product-host.XXXXXXXX")"
+          git archive --format=tar "$GITHUB_SHA" | tar -xf - -C "$product_host"
+          cd "$product_host"
+          bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          docs=[E.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          counts={k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')}
+          print("Unchanged product host suite",counts);assert counts['tests']>=337 and counts['failures']==counts['errors']==0
+          PY
+          cd "$GITHUB_WORKSPACE"
+          git status --porcelain --untracked-files=normal
+          python3 -B tools/native-consumer-qa/native_prepare.py source
+      - name: Generate exact neutral HTTP body and compile disposable native libraries
+        run: |
+          set -euo pipefail
+          source_root="$GITHUB_WORKSPACE"
+          q="$source_root/tools/native-consumer-qa"
+          python3 -m venv "$RUNNER_TEMP/onnx-lease-venv"
+          "$RUNNER_TEMP/onnx-lease-venv/bin/pip" --disable-pip-version-check install --only-binary=:all: onnx==1.18.0
+          "$RUNNER_TEMP/onnx-lease-venv/bin/python" -B "$q/native_prepare.py" build "$RUNNER_TEMP/studio-http-native-bridge"
+          cd "$RUNNER_TEMP/studio-http-native-bridge"
+          bash scripts/prepare-crispasr.sh
+          for rev in 30.0.16248370 27.2.12479018; do
+            ndk="$ANDROID_HOME/ndk/$rev"
+            if test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang"; then break; fi
+          done
+          cc="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang"
+          test -x "$cc"
+          python3 -B "$q/observe.py" --probe-source > "$RUNNER_TEMP/qa-posix-probe.c"
+          "$cc" -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,max-page-size=16384 "$RUNNER_TEMP/qa-posix-probe.c" -o app/src/debug/jniLibs/x86_64/libqa_lockprobe.so
+          "$cc" -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,max-page-size=16384 "$q/volume_probe.c" -o app/src/debug/jniLibs/x86_64/libqa_volumeprobe.so
+          cmake -G Ninja -S app/src/main/cpp -B "$RUNNER_TEMP/lease-real-jni" -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=x86_64 \
+            -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+            -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF
+          cmake --build "$RUNNER_TEMP/lease-real-jni" --target studiosubtitle_jni --parallel 3
+          out=app/build/generated/fidelity-emulator-jni/x86_64
+          mkdir -p "$out"; cp "$RUNNER_TEMP/lease-real-jni/libstudiosubtitle_jni.so" "$out/"
+          bash gradlew --no-daemon -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+          app=app/build/outputs/apk/debug/app-debug.apk
+          tests=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          python3 -B "$q/native_prepare.py" apk "$app" "$tests"
+          analyzer="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/apkanalyzer' -print -quit)"
+          "$analyzer" manifest permissions "$app" > "$RUNNER_TEMP/lease-debug-permissions.txt"
+          grep -Fxq 'android.permission.INTERNET' "$RUNNER_TEMP/lease-debug-permissions.txt"
+          "$analyzer" manifest print "$app" > "$RUNNER_TEMP/bridge-debug-manifest.xml"
+          python3 - <<'PYXML'
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as E
+          root=E.parse(Path(os.environ["RUNNER_TEMP"])/"bridge-debug-manifest.xml").getroot()
+          a=root.find("application")
+          ns="{http://schemas.android.com/apk/res/android}"
+          assert a.get(ns+"usesCleartextTraffic")=="false"
+          assert a.get(ns+"networkSecurityConfig"),"compiled debug network policy missing"
+          w=[r for r in a.findall("receiver") if r.get(ns+"name","").endswith(".StageWitnessReceiver")]
+          assert len(w)==1 and w[0].get(ns+"process")==":stagewitness" and not list(w[0])
+          assert not any("EXTERNAL_STORAGE" in x.get(ns+"name","") for x in root.findall("uses-permission"))
+          PYXML
+          cp "$app" "$RUNNER_TEMP/http-native-bridge-debug.apk"; cp "$tests" "$RUNNER_TEMP/http-native-bridge-test.apk"
+      - name: Real accepted enqueue before positive ID persistence, literal process death and exact cold watcher
+        run: bash tools/native-consumer-qa/emulator.sh

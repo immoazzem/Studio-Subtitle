@@ -21,19 +21,20 @@ class Wiring(unittest.TestCase):
         self.assertIn("slot.qaRetiredProvider({ grant=QaSuccessorContinuation.bind(ctx,models,lease) }, { Unit })",gate)
         self.assertNotIn("enqueue",gate)
         observer=self.s.split("private suspend fun observe",1)[1].split("private fun label",1)[0]
-        self.assertLess(observer.index("qaCurrent()\n        val id = trackedId(model)"),observer.index("val staged = stagedFile(model)"))
-        self.assertLess(observer.index("id!=qaGrant.id"),observer.index("val staged = stagedFile(model)"))
+        self.assertLess(observer.index("qaCurrent()\n        val id = qaGrant?.id ?: trackedId(model)"),observer.index("val staged = stagedFile(model)"))
+        self.assertLess(observer.index("preferences.getLong(model.name,-1L)!=id"),observer.index("val staged = stagedFile(model)"))
         self.assertIn("qaCurrent()\n            val row = lookup(id)",observer)
         self.assertIn("qaCurrent()\n                            if (!publish(destination))",observer)
         self.assertIn("if(qaGrant!=null)throw ExclusiveTransferSlot.Held(reason)",observer)
         self.assertEqual(1,observer.count("finishFailure("))
         self.assertIn("finally { if(qaLease!=null)QaSuccessorContinuation.leave(qaLease) }",self.s)
-    def test_disposable_full_grant_identity_single_instance_and_no_mutations(self):
+    def test_disposable_full_grant_identity_single_instance_and_narrow_mutation(self):
         code=(n.Q/"QaSuccessorContinuation.kt").read_text()
-        for k in ('id>0L','UUID.fromString(token).toString()==token','diskJournal(xml)==journal','!c.moveToNext()','STATUS_RUNNING','STATUS_SUCCESSFUL','COLUMN_LOCAL_URI','identity(after)==identity(before)','lease===active','grant===bound','snapshot(ctx,models)}==current.evidence','BoundModelJob.digest(bytes)','retirement(root)==originalRetirement','studio-transfer-retire-permit','studio-transfer-retire-decision','studio-model-owner-v1'):
+        for k in ('r.id>0L','UUID.fromString(token).toString()==token','diskJournal(xml)==journal','need(rows.isEmpty())','need(rows.size==1)','STATUS_RUNNING','STATUS_SUCCESSFUL','COLUMN_LOCAL_URI','identity(after)==identity(before)','lease===active','grant===bound','snapshot(ctx,models)}==current.evidence','BoundModelJob.digest(bytes)','retirement(root)==originalRetirement','studio-transfer-retire-permit','studio-transfer-retire-decision','studio-model-owner-v1'):
             self.assertIn(k,code)
-        for k in ('downloads.enqueue','dm.enqueue','dm.remove','prefs.edit','Files.delete','Files.move'):
+        for k in ('downloads.enqueue','dm.enqueue','dm.remove','Files.delete','Files.move'):
             self.assertNotIn(k,code)
+        self.assertEqual(1,code.count('prefs.edit()'))
         self.assertFalse((n.ROOT/n.DEBUG/"QaSuccessorContinuation.kt").exists())
     def test_fixture_catalog_only_cold_restore_actual_viewmodel_fetch(self):
         self.assertIn("val catalog = qaRestoreCatalog()",self.w)
@@ -49,4 +50,51 @@ class Wiring(unittest.TestCase):
         self.assertIn('show("Stop downloads")',live)
         self.assertIn('fail("a competing observer acquired the exact active successor")',live)
         self.assertEqual(1,live.count("StudioModelTransfer(app,disk.models).fetch("))
+    def test_real_binder_boundary_between_both_real_commits(self):
+        prep=self.s.index('putLong(model.name, AWAITING_ANDROID_ID)')
+        enqueue=self.s.index('val id = downloads.enqueue(request)',prep)
+        hook=self.s.index('if(qaProvider(model))QaPreparingBoundary.afterEnqueue(id,token)',enqueue)
+        persist=self.s.index('check(preferences.edit().putLong(model.name, id).commit())',hook)
+        self.assertLess(prep,enqueue);self.assertLess(enqueue,hook);self.assertLess(hook,persist)
+        self.assertTrue(self.s[enqueue:hook].endswith('\n            '))
+        boundary=(n.Q/'QaPreparingBoundary.kt').read_text()
+        self.assertIn('fun afterEnqueue(id:Long,token:String):Nothing',boundary)
+        self.assertNotIn('noRelease.countDown()',boundary)
+        for wrong in ('SharedPreferences','writeText','fun release','File(','Process.killProcess'):
+            self.assertNotIn(wrong,boundary)
+    def test_only_requalification_may_promote_and_must_verify_after(self):
+        code=(n.Q/"QaSuccessorContinuation.kt").read_text()
+        fn=code.split('fun bind(',1)[1].split('private fun verifyPromotion(',1)[0]
+        steps=['val owner=owner(lease)','val before=snapshot(ctx,models)','if(before.journal.entries[NAME]!=PREPARING)',
+               'need(snapshot(ctx,models)==before)','need(prefs.all==before.journal.entries)',
+               'prefs.edit().putLong(NAME,before.id).commit()', 'val after=snapshot(ctx,models)',
+               'verifyPromotion(before,after)','issued(owner,e)']
+        self.assertEqual(sorted(fn.index(x) for x in steps),[fn.index(x) for x in steps])
+        for term in ['before.copy(journal=after.journal)==after','after.journal.entries==before.journal.entries + (NAME to before.id)',
+                     'after.journal.witness.digest!=before.journal.witness.digest']:
+            self.assertIn(term,code)
+    def test_read_only_negatives_do_not_promote_or_select_instead_of_activity(self):
+        test=(n.Q/'NativeConsumerJourneyTest.kt').read_text().split('fun continueRetiredSuccessorAfterKill()',1)[1]
+        pre=test.split('ActivityScenario.launch(MainActivity::class.java)',1)[0]
+        self.assertIn('qaPreviewPreparing(stale)',pre)
+        self.assertIn('assertPreparingRefusals(app,disk.models)',pre)
+        self.assertIn('assertArrayEquals(rawPreparing',pre)
+        self.assertNotIn('.qaRetiredColdSuccessor(',pre)
+        code=(n.Q/'QaSuccessorContinuation.kt').read_text()
+        self.assertIn('slot.qaRetiredProvider({ grant=QaSuccessorContinuation.previewPreparing(ctx,models,lease) }, { Unit })',self.a)
+        qual=code.split('private fun exactRow(',1)[1].split('private fun snapshot(',1)[0]
+        for term in ['need(rows.size==1)','r.id>0L','stored==PREPARING || stored==r.id','r.total==TOTAL',
+                     'r.uri==URL','r.description==','r.local==stageUri']:
+            self.assertIn(term,qual)
+        neg=code.split('fun assertPreparingRefusals',1)[1]
+        self.assertNotIn('prefs.edit',neg)
+        self.assertIn('refused{emptyList()}',neg)
+        self.assertIn('refused{it+it.single().copy(',neg)
+        self.assertIn('need(snapshot(ctx,models)==baseline)',neg)
+    def test_provider_snapshot_binds_physical_file_using_read_only_fd(self):
+        code=(n.Q/'QaSuccessorContinuation.kt').read_text()
+        witness=code.split('private fun stageStat(',1)[1].split('private fun directoryIdentity',1)[0]
+        for term in ['Os.lstat','O_RDONLY','O_NOFOLLOW','Os.fstat','Os.close','identity']:
+            self.assertIn(term,witness)
+        self.assertNotIn('O_CREAT',witness)
 if __name__=="__main__":unittest.main(verbosity=2)
