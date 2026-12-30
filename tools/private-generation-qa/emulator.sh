@@ -2,7 +2,10 @@
 # Single isolated emulator. No model downloads or host/device permission changes.
 set -euo pipefail
 cd "$GITHUB_WORKSPACE"
-if [[ "${GITHUB_REF:-}" == "refs/heads/qa/private-slot-lineage-guard" ]]; then
+qa_dir=tools/private-generation-qa
+if [[ "${GITHUB_REF:-}" == "refs/heads/qa/rolling-epoch-banks" ]]; then
+    qa_dir=tools/rolling-ownership-qa; qa_guard=epoch_preflight.py; qa_journey=epoch_journey.py; qa_timeout=2100
+elif [[ "${GITHUB_REF:-}" == "refs/heads/qa/private-slot-lineage-guard" ]]; then
     qa_guard=slot_preflight.py; qa_journey=slot_journey.py; qa_timeout=1800
 elif [[ "${GITHUB_REF:-}" == "refs/heads/qa/private-repeat-inventory-quote" ]]; then
     qa_guard=repeat_preflight.py; qa_journey=repeat_journey.py; qa_timeout=1800
@@ -17,7 +20,7 @@ elif [[ "${GITHUB_REF:-}" == "refs/heads/qa/private-active-reader" ]]; then
 else
     qa_guard=journey_preflight.py; qa_journey=journey.py; qa_timeout=1200
 fi
-python3 -B "tools/private-generation-qa/$qa_guard" source
+python3 -B "$qa_dir/$qa_guard" source
 if [[ "${1:-}" == "--scenario" ]]; then
     export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
     export ANDROID_SERIAL=emulator-5554
@@ -32,7 +35,7 @@ if [[ "${1:-}" == "--scenario" ]]; then
     test -z "$(timeout 10 adb shell cmd package list packages com.studiosubtitle)"
     timeout 90 adb install "$RUNNER_TEMP/private-generation-debug.apk"
     timeout 90 adb install "$RUNNER_TEMP/private-generation-test.apk"
-    timeout "$qa_timeout" python3 -B "tools/private-generation-qa/$qa_journey"
+    timeout "$qa_timeout" python3 -B "$qa_dir/$qa_journey"
     exit
 fi
 image='system-images;android-35;google_apis;x86_64'

@@ -813,4 +813,77 @@ class PipelineOwnedJourneyTest {
         }
         assertLegacyUntouched();readerBarrier("slot-cold")
     }
+
+    private fun mustHoldBank(reason: String, action: () -> Unit) {
+        try { action() } catch (e: java.io.IOException) {
+            if (reason.isNotEmpty()) assertTrue("Unexpected refusal: " + e.message, e.message?.contains(reason) == true)
+            return
+        }
+        fail("Expected the unissued or busy bank to refuse")
+    }
+    // New rolling operations below invoke the *unwired* storage primitive within the
+    // qualified original fixture boundary; none claim to be catalog download buttons.
+    @Test fun epochBanksRotate() {
+        setup(); ensureFreshPid(); launcher(); generationState("QA fixture settled")
+        val g=UUID.fromString(publicationGeneration())
+        val t=mutableListOf<String>()
+        BankAndroid.with(ctx,g) { b -> t.add(b.fresh(BankAndroid.pin(0),BankAndroid.source(0)).key) }
+        readerBarrier("epoch-bank-0")
+        for (n in 1..6) {
+            if(n==2) {
+                BankAndroid.with(ctx,g) { b ->
+                    b.open().use { reader ->
+                        assertEquals(t[1],reader.ticket.key)
+                        mustHoldBank("busy") { b.advance(t[1],BankAndroid.pin(n),BankAndroid.source(n)) }
+                        assertArrayEquals(BankAndroid.body(1),reader.bytes.readBytes())
+                    }
+                    mustHoldBank("stale") { b.advance(t[0],BankAndroid.pin(n),BankAndroid.source(n)) }
+                    mustHoldBank("incomplete source") { b.advance(t[1],BankAndroid.pin(n),BankAndroid.shortSource(n)) }
+                    assertEquals(t[1],b.inspect().key)
+                }
+                readerBarrier("epoch-bank-refused")
+            }
+            if(n==4) {
+                BankAndroid.with(ctx,g) { b ->
+                    assertEquals(BankAndroid.pin(1).sha,BankAndroid.pin(3).sha)
+                    mustHoldBank("stale") { b.advance(t[1],BankAndroid.pin(n),BankAndroid.source(n)) }
+                    assertEquals(t[3],b.inspect().key)
+                }
+                readerBarrier("epoch-bank-aba")
+            }
+            BankAndroid.with(ctx,g) { b ->
+                val active=b.advance(t[n-1],BankAndroid.pin(n),BankAndroid.source(n))
+                assertEquals(n.toLong(),active.epoch);assertFalse(t.contains(active.key));t.add(active.key)
+                b.open().use { r ->
+                    assertEquals(active.key,r.ticket.key);assertArrayEquals(BankAndroid.body(n),r.bytes.readBytes())
+                }
+            }
+            assertLegacyUntouched();readerBarrier("epoch-bank-$n")
+        }
+    }
+    @Test fun epochBanksCold() {
+        setup();ensureFreshPid();launcher();generationState("QA fixture settled")
+        BankAndroid.with(ctx,UUID.fromString(publicationGeneration())) { b ->
+            b.open().use { r -> assertEquals(6L,r.ticket.epoch);assertArrayEquals(BankAndroid.body(6),r.bytes.readBytes()) }
+        }
+        assertLegacyUntouched();readerBarrier("epoch-bank-cold")
+    }
+    @Test fun epochBanksInterrupted() {
+        setup();ensureFreshPid();launcher();generationState("QA fixture settled")
+        BankAndroid.with(ctx,UUID.fromString(publicationGeneration())) { b ->
+            val t=b.inspect()
+            assertEquals(6L,t.epoch)
+            b.advance(t.key,BankAndroid.pin(7),BankAndroid.partial(7) { readerBarrier("epoch-bank-dirty",true) })
+            fail("Driver failed to kill the writer")
+        }
+    }
+    @Test fun epochBanksColdHold() {
+        setup();ensureFreshPid();launcher();generationState("QA fixture settled")
+        BankAndroid.with(ctx,UUID.fromString(publicationGeneration())) { b ->
+            mustHoldBank("") { b.inspect() }
+            mustHoldBank("") { b.open().use { } }
+            mustHoldBank("never adopt") { b.fresh(BankAndroid.pin(0),BankAndroid.source(0)) }
+        }
+        assertLegacyUntouched();readerBarrier("epoch-bank-held")
+    }
 }

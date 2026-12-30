@@ -50,7 +50,7 @@ def verify_switch(first,sw,data,phase):
     for row,path,rec in ((f[2],B,sw),(f[3],D+"/"+p,data[p]),(f[4],D+"/"+k,data[k]),(f[5],D+"/retire.issuance",data["retire.issuance"])):
         j.verify_stable(row+b"\n",rec,path)
     assert f[6]==rr.sha(data[p].body+data[k].body+data["retire.issuance"].body)
-def main():
+def main(after_cold=None):
     source()
     assert subprocess.check_output(["adb","devices"],text=True,timeout=10).strip().splitlines()[1:]==["emulator-5554\tdevice"]
     assert j.cold.adb("shell","getprop","ro.build.version.sdk").stdout.strip()=="35"
@@ -147,9 +147,13 @@ def main():
             for line in log.splitlines()[-8:]:
                 if "QaSlotAction" in line:print(line[:250],flush=True)
         rd.reader_case("slotTwoNewActives",phases,seen,failure=failure)
-        def cold(pid):
+        def cold_verify(pid):
             frozen();assert records()==seq["last"] and charges("RETIRED")==seq["finalrows"] and j.record(OUT,cap=384)==seq["report"]
             assert j.record(A)==seq["first"] and j.record(B)==seq["switch"]
+        def cold(pid):
+            cold_verify(pid)
             print("COLD_SINGLE_SLOT",pid,"selected",rr.SIZES[3],"root",j.TOTAL,"requests",len(peer.requests),"DB-bytes",len(db.blob),"tracked entries",len(seq["finalrows"]),flush=True)
         rd.reader_case("slotColdReadOnly",[("slot-cold",cold)],seen,failure=failure)
+        if after_cold is not None:
+            after_cold(job,db,peer,seen,cold_verify)
 if __name__=="__main__":main()
