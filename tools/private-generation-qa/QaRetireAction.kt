@@ -33,6 +33,21 @@ internal class QaRetireAction(private val ctx: Context, private val prefs: Share
     val busy = MutableStateFlow(false)
     private val arm = File(ctx.filesDir,"qa-retire-arm").toPath()
 
+    private val slot = SlotAction(ctx, prefs)
+    val slotIndex = MutableStateFlow(0)
+    fun slotEnabled() = slot.enabled()
+    @Synchronized
+    fun slotTap() {
+        val i = slotIndex.value
+        if (busy.value || i >= SlotAction.LABELS.size) return
+        busy.value = true
+        scope.launch {
+            try { slot.tap(i); slotIndex.value=i+1 }
+            catch (e: Exception) {
+                Log.i("QaSlotAction","REFUSED step="+i+" type="+e.javaClass.simpleName+" cause="+(e.message ?: "").take(120))
+            } finally { busy.value=false }
+        }
+    }
     private val repeated = RepeatAction(ctx, prefs)
     val repeatIndex = MutableStateFlow(0)
     fun repeatEnabled() = repeated.enabled()
@@ -132,7 +147,10 @@ internal class QaRetireAction(private val ctx: Context, private val prefs: Share
 @Composable
 internal fun QaRetireControl(action: QaRetireAction) {
     val working by action.busy.collectAsState()
-    if (action.repeatEnabled()) {
+    if (action.slotEnabled()) {
+        val i by action.slotIndex.collectAsState()
+        Button(onClick=action::slotTap,enabled=!working && i < SlotAction.LABELS.size) { Text(SlotAction.label(i)) }
+    } else if (action.repeatEnabled()) {
         val i by action.repeatIndex.collectAsState()
         Button(onClick=action::repeatTap,enabled=!working && i < RepeatAction.LABELS.size) { Text(RepeatAction.label(i)) }
     } else Button(onClick=action::tap,enabled=!working) { Text("Retire QA predecessor") }

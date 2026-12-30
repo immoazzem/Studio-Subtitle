@@ -33,6 +33,16 @@ final class QualifiedCreation {
         if((d.equals("studio-private-generations-v1")||d.equals("studio-repeat-qa-v1-2")||d.equals("studio-repeat-qa-v1-3")) &&
                 (n.matches("g-"+UUID+"\\.bin")||n.equals("retire.ready")||n.equals("retire.intent")||n.equals("retired"))){
             root=parent.getParent();
+        }else if(d.equals("studio-private-generations-v1")&&n.equals("base.creation")){
+            root=parent.getParent();
+        }else if(d.equals("studio-slot-qa-v1") && (n.matches("g-"+UUID+"\\.bin") ||
+                java.util.Arrays.asList("base.owner","base.creation","active","pointer.next","operation","settled",
+                    "retire.issuance","retire.ready","retire.intent","retired").contains(n))){
+            root=parent.getParent();
+        }else if(d.equals("studio-private-legacy-v1")&&(n.equals("legacy.bin")||n.equals("legacy.receipt"))){
+            root=parent.getParent();
+        }else if(n.equals("studio-slot-qa-first")||n.equals("studio-slot-qa-switch")||n.equals("studio-slot-qa-origin")){
+            root=parent;
         }else if(d.matches("studio-model-job-"+UUID)&&n.equals("chunks.sqlite")){
             root=parent.getParent();
         }else if(n.equals("studio-model-owner-v1")||n.matches("studio-private-settled-"+UUID)){

@@ -153,6 +153,8 @@ class PipelineOwnedJourneyTest {
         admission.legacy {
             admission.requireLegacyIdle()
             OwnedFixturePublication.seedPredecessor(ctx.noBackupFilesDir.toPath())
+            if (InstrumentationRegistry.getArguments().getString("slotSeed")=="fresh")
+                SlotAction.seedOriginal(ctx.noBackupFilesDir.toPath())
         }
         launcher(); text("Local QA model selected"); text("Committed: 0 / 24607 bytes")
         assertLegacyUntouched()
@@ -784,4 +786,31 @@ class PipelineOwnedJourneyTest {
         readerBarrier("repeat-cold")
     }
 
+
+    @Test fun slotTwoNewActives() {
+        setup(); ensureFreshPid()
+        assertTrue(pref.edit().putBoolean("qa_slot_controls",true).commit())
+        launcher(); generationState("QA fixture settled")
+        val labels=listOf("Check slot budget","Enroll second in slot","Open slot reader","Publish third in slot","Retire prior in slot","Close slot reader","Retire prior in slot")
+        val states=listOf("LOW","ENROLLED","OPEN","SETTLED","BUSY","CLOSED","RETIRED")
+        val out=File(ctx.filesDir,"qa-slot-result")
+        for ((i,label) in labels.withIndex()) {
+            waitFor("enabled "+label) { find(ins.uiAutomation.rootInActiveWindow,label,true)!=null }
+            assertTrue("one explicit slot click",find(ins.uiAutomation.rootInActiveWindow,label,true)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)==true)
+            waitFor("explicit slot result "+i+" "+states[i],if(i==3) 180_000L else 45_000L) {
+                out.isFile && out.readText().startsWith("${Process.myPid()} $i ${states[i]} ")
+            }
+            assertLegacyUntouched();readerBarrier("slot-step-$i")
+        }
+        text("Slot proof complete")
+    }
+
+    @Test fun slotColdReadOnly() {
+        setup(); ensureFreshPid(); launcher(); generationState("QA fixture settled")
+        SlotAction.with(ctx,UUID.fromString(publicationGeneration())) { s ->
+            assertEquals(PrivateGenerations.State.RETIRED,s.inspect())
+            s.open().use { h -> assertEquals("149e571485d20d117dfbede8fcdd9c53e099535fe44a488f1c498eb88ccca0ee",h.value().digest) }
+        }
+        assertLegacyUntouched();readerBarrier("slot-cold")
+    }
 }

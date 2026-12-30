@@ -2,7 +2,9 @@
 # Single isolated emulator. No model downloads or host/device permission changes.
 set -euo pipefail
 cd "$GITHUB_WORKSPACE"
-if [[ "${GITHUB_REF:-}" == "refs/heads/qa/private-repeat-inventory-quote" ]]; then
+if [[ "${GITHUB_REF:-}" == "refs/heads/qa/private-slot-lineage-guard" ]]; then
+    qa_guard=slot_preflight.py; qa_journey=slot_journey.py; qa_timeout=1800
+elif [[ "${GITHUB_REF:-}" == "refs/heads/qa/private-repeat-inventory-quote" ]]; then
     qa_guard=repeat_preflight.py; qa_journey=repeat_journey.py; qa_timeout=1800
 elif [[ "${GITHUB_REF:-}" == "refs/heads/qa/private-retirement-linkfree" ]]; then
     qa_guard=linkfree_preflight.py; qa_journey=linkfree_journey.py; qa_timeout=1800

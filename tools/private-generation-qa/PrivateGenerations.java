@@ -167,7 +167,7 @@ final class PrivateGenerations {
         if(x==null||!x.matches("(0|[1-9][0-9]{0,18}) [1-9][0-9]{0,18} (0|[1-9][0-9]{0,18}) (0|[1-9][0-9]{0,8})"))return false;
         try{for(String part:x.split(" "))Long.parseLong(part);return true;}catch(NumberFormatException e){return false;}
     }
-    private static boolean qualified(String x){
+    static boolean qualified(String x){
         if(x==null||!x.matches("[1-9][0-9]{0,18} [1-9][0-9]{0,18} [1-9][0-9]{0,18} [1-9][0-9]{0,8} [1-9][0-9]{0,9} (0|[1-9][0-9]{0,9}) [1-9][0-9]{0,9}"))return false;
         try{
             long[] v=Arrays.stream(x.split(" ")).mapToLong(Long::parseLong).toArray();
