@@ -1,0 +1,19 @@
+# Android model volume: positive read at Pipeline Pause; provider retirement held
+
+**Decision:** The selected model directory was present. The independent `run-as` observer could not open it. Do not use that observer's failure as evidence that a provider stage is absent, and do not enable the handoff in the app.
+
+On `qa/rolling-owner-volume-witness`, [tested 7fa79a44cda866b2fc4cfa07ace4c6480c060cdf](https://github.com/immoazzem/Studio-Subtitle/commit/7fa79a44cda866b2fc4cfa07ace4c6480c060cdf) is based on the [prior held result](https://github.com/immoazzem/Studio-Subtitle/blob/7052c6664df9de3c27b687e67235a66b0f68784b/docs/qa/rolling-owner-retirement.md). The shipping `app` tree remains `c67ceffde6d6ec1efd71b53e940eca825a5bc9ec`. [Public CI 52751171683, job 163268225158](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52751171683/job/163268225158) passed on standard Ubuntu 24.04, Android API 35 / x86_64. One run; no artifacts uploaded.
+
+## What each process actually saw
+
+- At the normal Pipeline screen, the app (PID 3263, UID 10209) reported `StudioStore.models` as `/storage/emulated/0/Android/data/com.studiosubtitle/files/studio-models`. Android's storage context independently identified the parent external-files directory and primary, mounted, emulated volume `/storage/emulated/0`. The selected path **matched** the previous observer's literal.
+- The host generated 48 fresh neutral bytes. The app wrote them once under the selected directory; the separate read-only native program was given only the directory, not the bytes or their hash. Before download (PID 3750) and again at Pause (PID 3829), it independently opened the directory (device 43, inode 49749), opened the same file (43, 49760), read all 48 bytes and enumerated its name. Both reads matched the original host bytes exactly, SHA-256 `b9926607279d4f04cd1d144ef4a0681f1c0a76135a5b7c90894c5143ded434c8`. Only after a positive read did a separate missing control, relative to that same open directory, return `ENOENT` (2).
+- The identical executable, invoked through ordinary `run-as` as UID 10209 (PID 3767), returned **`EACCES` (13) from opening that directory itself**. It never read the marker or inventoried provider stages. The current result distinguishes permission denial from a wrong pathname or missing directory. It does not identify the Android policy layer responsible, or retroactively recover the errno omitted by the older `ls` log. No additional Android permission or privileged device shell was used.
+
+## Transfer boundary
+
+**Download selected models → Pause download** issued one request; the loopback peer observed the socket close after delivering 8,193 bytes of the 24,607-byte synthetic ONNX control. Independent private SQLite readbacks at the live Pause and after normal test completion found the same three rows, exact prefix and SHA-256 `cc23d1d6855aef7fe104236f9cc099b19884e3d47bc876cfec5bd423e1982327`. The per-job writer lock could be acquired independently. **One Android instrumentation case completed; zero deliberate process kills.** Scenario and emulator cleanup both exited 0.
+
+Host: **75/75 focused checks** (11 new C/oracle controls, 64 retained), plus **341 unchanged product tests passed, 1 skipped**. These do not stand in for Android handoff tests. There was no claim of an empty external provider stage, two-phase owner retirement, successor row, 4 MiB installation, full model download, trained inference, ARM64/S24 behavior or signed update.
+
+**Next:** qualify an ordinary app-context, separate read-only stage observer at the provider barriers. Require positive marker/identity continuity, the real provider row and journal, the exact staged prefix and complete independent 4 MiB readback, while preserving the original owner/database/bank and all overlap-rejection checks. Do not broaden storage access or treat a failed lookup as absence.
