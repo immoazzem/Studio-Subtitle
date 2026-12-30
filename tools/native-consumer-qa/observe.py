@@ -17,6 +17,7 @@ import stage_oracle
 import claimant_oracle
 import successor_oracle
 import successor_peer
+import watcher_oracle
 from dataclasses import asdict
 import stat
 import subprocess
@@ -100,7 +101,7 @@ def guard():
     expected = {"GITHUB_ACTIONS":"true", "GITHUB_EVENT_NAME":"push",
         "GITHUB_REPOSITORY":"immoazzem/Studio-Subtitle",
         "GITHUB_SERVER_URL":"https://github.com",
-        "GITHUB_REF":"refs/heads/qa/rolling-successor-cold-continuation"}
+        "GITHUB_REF":"refs/heads/qa/rolling-successor-auto-watcher"}
     assert all(os.environ.get(k)==v for k,v in expected.items()), "not the authorized isolated public push"
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     assert event["ref"]==expected["GITHUB_REF"] and event["after"]==os.environ["GITHUB_SHA"]
@@ -718,13 +719,16 @@ def main():
             original_frozen();check_wire()
             cold_stage=stage_view("stage",token,rowid);cold_journal=successor_journal()
             assert successor_oracle.same_held(missing,cold_stage,before_journal=middle,after_journal=cold_journal,old_pid=killed,new_pid=pid)==(rowid,token)
-            print("SUCCESSOR_COLD_OLD_GUARD_REFUSED",pid,"row",rowid,"inode",cold_stage.identity,flush=True)
+            before_ui=watcher_oracle.parse_snapshot(marker_text("cold-before-ui-evidence"))
+            print("SUCCESSOR_COLD_OLD_GUARD_REFUSED",pid,"row",rowid,"inode",cold_stage.identity,"UI",before_ui,flush=True)
             signal("allow-successor-observe")
             barrier(proc,"cold-successor-observing",seen,pid)
             original_frozen();check_wire()
             reattached=stage_view("stage",token,rowid);reattached_journal=successor_journal()
             assert successor_oracle.same_held(cold_stage,reattached,before_journal=cold_journal,after_journal=reattached_journal,old_pid=killed,new_pid=pid)==(rowid,token)
-            print("SUCCESSOR_COLD_OBSERVER",pid,"row",rowid,"inode",reattached.identity,"journal",reattached_journal[1],flush=True)
+            observing_ui=watcher_oracle.parse_snapshot(marker_text("cold-ui-observing-evidence"))
+            assert watcher_oracle.verify_live(before_ui,observing_ui,old_pid=killed,new_pid=pid,rowid=rowid,token=token)==(rowid,token)
+            print("SUCCESSOR_COLD_OBSERVER",pid,"row",rowid,"inode",reattached.identity,"journal",reattached_journal[1],"UI",observing_ui,flush=True)
             # No app process sends or stages payload bytes. Release the original host
             # HTTP socket only after the normal observe callback actually saw Downloading.
             assert alive(pid,proc)
@@ -737,6 +741,11 @@ def main():
         final=stage_view("final",token,rowid)
         successor_oracle.same_final(reattached,final,old_pid=killed,new_pid=pid)
         assert provider_journal()=={}
+        after_ui=watcher_oracle.parse_snapshot(marker_text("cold-ui-after-evidence"))
+        assert watcher_oracle.verify_ui(before_ui,observing_ui,after_ui,old_pid=killed,new_pid=pid,rowid=rowid,token=token)==(rowid,token)
+        trace=json.loads(marker_text("cold-ui-job-trace"))
+        watcher_oracle.verify_job_trace(trace)
+        print("ORDINARY_COLD_PIPELINE_UI_PASS",json.dumps([before_ui,observing_ui,after_ui],sort_keys=True),"actual jobTrace",trace,flush=True)
         print("PROVIDER_FINAL_READBACK",final.size,final.digest,final.identity,"same staged inode",flush=True)
         print("SUCCESSOR_COLD_CONTINUATION_PASS","killed",killed,"cold",pid,"row",rowid,"token",token,
               "prefix",initial.prefix,"final",final.size,"connections",successor.connections,"GETs",len(successor.requests),flush=True)

@@ -12,8 +12,8 @@ import linkfree_prepare as qualified
 sys.path.insert(0,str(ROOT/"tools/owner-retirement-qa"))
 import retirement_overlay as retirement
 old=qualified.reader.prior.previous
-REF="refs/heads/qa/rolling-successor-cold-continuation"
-BASE="511459c7c0e2540db96d80d1cebaa838ea9b9877"
+REF="refs/heads/qa/rolling-successor-auto-watcher"
+BASE="fb1c732bdc954d60e05045347274b78bf5c21c25"
 MAIN=Path("app/src/main/java/com/studiosubtitle")
 DEBUG=Path("app/src/debug/java/com/studiosubtitle")
 TEST=Path("app/src/androidTest/java/com/studiosubtitle")
@@ -41,40 +41,68 @@ def trace_final_refresh(s):
     return rep(s,"                refresh()\n            }\n        }\n        if (background) StudioBackgroundService",
         "                QaCleanupTrace.aroundFinalRefresh { refresh() }\n            }\n        }\n        if (background) StudioBackgroundService")
 def successor_admission(s):
-    return rep(s,"    fun acquireOwned(",'''    // No new enqueue callback: the existing committed-retirement proof is
-    // requalified under admission, then the exact issued positive row is checked.
-    internal fun qaRetiredColdSuccessor():Long {
+    return rep(s,"    fun acquireOwned(",'''    // The committed retirement and exact issued row bind the already-owned
+    // observer lease under admission, without a new enqueue callback.
+    internal fun qaRetiredColdSuccessor(lease:QaSuccessorContinuation.Lease):QaSuccessorContinuation.Grant {
         inDefaultProcess()
-        var id=-1L
-        slot.qaRetiredProvider({ id=QaSuccessorContinuation.qualify(ctx,models) }, { Unit })
-        check(id>0L)
-        return id
+        var grant:QaSuccessorContinuation.Grant?=null
+        slot.qaRetiredProvider({ grant=QaSuccessorContinuation.bind(ctx,models,lease) }, { Unit })
+        return checkNotNull(grant)
     }
     fun acquireOwned(''')
 def successor_observation(s):
     s=rep(s,"        continueOnly: Boolean,\n","        continueOnly: Boolean,\n        qaColdSuccessor: Boolean = false,\n")
     s=rep(s,"        if (continueOnly) StudioOwnedFixtureFactory.legacyWrite(context, directory) { Unit }",
-        '''        val qaId=if(qaColdSuccessor) {
+        '''        val qaLease=if(qaColdSuccessor) {
             if(!continueOnly || models.size!=1 || !qaProvider(models.single()) || replace.isNotEmpty())
                 throw ExclusiveTransferSlot.Held("Only an exact issued neutral successor can be observed")
-            admission.qaRetiredColdSuccessor()
-        } else {
-            if (continueOnly) StudioOwnedFixtureFactory.legacyWrite(context, directory) { Unit }
-            null
-        }''')
+            QaSuccessorContinuation.enter()
+        } else null
+        try {
+        val qaGrant=qaLease?.let{admission.qaRetiredColdSuccessor(it)}
+        if(qaLease==null && continueOnly) StudioOwnedFixtureFactory.legacyWrite(context, directory) { Unit }''')
     s=rep(s,"            try { observe(model, checkTransfer, report) }",
-        "            try { observe(model, checkTransfer, report, qaExpectedId=qaId) }")
+        "            try { observe(model, checkTransfer, report, qaLease=qaLease, qaGrant=qaGrant) }")
+    s=rep(s,"        issues.first?.let { throw it }\n    }\n\n    private suspend fun observe",
+        "        issues.first?.let { throw it }\n        } finally { if(qaLease!=null)QaSuccessorContinuation.leave(qaLease) }\n    }\n\n    private suspend fun observe")
     s=rep(s,"                                completedAtStopId: Long? = null) {",
-        "                                completedAtStopId: Long? = null, qaExpectedId:Long?=null) {")
-    # Before the normal observer touches the row, check that the same positive ID
-    # remains; never let PREPARING recovery or a replacement ID pass under this grant.
-    return rep(s,"        val id = trackedId(model)\n        check(completedAtStopId",
-        '''        if(qaExpectedId!=null && preferences.getLong(model.name,-1L)!=qaExpectedId)
-            throw ExclusiveTransferSlot.Held("The issued neutral successor changed before observation")
+        "                                completedAtStopId: Long? = null, qaLease:QaSuccessorContinuation.Lease?=null, qaGrant:QaSuccessorContinuation.Grant?=null) {")
+    s=rep(s,"        val id = trackedId(model)\n        check(completedAtStopId",
+        '''        fun qaCurrent() {
+            if(qaLease!=null)QaSuccessorContinuation.checkCurrent(context,directory,qaLease,checkNotNull(qaGrant))
+        }
+        qaCurrent()
         val id = trackedId(model)
-        if(qaExpectedId!=null && id!=qaExpectedId)
+        if(qaGrant!=null && id!=qaGrant.id)
             throw ExclusiveTransferSlot.Held("The issued neutral successor no longer matches")
         check(completedAtStopId''')
+    # Interpose no cleanup on candidate mismatch/failure; existing behavior for
+    # ordinary noncandidate paths is strictly untouched. Verify current identity
+    # at every observation and at the final prepublication boundary.
+    a=s.index("    private suspend fun observe("); b=s.index("    private fun label(",a)
+    body=s[a:b].replace("finishFailure(model, id, checkStop, ","failed(").replace("finishFailure(model, id, checkStop,\n","failed(\n")
+    body=rep(body,"        if (id == AWAITING_ANDROID_ID)",'''        fun failed(reason:String) {
+            if(qaGrant!=null)throw ExclusiveTransferSlot.Held(reason)
+            finishFailure(model,id,checkStop,reason)
+        }
+        if (id == AWAITING_ANDROID_ID)''')
+    body=rep(body,"            val row = lookup(id) ?:","            qaCurrent()\n            val row = lookup(id) ?:")
+    body=rep(body,"                            if (!publish(destination))","                            qaCurrent()\n                            if (!publish(destination))")
+    return s[:a]+body+s[b:]
+def successor_watcher(s):
+    # Only the cold restoration catalog and restore-only fetch choice are
+    # injected. Actual Activity, ViewModel init, watcher, progress and UI remain.
+    s=rep(s,"        val catalog = downloadCatalog()\n        try {","        try {\n            val catalog = qaRestoreCatalog()")
+    s=rep(s,"    private fun downloadCatalog() = studioBackupCatalog()",
+        '''    private fun qaRestoreCatalog() = if(QaSuccessorContinuation.selected(ctx))
+        listOf(QaSuccessorContinuation.model) else downloadCatalog()
+    private fun downloadCatalog() = studioBackupCatalog()''')
+    s=rep(s,"        } else if (restore) downloadCatalog() else files","        } else if (restore) qaRestoreCatalog() else files")
+    return rep(s,"transfers.fetch(authorized, continueOnly = observeOnly, replace = if (observeOnly) emptyMap() else replace,",
+        '''transfers.fetch(authorized, continueOnly = observeOnly,
+                            qaColdSuccessor = restore && observeOnly && control.ticket==null &&
+                                authorized==listOf(QaSuccessorContinuation.model) && QaSuccessorContinuation.selected(ctx),
+                            replace = if (observeOnly) emptyMap() else replace,''')
 def speech(src):
     s=rep(src,"val dir=leaseDir(cache);val held=ArrayList<Held>()","val dir=leaseDir(cache);val held=ArrayList<Held>()\n        var rolling = false")
     pos='                for(location in locations(primary,legacy,pin)) {'
@@ -146,7 +174,7 @@ def prepare(target):
     jobs=target/MAIN/"StudioJobs.kt"
     change(jobs,"private fun speechState(pin: StudioModels.Model) = StudioSpeechFiles.state(store.modelLocations(listOf(pin)),pin)",
         "private fun speechState(pin: StudioModels.Model) = if(pin === StudioModels.whisperSeg) QaNativeLease.state(ctx) else StudioSpeechFiles.state(store.modelLocations(listOf(pin)),pin)")
-    jobs.write_text(trace_final_refresh(jobs.read_text()))
+    jobs.write_text(successor_watcher(trace_final_refresh(jobs.read_text())))
     lock=target/MAIN/"BoundModelJob.java"
     lock.write_text(trace_writer(lock.read_text()))
     # The prior unrelated candidate/settlement adapter is not this lineage.

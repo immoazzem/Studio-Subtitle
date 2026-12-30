@@ -57,6 +57,11 @@ class NativeConsumerJourneyTest {
         try { out.write((value+"\n").toByteArray(Charsets.US_ASCII));file.finishWrite(out) }
         catch (t:Throwable) {file.failWrite(out);throw t}
     }
+    private fun uiEvidence(name:String,vararg fields:Pair<String,String>) {
+        val json=org.json.JSONObject()
+        fields.forEach{(k,v)->json.put(k,v)}
+        mark(name,json.toString())
+    }
     private fun hash(f:File)=RollingBanks.digest(f.readBytes())
     private fun waitFor(label:String,ms:Long=60_000L,test:()->Boolean) {
         val end=SystemClock.elapsedRealtime()+ms
@@ -493,22 +498,63 @@ class NativeConsumerJourneyTest {
         failIo{runBlocking { StudioModelTransfer(app,disk.models).fetch(listOf(providerModel.copy(sha="0".repeat(64))),
             continueOnly=true,qaColdSuccessor=true,checkStop={},report={_,_->}) }}
         refuseWhileProviderLive(id,token)
+        // Get a real read-only grant before Activity exists, exercise mismatched
+        // row/token refusal, then retire this lease. No observer or enqueue is started.
+        val stale=QaSuccessorContinuation.enter()
+        val staleGrant=try {
+            val positive=StudioModelAdmission(app,disk.models).qaRetiredColdSuccessor(stale)
+            assertEquals(id,positive.id);assertEquals(token,positive.token)
+            QaSuccessorContinuation.checkCurrent(app,disk.models,stale,positive)
+            failIo{QaSuccessorContinuation.checkSelection(app,disk.models,stale,positive,id+1,token)}
+            failIo{QaSuccessorContinuation.checkSelection(app,disk.models,stale,positive,id,
+                UUID.fromString(token).let{UUID(it.mostSignificantBits,it.leastSignificantBits xor 1L).toString()})}
+            positive
+        } finally { QaSuccessorContinuation.leave(stale) }
+        // No app.studio or vm access above: the actual app's lazy ViewModel has not
+        // initialized. Both ordinary legacy and wrong identity remain closed.
+        uiEvidence("cold-before-ui-evidence","pid" to pid,"phase" to "cold-before-ui","watcher" to "absent")
         mark("cold-successor-held")
         waitFor("host confirmed original issued row and stage after process death",90_000){File(marks,"allow-successor-observe").isFile}
-        // Narrow candidate is only in this disposable overlay. It qualifies the exact
-        // committed handoff, sole current issued row, original journal and stage
-        // before entering normal continue-only observation (which never enqueues).
-        val reportGate=AtomicBoolean(false)
-        runBlocking {
-            StudioModelTransfer(app,disk.models).fetch(listOf(providerModel),continueOnly=true,
-                qaColdSuccessor=true,checkStop={},report={stageLabel,_->
-                    if(stageLabel.startsWith("Downloading ") && reportGate.compareAndSet(false,true)){
-                        mark("cold-successor-observing")
-                        waitFor("outside observation of same live row",90_000){File(marks,"allow-provider-completion").isFile}
-                    }
-                })
+        // This is the only positive cold entry: real Activity launch, then regular
+        // Pipeline tab. ViewModel.init restores the normal watcher automatically.
+        // Never directly call a positive fetch from this test.
+        ActivityScenario.launch(MainActivity::class.java).use {
+            tap("Pipeline")
+            show("STUDIO SUBTITLE / SETTINGS")
+            show("Downloading qa-retirement-provider")
+            show("Stop downloads")
+            val observed=vm.state.value
+            assertTrue(observed.downloading)
+            assertEquals("Downloading qa-retirement-provider",observed.stage)
+            val fraction=requireNotNull(observed.progress)
+            assertTrue(fraction>0f && fraction<=589824f/4194304f)
+            // Competing *exact* observer refused at process lease before acquiring
+            // old-generation proof or touching existing row. Stale owner cannot
+            // release the active watcher or validate the prior grant.
+            failIo{QaSuccessorContinuation.leave(stale)}
+            failIo{QaSuccessorContinuation.checkCurrent(app,disk.models,stale,staleGrant)}
+            try {
+                runBlocking { StudioModelTransfer(app,disk.models).fetch(listOf(providerModel),
+                    continueOnly=true,qaColdSuccessor=true,checkStop={},report={_,_->}) }
+                fail("a competing observer acquired the exact active successor")
+            } catch(expected:ExclusiveTransferSlot.Held){assertTrue(expected.message.orEmpty().isNotEmpty())}
+            refuseWhileProviderLive(id,token)
+            uiEvidence("cold-ui-observing-evidence","pid" to pid,"phase" to "pipeline-auto",
+                "row" to id.toString(),"token" to token,"label" to observed.stage,"progress" to fraction.toString(),
+                "stop" to "visible","competitor" to "held","stale_owner" to "held")
+            mark("cold-successor-observing")
+            waitFor("ordinary ViewModel watcher settled original row",120_000){!vm.state.value.downloading}
+            val finished=vm.state.value
+            assertNull(finished.error)
+            val ready=finished.jobTrace.single{it.label=="qa-retirement-provider is ready"}
+            val labels=finished.jobTrace.map{it.label}
+            assertTrue(labels.indexOf("Downloading qa-retirement-provider") in 0 until labels.indexOf("Verifying qa-retirement-provider"))
+            assertTrue(labels.indexOf("Verifying qa-retirement-provider") in 0 until labels.indexOf(ready.label))
+            waitFor("settled UI removed Stop downloads"){!visible("Stop downloads")}
+            mark("cold-ui-job-trace",org.json.JSONArray(labels).toString())
+            uiEvidence("cold-ui-after-evidence","pid" to pid,"phase" to "pipeline-settled",
+                "downloading" to finished.downloading.toString(),"error" to "none","ready_label" to ready.label)
         }
-        assertTrue("normal observer never reported genuine downloading",reportGate.get())
         assertArrayEquals(providerPayload,providerFile.readBytes())
         assertFalse(stage.exists());assertTrue(journal.all.isEmpty())
         requireNotNull(dm.query(DownloadManager.Query().setFilterById(id))).use{assertFalse(it.moveToFirst())}
