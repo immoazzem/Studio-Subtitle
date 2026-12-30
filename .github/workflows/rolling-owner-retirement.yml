@@ -34,6 +34,13 @@ jobs:
           python3 -B tools/native-consumer-qa/test_native_lease.py
           python3 -B tools/rolling-ownership-qa/test_banks.py
           python3 -B tools/rolling-ownership-qa/test_intents.py
+          # Keep the pristine source that authenticates the Android overlay separate from
+          # normal compiler output, including Kotlin's persistent recovered-error reports.
+          git status --porcelain --untracked-files=normal
+          python3 -B tools/native-consumer-qa/native_prepare.py source
+          product_host="$(mktemp -d "$RUNNER_TEMP/studio-owner-product-host.XXXXXXXX")"
+          git archive --format=tar "$GITHUB_SHA" | tar -xf - -C "$product_host"
+          cd "$product_host"
           bash gradlew -PskipNative -PfidelityQaEmulator :app:testDebugUnitTest
           python3 - <<'PY'
           from pathlib import Path
@@ -42,6 +49,9 @@ jobs:
           counts={k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')}
           print("Unchanged product host suite",counts);assert counts['tests']>=337 and counts['failures']==counts['errors']==0
           PY
+          cd "$GITHUB_WORKSPACE"
+          git status --porcelain --untracked-files=normal
+          python3 -B tools/native-consumer-qa/native_prepare.py source
       - name: Generate exact neutral HTTP body and compile disposable native libraries
         run: |
           set -euo pipefail
