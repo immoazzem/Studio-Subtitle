@@ -1,5 +1,6 @@
 package com.studiosubtitle
 
+import android.app.DownloadManager
 import android.net.Uri
 import android.os.Build
 import android.os.Process
@@ -33,10 +34,12 @@ class NativeConsumerJourneyTest {
     private val src get()=File(app.cacheDir,"whisperseg-stop-qa")
     private val marks get()=File(app.cacheDir,"lease-qa")
     private val preset get()=StudioPreset.ChronosAnimeWhisperSeg
-    private val original get()=File(app.noBackupFilesDir,"qa-native-terminal")
+    private val ownerPrefs get()=app.getSharedPreferences("studio_owned_fixture_qa",0)
+    private val prefix=8193L
     private val bank get()=File(app.noBackupFilesDir,"studio-epoch-banks/bank1")
     private fun get(name:String)=File(marks,name).takeIf{it.isFile}?.readText()?.trim()
     private fun mark(name:String) {
+        assertTrue(marks.mkdirs() || marks.isDirectory)
         val file=AtomicFile(File(marks,name));val out=file.startWrite()
         try { out.write((pid+"\n").toByteArray(Charsets.US_ASCII));file.finishWrite(out) }
         catch (t:Throwable) {file.failWrite(out);throw t}
@@ -62,15 +65,42 @@ class NativeConsumerJourneyTest {
         }
     }
     private fun tap(name:String)=ui.onNodeWithText(name).performClick()
+    private fun visible(name:String)=runCatching{ui.onNodeWithText(name).assertIsDisplayed()}.isSuccess
+    private fun show(name:String)=waitFor("visible Pipeline control: "+name,25_000){visible(name)}
+    private fun committed(n:Long)=show("Committed: $n / ${QaModelCatalog.SIZE} bytes")
+    private fun initialTransferPrefs() {
+        // The StudioApplication ViewModel is lazy. Arm only this disposable transfer
+        // and persist the selected detector's normal preset before Activity launch.
+        assertTrue(ownerPrefs.edit().putBoolean("selected",true).commit())
+        assertTrue(app.getSharedPreferences("studio_notice_choice",0).edit().putBoolean("asked",true).commit())
+        assertTrue(app.getSharedPreferences("studio_engine",0).edit().putString("preset",preset.name).commit())
+    }
+    private fun selectedJob()=requireNotNull(ownerPrefs.getString("generation",null))
+    private fun checkNoDetectorOrLegacyRows() {
+        assertFalse("Unexpected installed detector",File(disk.models,preset.detector.name).exists())
+        assertFalse("Unexpected legacy detector",File(disk.legacyModels,preset.detector.name).exists())
+        assertFalse("Separate detector fixture is forbidden",File(app.noBackupFilesDir,"qa-native-terminal").exists())
+        assertFalse("Host must not stage the full detector",File(src,"detector.onnx").exists())
+        val dm=requireNotNull(app.getSystemService(DownloadManager::class.java))
+        requireNotNull(dm.query(DownloadManager.Query())).use{assertFalse(it.moveToFirst())}
+        assertTrue(app.getSharedPreferences("studio_model_downloads_v1",0).all.isEmpty())
+    }
+    private fun checkNotReady() {
+        assertEquals(preset,vm.state.value.preset)
+        waitFor("readiness refresh recognizes only missing detector"){vm.state.value.speechDownloadBytes==QaModelCatalog.SIZE}
+        assertFalse("Without a committed, verified bank the detector must not be ready",vm.state.value.modelsReady)
+        checkNoDetectorOrLegacyRows()
+    }
+    private fun armUnusedGenerator() {
+        File(src,"unused-generator").copyTo(File(disk.models,preset.model.name))
+        assertEquals(preset.model.sha,hash(File(disk.models,preset.model.name)))
+    }
+
     private fun failIo(action:()->Unit) {
         try { action(); fail("unqualified action unexpectedly succeeded") } catch(expected:IOException) { }
     }
     private fun prepareProject() {
-        // A same-length, deliberately WRONG installed detector is a negative control:
-        // accidental fallback to the normal installed location cannot yield this graph.
-        File(disk.models,preset.detector.name).writeBytes(ByteArray(QaModelCatalog.SIZE.toInt()))
-        File(src,"unused-generator").copyTo(File(disk.models,preset.model.name))
-        assertNotEquals(QaModelCatalog.SHA,hash(File(disk.models,preset.detector.name)))
+        checkNoDetectorOrLegacyRows()
         assertEquals(preset.model.sha,hash(File(disk.models,preset.model.name)))
         val wav=File(src,"silence.wav");assertEquals(16000L,StudioMedia.wavSampleCount(wav))
         val p=StudioProject("lease-neutral",Uri.fromFile(wav).toString(),"Neutral fixture.wav",0,StudioMode.AUDIO,"neutral-lease",1L)
@@ -97,29 +127,88 @@ class NativeConsumerJourneyTest {
         val project=disk.projects().single{it.id=="lease-neutral"}
         assertEquals(hash(File(src,"silence.wav")),hash(disk.audioFile(project)))
         assertEquals(listOf(Cue(140,750,"Neutral previous edit.","007")),disk.loadCues(project.id))
-        assertNotEquals(QaModelCatalog.SHA,hash(File(disk.models,preset.detector.name)))
-        assertEquals(QaModelCatalog.SHA,hash(original))
+        checkNoDetectorOrLegacyRows()
+        assertEquals(64,QaNativeLease.verifyTerminal(app).length)
         assertTrue(File(app.cacheDir,"verified-speech-inputs").listFiles().orEmpty().isEmpty())
     }
-    @Test fun killWriterDuringTerminalCopy(){
+    @Test fun pauseHttpAndWait(){
         checkDevice()
-        QaNativeLease.dirtyAndHold(app)
-        fail("observer did not kill partial writer")
+        assertEquals(24607L,QaModelCatalog.SIZE)
+        assertNull(ownerPrefs.getString("generation",null))
+        initialTransferPrefs()
+        armUnusedGenerator()
+        checkNoDetectorOrLegacyRows()
+        failIo{QaNativeLease.verifyTerminal(app)}
+        ActivityScenario.launch(MainActivity::class.java).use {
+            tap("Pipeline")
+            show("STUDIO SUBTITLE / SETTINGS");show("Local QA model selected")
+            show("Ready to download");committed(0L)
+            checkNotReady()
+            tap("Download selected models")
+            show("Receiving QA model")
+            waitFor("actual HTTP prefix buffered") { vm.ownedBufferedForQa()==prefix }
+            committed(0L);show("Pause download")
+            tap("Pause download")
+            show("Paused QA model");committed(prefix);show("Resume download")
+            QaNativeLease.recordRequested(app)
+            assertEquals(selectedJob(),get("selected-job"))
+            failIo{QaNativeLease.verifyTerminal(app)}
+            checkNotReady()
+            assertFalse(bank.exists())
+            mark("http-paused")
+            SystemClock.sleep(90_000);fail("observer did not kill acknowledged paused HTTP process")
+        }
+    }
+    @Test fun resumeHttpAndKillTerminalCopy(){
+        checkDevice()
+        assertNotEquals(pid,requireNotNull(get("http-paused")))
+        val job=selectedJob()
+        assertEquals(job,get("selected-job"));assertTrue(ownerPrefs.getBoolean("selected",false))
+        ActivityScenario.launch(MainActivity::class.java).use {
+            tap("Pipeline")
+            show("STUDIO SUBTITLE / SETTINGS")
+            show("Paused QA model");committed(prefix);show("Resume download")
+            checkNotReady();failIo{QaNativeLease.verifyTerminal(app)}
+            assertFalse(bank.exists())
+            mark("cold-paused")
+            waitFor("host observed unchanged closed SQLite and zero new GETs",90_000){File(marks,"allow-http-resume").isFile}
+            tap("Resume download")
+            // The peer may complete before the transient Resuming label is visible.
+            show("Verified QA model");committed(QaModelCatalog.SIZE)
+            assertEquals(job,selectedJob());assertEquals(job,get("selected-job"))
+            assertEquals(64,QaNativeLease.verifyTerminal(app).length)
+            assertTrue(QaNativeLease.rejectWrongJob(app))
+            checkNotReady()
+            assertFalse(bank.exists())
+            QaNativeLease.dirtyAndHold(app)
+            fail("observer did not kill partial terminal bank copy")
+        }
     }
     @Test fun recoverAndStopRealDetector(){
         checkDevice()
         assertNotEquals(pid,get("writer-active"))
-        val b=QaNativeLease.banks(app)
-        assertEquals(128L,bank.length());assertEquals(QaModelCatalog.SHA,hash(original))
-        val pending=b.pending();failIo{b.inspect()};failIo{b.open().use{}}
-        assertEquals(pending,b.pending())
+        // Disable only the disposable transfer-panel route before constructing the
+        // lazy VM. Keep the exact job locator and durable owner/receipt intact.
+        val job=selectedJob()
+        assertEquals(job,get("selected-job"))
+        assertTrue(ownerPrefs.edit().putBoolean("selected",false).commit())
+        assertEquals(job,selectedJob())
+        assertEquals(128L,bank.length());assertEquals(64,QaNativeLease.verifyTerminal(app).length)
+        assertTrue(QaNativeLease.rejectWrongJob(app))
+        QaNativeLease.withBanks(app){ b ->
+            val pending=b.pending();failIo{b.inspect()};failIo{b.open().use{}}
+            assertEquals(pending,b.pending())
+        }
         val head=QaNativeLease.retry(app)
         assertEquals(1L,head.epoch);assertEquals(QaModelCatalog.SHA,hash(bank))
-        failIo{b.pending()}
-        var opened=false
-        failIo{b.openNative("0".repeat(64),QaNativeLease.pin(),RollingBanks.NativeOpen<RollingBanks.NativeFile>{opened=true;throw IOException("unexpected opener")})}
-        failIo{b.openNative(head.key,RollingBanks.Pin(QaModelCatalog.SIZE,"0".repeat(64)),RollingBanks.NativeOpen<RollingBanks.NativeFile>{opened=true;throw IOException("unexpected opener")})}
-        assertFalse("wrong ticket/pin should never expose the active pathname",opened)
+        QaNativeLease.withBanks(app){ b ->
+            failIo{b.pending()}
+            var opened=false
+            failIo{b.openNative("0".repeat(64),QaNativeLease.pin(),RollingBanks.NativeOpen<RollingBanks.NativeFile>{opened=true;throw IOException("unexpected opener")})}
+            failIo{b.openNative(head.key,RollingBanks.Pin(QaModelCatalog.SIZE,"0".repeat(64)),RollingBanks.NativeOpen<RollingBanks.NativeFile>{opened=true;throw IOException("unexpected opener")})}
+            assertFalse("wrong ticket/pin should never expose the active pathname",opened)
+        }
+        assertTrue(QaNativeLease.wrongFdRefused(app,head.key))
         prepareProject()
         File(marks,"gate-close").writeText(pid)
         ActivityScenario.launch(MainActivity::class.java).use {
@@ -127,6 +216,7 @@ class NativeConsumerJourneyTest {
             val raw=QaNativeLease.heldFd().fileDescriptor
             assertTrue(QaNativeLease.rejectPrematureClose())
             assertTrue(QaNativeLease.writerRefused(app,head.key))
+            assertTrue(QaNativeLease.jobWriterRefused(app))
             assertTrue("writer refusal occurred too late",nativeRunning());mark("native-live")
             tap("Stop")
             waitFor("real ORT termination before close"){get("before-close")==pid}
@@ -138,17 +228,18 @@ class NativeConsumerJourneyTest {
             assertTrue(vm.state.value.info.orEmpty().contains("cancelled",true));assertNull(vm.state.value.error)
             savedStillIntact()
         }
-        assertEquals(head.key,b.inspect().key);assertEquals(QaModelCatalog.SHA,hash(bank))
+        assertEquals(head.key,QaNativeLease.inspect(app).key);assertEquals(QaModelCatalog.SHA,hash(bank))
         assertTrue(File(marks,"gate-close").delete())
         Log.i("QaNativeLease","Stop observed native termination, real session.close returned, verifier FD closed; edited track intact.")
     }
     @Test fun killReaderInNative(){
         checkDevice()
         assertNotEquals(pid,get("native-live"));assertNotEquals(pid,get("writer-active"))
-        val head=QaNativeLease.banks(app).inspect();assertEquals(get("selected-key"),head.key)
+        val head=QaNativeLease.inspect(app);assertEquals(get("selected-key"),head.key)
         ActivityScenario.launch(MainActivity::class.java).use {
             runFromSavedProject()
             assertTrue(QaNativeLease.writerRefused(app,head.key))
+            assertTrue(QaNativeLease.jobWriterRefused(app))
             assertTrue("observer may only kill while JNI is active",nativeRunning())
             mark("kill-active")
             SystemClock.sleep(45_000);fail("observer did not kill native reader")
@@ -159,8 +250,8 @@ class NativeConsumerJourneyTest {
         val killed=requireNotNull(get("kill-active"));assertNotEquals(pid,killed)
         assertNull("killed native call must not have returned",get("result-"+killed))
         assertNotEquals(killed,get("before-close"));assertNotEquals(killed,get("after-close"))
-        assertEquals(QaModelCatalog.SHA,hash(bank));assertEquals(QaModelCatalog.SHA,hash(original))
-        val b=QaNativeLease.banks(app);val first=b.inspect();assertEquals(get("selected-key"),first.key)
+        assertEquals(QaModelCatalog.SHA,hash(bank));assertEquals(64,QaNativeLease.verifyTerminal(app).length)
+        val first=QaNativeLease.inspect(app);assertEquals(get("selected-key"),first.key)
         val inode=Os.stat(bank.path).st_ino
         ActivityScenario.launch(MainActivity::class.java).use {
             runFromSavedProject();val raw=QaNativeLease.heldFd().fileDescriptor
@@ -172,15 +263,15 @@ class NativeConsumerJourneyTest {
             assertTrue(vm.state.value.error.orEmpty().startsWith("No Japanese lines were recognized."))
             savedStillIntact()
         }
-        assertEquals(first.key,b.inspect().key)
+        assertEquals(first.key,QaNativeLease.inspect(app).key)
         val second=QaNativeLease.roll(app,first.key,1);assertEquals(2L,second.epoch)
         assertEquals(inode,Os.stat(bank.path).st_ino);assertEquals(QaModelCatalog.SHA,hash(bank))
         mark("rolled-once");waitFor("independent middle-bank readback",70_000){File(marks,"allow-roll-second").isFile}
         failIo{QaNativeLease.roll(app,first.key,2)}
         val third=QaNativeLease.roll(app,second.key,2);assertEquals(3L,third.epoch)
         assertEquals(inode,Os.stat(bank.path).st_ino);assertNotEquals(QaModelCatalog.SHA,hash(bank))
-        assertEquals(third.pin.sha,hash(bank));assertEquals(QaModelCatalog.SHA,hash(original))
-        assertEquals(third.key,b.inspect().key)
+        assertEquals(third.pin.sha,hash(bank));assertEquals(64,QaNativeLease.verifyTerminal(app).length)
+        assertEquals(third.key,QaNativeLease.inspect(app).key)
         Log.i("QaNativeLease","Cold real inference returned 1500 expected logits; only second post-close roll rewrote the formerly leased inode "+inode+".")
     }
 }

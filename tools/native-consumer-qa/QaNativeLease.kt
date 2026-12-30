@@ -14,28 +14,17 @@ import java.io.File
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.util.UUID
 import java.nio.file.Path
-import java.nio.file.StandardOpenOption.CREATE_NEW
-import java.nio.file.StandardOpenOption.READ
-import java.nio.file.StandardOpenOption.WRITE
-import java.nio.file.attribute.PosixFilePermissions
 
-/** Disposable, independent lineage with a valid, generated ONNX detector. Unlike the earlier
- * terminal SQLite fixture, its immutable seed really is model-consumable. No user model,
- * replacement installer, remote origin, or automatic recovery is involved. */
+/** One HTTP-to-ORT lineage in the disposable overlay. The selected UUID is only a locator.
+ * The actual SQLite terminal and transfer-generation writer are requalified on each cold open. */
 internal object QaNativeLease {
-    private const val TERMINAL = "qa-native-terminal"
-    private const val ASSET = "qa-native-terminal.onnx"
     private const val MAX = 98333L
     private const val GATE_TIMEOUT_MS = 90000L
-    private val ro = PosixFilePermissions.fromString("r--------")
-    private val rw = PosixFilePermissions.fromString("rw-------")
     private data class Scope(val root: File, val cache: File) {
-        val original get() = File(root, TERMINAL)
         val qa get() = File(cache, "lease-qa")
     }
     private fun scope(ctx: Context) = Scope(ctx.noBackupFilesDir.canonicalFile, ctx.cacheDir.canonicalFile)
@@ -53,60 +42,48 @@ internal object QaNativeLease {
     }
     private fun named(path: Path): String = try { qualified(Os.lstat(path.toString())) }
         catch (e: ErrnoException) { throw IOException("model fixture path unavailable",e) }
-    private fun inspectSeed(s: Scope): Pair<String,ByteArray> {
-        val path=s.original.toPath()
-        requireIo(Files.getPosixFilePermissions(path,NOFOLLOW_LINKS)==ro,"seed is not immutable fixture")
-        val before=QualifiedCreation.stable(path)
-        val stamp=named(path)
-        val seed=FdFile(path).use { fd ->
-            requireIo(fd.change()==stamp,"seed descriptor changed")
-            val bytes=ByteArray(QaModelCatalog.SIZE.toInt())
-            val stream=fd.bytes()
-            var pos=0
-            while(pos<bytes.size) {
-                val n=stream.read(bytes,pos,bytes.size-pos)
-                requireIo(n>0,"incomplete ONNX seed");pos+=n
-            }
-            requireIo(stream.read()==-1 && fd.change()==stamp,"seed extent or identity changed")
-            bytes
-        }
-        requireIo(seed.size.toLong()==QaModelCatalog.SIZE && RollingBanks.digest(seed)==QaModelCatalog.SHA,
-            "original ONNX seed does not match independently generated catalog pin")
-        requireIo(QualifiedCreation.stable(path)==before && named(path)==stamp &&
-            Files.getPosixFilePermissions(path,NOFOLLOW_LINKS)==ro,"seed changed while reading")
-        return Pair(RollingBanks.digest(("QA-ONNX-SEED-1\n$before\n$stamp\n${QaModelCatalog.SIZE}\n${QaModelCatalog.SHA}\n").toByteArray(Charsets.US_ASCII)),seed)
+    private fun generation(s: Scope): UUID {
+        val raw=markValue(s,"selected-job")
+        val g=try{UUID.fromString(raw)}catch(e:IllegalArgumentException){throw IOException("bad generation locator",e)}
+        requireIo(raw==g.toString(),"noncanonical generation locator")
+        return g
     }
-    private fun banks(s: Scope): RollingBanks = RollingBanks(s.root.toPath(),MAX,object: RollingBanks.Evidence {
-        override fun origin(): String = inspectSeed(s).first
-        override fun stable(p: Path): String = QualifiedCreation.stable(p)
-        override fun change(p: Path): String = named(p)
-    })
-    fun banks(ctx: Context): RollingBanks = banks(scope(ctx))
+    fun recordRequested(ctx: Context) {
+        val raw=ctx.getSharedPreferences("studio_owned_fixture_qa",0).getString("generation",null)
+        requireIo(raw!=null && raw.length==36,"requested generation absent")
+        val g=try{UUID.fromString(raw)}catch(e:IllegalArgumentException){throw IOException("bad requested generation",e)}
+        requireIo(g.toString()==raw,"bad requested generation")
+        val s=scope(ctx)
+        // A hint can locate a generation only after its actual marker and per-job lock agree.
+        ExclusiveTransferSlot(s.root.toPath()).open(g,OwnedFixtureWorker.SPEC).use{}
+        if(Files.exists(File(s.qa,"selected-job").toPath(),NOFOLLOW_LINKS))
+            requireIo(generation(s)==g,"never replace selected job")
+        else writeMark(s,"selected-job",g.toString())
+    }
+    private fun authority(s: Scope)=QaSqlTerminal(s.root.toPath(),generation(s))
+    private fun banks(s: Scope,sql: QaSqlTerminal)=RollingBanks(s.root.toPath(),MAX,sql)
+    fun <T> withBanks(ctx: Context,action:(RollingBanks)->T): T {
+        val s=scope(ctx);return authority(s).use{ action(banks(s,it)) }
+    }
+    fun inspect(ctx: Context)=withBanks(ctx){ it.inspect() }
+    fun verifyTerminal(ctx: Context): String = authority(scope(ctx)).use{it.binding()}
+    fun rejectWrongJob(ctx: Context): Boolean {
+        val s=scope(ctx);val real=generation(s)
+        val wrong=UUID(real.mostSignificantBits,real.leastSignificantBits xor 1L)
+        return try{QaSqlTerminal(s.root.toPath(),wrong).use{};false}
+        catch(e:ExclusiveTransferSlot.Held){true}
+    }
+    fun jobWriterRefused(ctx:Context):Boolean {
+        val s=scope(ctx)
+        return try{ExclusiveTransferSlot(s.root.toPath()).open(generation(s),OwnedFixtureWorker.SPEC).use{};false}
+        catch(e:IOException){e.message?.contains("writer busy",true)==true}
+    }
     private fun body(n: Int): ByteArray {
         check(n in 0..2)
         return ByteArray(257+n*173) { ((it*31+n*53+(it ushr 3)) and 255).toByte() }
     }
     private fun bodyPin(n: Int): RollingBanks.Pin = body(n).let { RollingBanks.Pin(it.size.toLong(),RollingBanks.digest(it)) }
     private fun bodySource(n: Int): RollingBanks.Source = RollingBanks.Source { ByteArrayInputStream(body(n)) }
-    fun enroll(ctx: Context): RollingBanks.Ticket {
-        val s=scope(ctx)
-        requireIo(QaModelCatalog.SIZE in 129L..4096L,"unexpected fixture cap")
-        requireIo(!Files.exists(s.original.toPath(),NOFOLLOW_LINKS) &&
-            !Files.exists(File(s.root,RollingBanks.DIRECTORY).toPath(),NOFOLLOW_LINKS) &&
-            !Files.exists(File(s.root,RollingBanks.ENROLLMENT).toPath(),NOFOLLOW_LINKS),"never enroll over existing lineage")
-        val bytes=ctx.assets.open(ASSET).use{it.readBytes()}
-        requireIo(bytes.size.toLong()==QaModelCatalog.SIZE && RollingBanks.digest(bytes)==QaModelCatalog.SHA,"bad staged ONNX asset")
-        val path=s.original.toPath()
-        FileChannel.open(path,setOf<java.nio.file.OpenOption>(CREATE_NEW,WRITE,NOFOLLOW_LINKS),PosixFilePermissions.asFileAttribute(rw)).use { fd ->
-            val b=ByteBuffer.wrap(bytes)
-            while(b.hasRemaining()) requireIo(fd.write(b)>0,"short seed write")
-            Files.setPosixFilePermissions(path,ro)
-            fd.force(true)
-        }
-        FileChannel.open(s.root.toPath(),READ,NOFOLLOW_LINKS).use{it.force(true)}
-        inspectSeed(s)
-        return banks(s).fresh(bodyPin(0),bodySource(0))
-    }
     private fun writeMark(s: Scope,name: String,value: String) {
         check(name.matches(Regex("[a-z0-9-]{1,80}")))
         check(s.qa.mkdirs() || s.qa.isDirectory)
@@ -115,7 +92,17 @@ internal object QaNativeLease {
         try { stream.write((value+"\n").toByteArray(Charsets.US_ASCII));file.finishWrite(stream) }
         catch(t: Throwable){file.failWrite(stream);throw t}
     }
-    private fun markValue(s: Scope, name: String): String = File(s.qa,name).readText(Charsets.US_ASCII).trim()
+    private fun markValue(s: Scope,name: String): String {
+        val f=File(s.qa,name).toPath()
+        val a=ExclusiveTransferSlot.attributes(f)
+        requireIo(a?.isRegularFile==true && a.size() in 1L..128L,"no exact selection locator")
+        return Files.newInputStream(f,NOFOLLOW_LINKS).use{input->
+            val raw=ByteArray(129);var i=0
+            while(i<raw.size){val n=input.read(raw,i,raw.size-i);if(n<0)break;requireIo(n>0,"stalled locator");i+=n}
+            requireIo(i in 2..128 && raw[i-1]==10.toByte(),"malformed locator")
+            raw.copyOf(i-1).toString(Charsets.US_ASCII)
+        }
+    }
     private fun waitFor(s: Scope, name: String) {
         val end=SystemClock.elapsedRealtime()+GATE_TIMEOUT_MS
         while(!File(s.qa,name).isFile) {
@@ -123,18 +110,12 @@ internal object QaNativeLease {
             SystemClock.sleep(20)
         }
     }
-    private fun terminal(s: Scope, interrupt: Boolean): RollingBanks.Terminal {
-        val seed=inspectSeed(s)
+    private fun terminal(s: Scope,sql: QaSqlTerminal,interrupt: Boolean): RollingBanks.Terminal {
         return object: RollingBanks.Terminal {
             private var passes=0
-            override fun binding(): String {
-                val again=inspectSeed(s)
-                requireIo(again.first==seed.first && again.second.contentEquals(seed.second),"immutable source changed")
-                return seed.first
-            }
+            override fun binding(): String = sql.binding()
             override fun open(): InputStream {
-                binding()
-                val source=ByteArrayInputStream(seed.second)
+                val source=sql.open()
                 if(!interrupt || ++passes!=2) return source
                 return object: FilterInputStream(source) {
                     private var delivered=0
@@ -153,26 +134,61 @@ internal object QaNativeLease {
         }
     }
     fun dirtyAndHold(ctx: Context) {
-        val s=scope(ctx); val first=enroll(ctx)
-        banks(s).advanceTerminal(first.key,pin(),terminal(s,true))
+        val s=scope(ctx)
+        authority(s).use{ sql ->
+            val b=banks(s,sql)
+            writeMark(s,"sql-witness",sql.witness().removeSuffix("\n"))
+            val first=b.fresh(bodyPin(0),bodySource(0))
+            b.advanceTerminal(first.key,pin(),terminal(s,sql,true))
+        }
         throw IOException("dirty writer should have been killed")
     }
-    fun select(ctx: Context,key: String) {
-        check(key.matches(Regex("[0-9a-f]{64}")))
-        writeMark(scope(ctx),"selected-key",key)
-    }
     fun retry(ctx: Context): RollingBanks.Ticket {
-        val s=scope(ctx);val b=banks(s)
-        val retried=b.retry(b.pending(),pin(),terminal(s,false))
-        select(ctx,retried.key)
-        return retried
+        val s=scope(ctx)
+        return authority(s).use{sql ->
+            val b=banks(s,sql);val retried=b.retry(b.pending(),pin(),terminal(s,sql,false))
+            requireIo(b.inspect().key==retried.key,"retry not committed")
+            writeMark(s,"selected-key",retried.key)
+            retried
+        }
     }
-    fun writerRefused(ctx: Context,expectedKey: String): Boolean = try {
-        banks(ctx).advance(expectedKey,bodyPin(1),bodySource(1));false
-    } catch(e: IOException) { e.message=="reader or writer busy" }
+    @Synchronized fun writerRefused(ctx: Context,expectedKey: String): Boolean {
+        val h=checkNotNull(held)
+        check(scope(ctx)==h.scope)
+        // The competing bank operation is given the already-held source authority so that
+        // it reaches the bank's own read/write fence rather than stopping at job admission.
+        return try { banks(h.scope,h.source).advance(expectedKey,bodyPin(1),bodySource(1));false }
+        catch(e: IOException) { e.message=="reader or writer busy" }
+    }
+    fun wrongFdRefused(ctx: Context,key: String): Boolean=withBanks(ctx){ b ->
+        var wrong:FdFile?=null
+        try {
+            b.openNative(key,pin(),RollingBanks.NativeOpen{target->
+                requireIo(target.fileName.toString()=="bank1","wrong control target")
+                FdFile(target.resolveSibling("bank0")).also{wrong=it}
+            }).use{}
+            false
+        }catch(e:IOException){
+            e.message=="native descriptor identity differs" && wrong?.fd?.fileDescriptor?.valid()==false
+        }
+    }
     fun roll(ctx: Context,key: String,n: Int): RollingBanks.Ticket {
         check(n in 1..2)
-        return banks(ctx).advance(key,bodyPin(n),bodySource(n))
+        return withBanks(ctx){it.advance(key,bodyPin(n),bodySource(n))}
+    }
+    // No fake installed detector or unconditional-ready bypass. The actual selected receipt,
+    // pin, bank content and HTTP terminal must all agree, even on a cold readiness check.
+    @Synchronized fun state(ctx: Context): StudioSpeechFiles.State {
+        val s=scope(ctx)
+        return try{
+            val key=markValue(s,"selected-key")
+            val h=held
+            val p=if(h!=null){
+                requireIo(h.scope==s,"different active scope");current();h.source.binding();h.lease.ticket
+            }else withBanks(ctx){it.inspect()}
+            requireIo(p.key==key && p.pin.size==QaModelCatalog.SIZE && p.pin.sha==QaModelCatalog.SHA,"not the selected model")
+            StudioSpeechFiles.State.VERIFIED
+        }catch(e:Exception){StudioSpeechFiles.State.MISSING}
     }
     private class FdFile(path: Path): RollingBanks.NativeFile {
         val fd: ParcelFileDescriptor
@@ -191,7 +207,7 @@ internal object QaNativeLease {
             catch(e: ErrnoException){throw IOException("fixture descriptor unavailable",e)}
         override fun close() = fd.close()
     }
-    private data class Held(val scope: Scope,val lease: RollingBanks.NativeLease<FdFile>,val stamp: String) {
+    private data class Held(val scope: Scope,val lease: RollingBanks.NativeLease<FdFile>,val stamp: String,val source: QaSqlTerminal) {
         var consumer: Any?=null
     }
     private var held: Held?=null
@@ -199,11 +215,13 @@ internal object QaNativeLease {
     @Synchronized fun claim(cache: File,pin: StudioModels.Model): ParcelFileDescriptor {
         check(held==null && pin.name=="whisperseg-ja-asmr.onnx" && pin.bytes==QaModelCatalog.SIZE && pin.sha==QaModelCatalog.SHA)
         val s=scope(cache)
-        val lease=banks(s).openNative(markValue(s,"selected-key"),QaNativeLease.pin(),RollingBanks.NativeOpen { path -> FdFile(path) })
-        // No user code or hook sees the native path before the shared bank lock is held,
-        // verification of that descriptor is complete and its read position is rewound.
-        try { held=Held(s,lease,lease.file.change());lastScope=s }
-        catch(t: Throwable){lease.close();throw t}
+        val key=markValue(s,"selected-key");val sql=authority(s)
+        val lease=try{ banks(s,sql).openNative(key,QaNativeLease.pin(),RollingBanks.NativeOpen { path -> FdFile(path) }) }
+            catch(t:Throwable){sql.close();throw t}
+        // Retain BOTH cooperating exclusions through actual native-session close. An uncertain
+        // descriptor/session close is not permission to release or reacquire the source writer.
+        try { held=Held(s,lease,lease.file.change(),sql);lastScope=s }
+        catch(t: Throwable){lease.close();sql.close();throw t}
         try {
             current()
             writeMark(s,"claimed", "${Process.myPid()} ${lease.ticket.epoch} ${lease.ticket.key} ${lease.file.fd.fd} ${lease.file.change()}")
@@ -219,7 +237,7 @@ internal object QaNativeLease {
     @Synchronized fun heldFd(): ParcelFileDescriptor = checkNotNull(held).lease.file.fd
     @Synchronized fun heldTicket(): RollingBanks.Ticket = checkNotNull(held).lease.ticket
     @Synchronized fun entering(model: File): Any {
-        val h=checkNotNull(held);current()
+        val h=checkNotNull(held);current();h.source.binding()
         check(h.consumer==null && model.name=="whisperseg-ja-asmr.onnx")
         check(Os.readlink(model.path)=="/proc/self/fd/"+h.lease.file.fd.fd)
         check(qualified(Os.stat(model.path))==h.stamp)
@@ -260,6 +278,7 @@ internal object QaNativeLease {
         // backing-file lease held, even if the outer coroutine has been cancelled.
         h.lease.close()
         check(!h.lease.file.fd.fileDescriptor.valid())
+        h.source.close()
         held=null
         writeMark(h.scope,"finished",Process.myPid().toString())
     }

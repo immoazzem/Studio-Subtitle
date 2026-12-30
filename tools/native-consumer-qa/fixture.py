@@ -21,9 +21,22 @@ def generate(out: Path):
        tensor("bias",T.FLOAT,40.0),tensor("delta",T.FLOAT,0.0000001),
        h.make_tensor("dims",T.INT64,[2],[1,1500])])
     model=h.make_model(graph,producer_name="studio-lease-test",ir_version=9,opset_imports=[h.make_opsetid("",13)])
+    # Pad only the legal ONNX ModelProto doc string, not the tensor graph or
+    # weights. Keep the actual HTTP protocol/store extent of the prior fixture.
+    target=24607
+    motif="neutral-http-v1 "
+    padding=(motif*((target+len(motif)-1)//len(motif)))[:target]
+    for _ in range(8):
+        model.doc_string=padding
+        data=model.SerializeToString()
+        if len(data)==target:break
+        n=len(padding)+target-len(data)
+        assert 0<n<=target
+        padding=(motif*((n+len(motif)-1)//len(motif)))[:n]
+    else:raise AssertionError("cannot pin serialized ONNX extent")
     checker.check_model(model,full_check=True)
     data=model.SerializeToString()
-    assert 128<len(data)<=4096
+    assert len(data)==target
     (out/"detector.onnx").write_bytes(data)
     unused=b"Unused generator; the neutral graph produces only no-speech."
     (out/"unused-generator").write_bytes(unused)

@@ -16,9 +16,9 @@ if [[ "${1:-}" == "--scenario" ]]; then
     test "$(timeout 10 adb devices | sed '1d' | sed '/^[[:space:]]*$/d')" = "$ANDROID_SERIAL"$'\tdevice'
     test -z "$(timeout 10 adb reverse --list)" && test -z "$(timeout 10 adb forward --list)"
     test -z "$(timeout 10 adb shell cmd package list packages com.studiosubtitle)"
-    timeout 90 adb install "$RUNNER_TEMP/native-consumer-debug.apk"
-    timeout 90 adb install "$RUNNER_TEMP/native-consumer-test.apk"
-    timeout 1200 python3 -B "$q/observe.py" --scenario
+    timeout 90 adb install "$RUNNER_TEMP/http-native-bridge-debug.apk"
+    timeout 90 adb install "$RUNNER_TEMP/http-native-bridge-test.apk"
+    timeout 1500 python3 -B "$q/observe.py" --scenario
     exit
 fi
 image='system-images;android-35;google_apis;x86_64'
@@ -26,7 +26,7 @@ manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -
 test -n "$manager"
 export PATH="$(dirname "$manager"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 timeout 300 "$manager" emulator "$image" >/dev/null
-export ANDROID_AVD_HOME="$RUNNER_TEMP/avds-native-consumer"
+export ANDROID_AVD_HOME="$RUNNER_TEMP/avds-http-native-bridge"
 mkdir "$ANDROID_AVD_HOME"
 printf 'no\n' | timeout 120 avdmanager create avd -n pipeline -k "$image" --path "$ANDROID_AVD_HOME/pipeline.avd" --force
 printf '\nhw.ramSize=3072\ndisk.dataPartition.size=8G\n' >> "$ANDROID_AVD_HOME/pipeline.avd/config.ini"
@@ -36,7 +36,7 @@ launcher=("$ANDROID_HOME/emulator/emulator" -avd pipeline -port 5554 -no-window 
 supervisor="$GITHUB_WORKSPACE/tools/model-pipeline-owned-qa/supervise.py"
 scenario="$GITHUB_WORKSPACE/$q/emulator.sh"
 identity=(--uid "$(id -u)" --gid "$(id -g)" --groups "$(id -G | tr ' ' ',')")
-args=("$supervisor" "${identity[@]}" --scenario "$scenario" --log "$RUNNER_TEMP/native-consumer-emulator.log" -- "${launcher[@]}")
+args=("$supervisor" "${identity[@]}" --scenario "$scenario" --log "$RUNNER_TEMP/http-native-bridge-emulator.log" -- "${launcher[@]}")
 if test -w /dev/kvm; then
     exec python3 -B "${args[@]}"
 else

@@ -29,7 +29,9 @@ class Response(NamedTuple):
 
 class Peer:
     """Prescribed responses; even a wrong/duplicate request is counted and refused."""
-    def __init__(self, responses):
+    def __init__(self, responses, *, body=BODY):
+        assert isinstance(body, bytes) and len(body) == TOTAL
+        self.body = body
         self.responses = tuple(responses)
         self.requests = []
         self.offered = []
@@ -68,7 +70,7 @@ class Peer:
                 self.send_header("Connection", "close")
                 self.end_headers()
                 try:
-                    self.wfile.write(BODY[start:start+count])
+                    self.wfile.write(peer.body[start:start+count])
                     self.wfile.flush()
                     with peer.lock:
                         peer.offered.append((i, start, count))
@@ -109,13 +111,15 @@ class Snapshot(NamedTuple):
     stream: str
 
 
-def snapshot_bytes(blob, generation, prefix, original):
+def snapshot_bytes(blob, generation, prefix, original, *, body=BODY, pin=PIN, name="qa-owned-original.bin"):
     """Validate full independent data and exact row roles/digests, not UI or receipt claims."""
-    assert 0 < original <= prefix <= TOTAL
-    spec = "\n".join([generation, "qa-owned-original.bin",
-        hashlib.sha256(b"http://127.0.0.1:37372/model").hexdigest(), str(TOTAL), PIN])
+    assert isinstance(body, bytes) and len(body) == TOTAL and 0 < original <= prefix <= TOTAL
+    assert str(uuid.UUID(generation)) == generation
+    assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name)
+    spec = "\n".join([generation, name,
+        hashlib.sha256(b"http://127.0.0.1:37372/model").hexdigest(), str(TOTAL), pin])
     sha = lambda data: hashlib.sha256(data).hexdigest()
-    assert sha(BODY) == PIN
+    assert sha(body) == pin
     with tempfile.TemporaryDirectory() as d:
         db = Path(d) / "readback.sqlite"
         db.write_bytes(blob)
@@ -126,7 +130,7 @@ def snapshot_bytes(blob, generation, prefix, original):
                 "SELECT k,identity,stream,tag,prefix,psum,phase,original,osum FROM receipt").fetchall()
             assert key == 1 and identity == spec and tag == TAG and str(uuid.UUID(stream)) == stream
             assert pos == prefix and start == original and phase == (2 if prefix == TOTAL else 1)
-            assert psum == sha(BODY[:prefix]) and osum == sha(BODY[:original])
+            assert psum == sha(body[:prefix]) and osum == sha(body[:original])
             off = 0
             rows = tuple(c.execute("SELECT pos,kind,stream,body,proof FROM chunk ORDER BY pos"))
             assert 0 < len(rows) <= 256
@@ -135,7 +139,7 @@ def snapshot_bytes(blob, generation, prefix, original):
                 assert kind == ("P" if off < original else "R")
                 assert not (off < original < off+len(data)), "row crosses original boundary"
                 assert proof == sha(f"{spec}\n{stream}\n{kind}\n{pos}\n".encode("ascii")+data)
-                assert data == BODY[off:off+len(data)]
+                assert data == body[off:off+len(data)]
                 off += len(data)
             assert off == prefix
             print("Independent v2 readback", "terminal" if prefix==TOTAL else "paused", "original", original,
@@ -143,11 +147,11 @@ def snapshot_bytes(blob, generation, prefix, original):
     return Snapshot(blob, rows, stream)
 
 
-def advanced(before, after, prior, now):
+def advanced(before, after, prior, now, *, body=BODY):
     """Prove old rows survive *exactly*, and account for every newly committed byte."""
     assert before.stream == after.stream and before.rows == after.rows[:len(before.rows)]
     new_rows = after.rows[len(before.rows):]
     assert new_rows and new_rows[0][0] == prior
     assert all(r[1] == "R" for r in new_rows)
     tail = b"".join(r[3] for r in new_rows)
-    assert now-prior == len(tail) and tail == BODY[prior:now]
+    assert now-prior == len(tail) and tail == body[prior:now]

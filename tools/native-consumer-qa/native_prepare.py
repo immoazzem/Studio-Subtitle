@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact public/disposable experiment only. No model origin, no Internet permission, no uploads."""
+"""Exact public/disposable experiment only. Only the fixed debug loopback origin, no external model origins or uploads."""
 import argparse, hashlib, io, os, re, shutil, subprocess, sys, tarfile
 from pathlib import Path
 from zipfile import ZipFile
@@ -10,12 +10,12 @@ sys.path.insert(0,str(ROOT/"tools/private-generation-qa"))
 import journey_preflight as guard
 import linkfree_prepare as qualified
 old=qualified.reader.prior.previous
-REF="refs/heads/qa/rolling-native-consumer"
-BASE="6a3499ae42b1f7b67d5c99160c2d1b75051e066c"
+REF="refs/heads/qa/rolling-http-native-bridge"
+BASE="e34a869135cab270205bb8a4cbcd1fa649e44205"
 MAIN=Path("app/src/main/java/com/studiosubtitle")
 DEBUG=Path("app/src/debug/java/com/studiosubtitle")
 TEST=Path("app/src/androidTest/java/com/studiosubtitle")
-CASES=("killWriterDuringTerminalCopy","recoverAndStopRealDetector","killReaderInNative","coldReopenThenReplace")
+CASES=("pauseHttpAndWait","resumeHttpAndKillTerminalCopy","recoverAndStopRealDetector","killReaderInNative","coldReopenThenReplace")
 def source():
     guard.REF=REF;guard.BASE=BASE;guard.source()
     old.BASE=BASE
@@ -50,31 +50,60 @@ def runtime(src):
     expr="session.run(mapOf(inputName to tensor), setOf(outputName), options)"
     s=rep(s,expr,"QaOrtRunWitness.observe { "+expr+" }")
     return rep(s,"FloatArray(outputFrames).also { values.get(it) }","FloatArray(outputFrames).also { values.get(it); QaOrtRunWitness.logits(it) }")
+def chunks_api(chunks):
+    change(chunks,"final long count;final String tag,stream;","final long count,original;final String tag,stream,originalSum;")
+    change(chunks,"Receipt(long n,String t,String id){count=n;tag=t;stream=id;}",
+        "Receipt(long n,String t,String id,long first,String firstHash){count=n;tag=t;stream=id;original=first;originalSum=firstHash;}")
+    change(chunks,"return new Receipt(count,tag,stream);","return new Receipt(count,tag,stream,original,osum);")
+    change(chunks,"static void copyTerminal(BoundModelJob job,UUID g,BoundModelJob.Spec spec,OutputStream out)",
+        "static Receipt copyTerminal(BoundModelJob job,UUID g,BoundModelJob.Spec spec,OutputStream out)")
+    change(chunks,"verify(db,g,spec,true,null,out);\n                db.setTransactionSuccessful();",
+        "Receipt receipt=verify(db,g,spec,true,null,out);\n                db.setTransactionSuccessful();\n                return receipt;")
 def prepare(target):
     source()
     tmp=Path(os.environ["RUNNER_TEMP"]).resolve()
-    assert target.resolve()==tmp/"studio-native-consumer" and not target.exists()
+    assert target.resolve()==tmp/"studio-http-native-bridge" and not target.exists()
     target.mkdir()
     archive=old.git(ROOT,"archive","--format=tar","HEAD")
     with tarfile.open(fileobj=io.BytesIO(archive),mode="r:") as tf: tf.extractall(target,filter="data")
     old.rewrite(target,old.git(ROOT,"show",f"{BASE}:{old.JOBS}").decode());old.disable_extra_origins(ROOT,target)
     manifest=target/"app/src/debug/AndroidManifest.xml"
     assert manifest.read_text()==old.DEBUG_MANIFEST
-    manifest.write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"><uses-permission android:name="android.permission.INTERNET" tools:node="remove"/></manifest>\n')
+    assert (target/old.CONFIG).read_text()==old.NETWORK
+    assert 'android.permission.INTERNET' in (target/"app/src/main/AndroidManifest.xml").read_text()
+    # Retain the existing debug allowlist; do not add a permission. All other
+    # model origins are rewritten to unserved loopback addresses.
     data,unused=generate(tmp/"whisperseg-qa")
     digest=lambda b:hashlib.sha256(b).hexdigest()
-    def pin(path,key,b):
+    def pin(path,key,b,url="http://127.0.0.1:9/unreachable"):
         s=path.read_text()
-        s,n=re.subn(key+r'"http://127\.0\.0\.1:37371/blocked/[^"]+",\s*\d+,\s*"[a-f0-9]{64}"',lambda m:m[1]+'"http://127.0.0.1:9/unreachable", '+str(len(b))+', "'+digest(b)+'"',s)
+        s,n=re.subn(key+r'"http://127\.0\.0\.1:37371/blocked/[^"]+",\s*\d+,\s*"[a-f0-9]{64}"',lambda m:m[1]+'"'+url+'", '+str(len(b))+', "'+digest(b)+'"',s)
         assert n==1,path
         path.write_text(s)
-    pin(target/MAIN/"StudioJobs.kt",r'(val whisperSeg = Model\("whisperseg-ja-asmr\.onnx",\s*)',data)
+    pin(target/MAIN/"StudioJobs.kt",r'(val whisperSeg = Model\("whisperseg-ja-asmr\.onnx",\s*)',data,"http://127.0.0.1:37372/model")
     pin(target/MAIN/"StudioPresets.kt",r'(private fun animeModel\(\) = StudioModels\.Model\(\s*"ggml-anime-whisper-q5_0\.bin",\s*)',unused)
-    assets=target/"app/src/debug/assets"
-    assets.mkdir(exist_ok=True)
-    (assets/"qa-native-terminal.onnx").write_bytes(data)
+    assert len(data)==24607
+    worker=target/DEBUG/"OwnedFixtureWorker.java"
+    change(worker,'new BoundModelJob.Spec("qa-owned-original.bin",URL,OwnedFixtureHeaders.TOTAL,',
+        'new BoundModelJob.Spec("whisperseg-ja-asmr.onnx",URL,OwnedFixtureHeaders.TOTAL,')
+    change(worker,'6f9073902d18081233fe8745c5bb0ae12411ab08988e79dbdd74a4913ed49e1b',digest(data))
+    chunks_api(target/DEBUG/"OwnedFixtureChunks.java")
+    jobs=target/MAIN/"StudioJobs.kt"
+    change(jobs,"private fun speechState(pin: StudioModels.Model) = StudioSpeechFiles.state(store.modelLocations(listOf(pin)),pin)",
+        "private fun speechState(pin: StudioModels.Model) = if(pin === StudioModels.whisperSeg) QaNativeLease.state(ctx) else StudioSpeechFiles.state(store.modelLocations(listOf(pin)),pin)")
+    # The prior unrelated candidate/settlement adapter is not this lineage.
+    # Only this debug UI's Start/Pause/Resume actions remain reachable.
+    factory=target/DEBUG/"StudioOwnedFixtureFactory.kt"
+    change(factory,'''            if (owned is StudioOwnedFixtureController) when (panel.heading) {
+                "Verified QA model", "QA candidate staged" ->
+                    Button(onClick = owned::publishFixture, enabled = available) { Text("Publish QA fixture") }
+                "QA fixture published; owner held" ->
+                    Button(onClick = owned::settleFixture, enabled = available) { Text("Settle QA fixture") }
+            }
+''',"")
+    # Never place generated detector bytes in an APK source asset or app storage.
     (target/DEBUG/"QaModelCatalog.kt").write_text("package com.studiosubtitle\ninternal object QaModelCatalog { const val SIZE: Long = "+str(len(data))+"L; const val SHA = \""+digest(data)+"\" }\n")
-    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),
+    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),
                     (ROOT/"core/rolling-ownership/RollingBanks.java",DEBUG)):
         destination=target/dst/src.name
         assert not destination.exists()
@@ -85,7 +114,6 @@ def prepare(target):
     (target/DEBUG/"QaFdInput.kt").write_text(prior.split("/** Unlisted logical asset.")[0])
     change(target/"app/build.gradle.kts","    namespace = \"com.studiosubtitle\"","    namespace = \"com.studiosubtitle\"\n    packaging { jniLibs.useLegacyPackaging = true }")
     qualified.build_helper(target)
-    change(target/DEBUG/"QualifiedCreation.java",'n.equals("studio-epoch-enrollment")','(n.equals("studio-epoch-enrollment")||n.equals("qa-native-terminal"))')
     path=target/MAIN/"WhisperSegRuntime.kt";path.write_text(runtime(path.read_text()))
     path=target/MAIN/"StudioSpeechFiles.kt";path.write_text(speech(path.read_text()))
 def apk(app,tests):
@@ -94,19 +122,34 @@ def apk(app,tests):
         names=[n for n in z.namelist() if re.fullmatch(r"classes(?:[0-9]+)?\.dex",n)]
         assert names
         return guard.dex_definitions(z,names),b"".join(z.read(n) for n in names)
+    fixture=(Path(os.environ["RUNNER_TEMP"])/"whisperseg-qa"/"detector.onnx").read_bytes()
+    assert len(fixture)==24607
+    model_pin=hashlib.sha256(fixture).hexdigest().encode()
+    def no_embedded_detector(z):
+        # Detector can only originate at the host's HTTP endpoint, not assets,
+        # raw resources or an earlier installed model. Reject the entire bytes
+        # anywhere in either archive, and any substantial run of its unique docstring.
+        assert not any(n.lower().endswith(".onnx") or "qa-native-terminal" in n for n in z.namelist())
+        for item in z.infolist():
+            if item.is_dir():continue
+            raw=z.read(item)
+            assert fixture not in raw and b"neutral-http-v1 "*128 not in raw,item.filename
     with ZipFile(app) as z:
         definitions,data=dex(z)
-        for n in ("QaNativeLease","QaOrtRunWitness","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
+        for n in ("QaNativeLease","QaSqlTerminal","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
             assert ("Lcom/studiosubtitle/"+n+";").encode() in definitions
         for needle in old.all_model_needles(ROOT): assert needle not in data,"live catalog origin in APK"
-        fixture=Path(os.environ["RUNNER_TEMP"])/"whisperseg-qa"/"detector.onnx"
-        assert z.read("assets/qa-native-terminal.onnx")==fixture.read_bytes()
+        assert b"http://127.0.0.1:37372/model" in data and model_pin in data
+        no_embedded_detector(z)
+        assert "res/xml/qa_pipeline_owned_network.xml" in z.namelist()
         assert all("lib/x86_64/"+name in z.namelist() for name in ("libonnxruntime.so","libstudiosubtitle_jni.so","libqa_creationprobe.so","libqa_lockprobe.so"))
         assert not any(n.startswith("lib/arm64-v8a/") for n in z.namelist())
     with ZipFile(tests) as z:
+        no_embedded_detector(z)
         defs,data=dex(z);assert b"Lcom/studiosubtitle/NativeConsumerJourneyTest;" in defs
         assert all(n.encode() in data for n in CASES)
-    print("Disposable x86_64 DEX, no real model origins, fixture pins, JNI and four instrumentation entry points verified.",flush=True)
+        for needle in old.all_model_needles(ROOT): assert needle not in data,"live catalog origin in test APK"
+    print("Disposable x86_64 DEX, exact loopback pin, no embedded detector, JNI and five instrumentation entry points verified.",flush=True)
 if __name__=="__main__":
     if sys.argv[1:]==["source"]: source()
     elif len(sys.argv)==3 and sys.argv[1]=="build": prepare(Path(sys.argv[2]))
