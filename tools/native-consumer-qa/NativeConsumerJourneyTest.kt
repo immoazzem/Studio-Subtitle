@@ -247,6 +247,7 @@ class NativeConsumerJourneyTest {
             assertTrue(QaNativeLease.writerRefused(app,head.key))
             assertTrue(QaNativeLease.jobWriterRefused(app))
             assertTrue("writer refusal occurred too late",nativeRunning());mark("native-live")
+            QaCleanupTrace.arm(app)
             tap("Stop")
             waitFor("real ORT termination before close"){get("before-close")==pid}
             // A stopped JNI call is not a closed native session. Try actual competing
@@ -261,7 +262,34 @@ class NativeConsumerJourneyTest {
             waitFor("positive native close ack and descriptor release",110_000){get("after-close")==pid && !vm.state.value.running}
             assertFalse(raw.valid())
             assertTrue(vm.state.value.info.orEmpty().contains("cancelled",true));assertNull(vm.state.value.error)
+            // RED control: exactly the old savedStillIntact/verifyTerminal call, on the
+            // old !running predicate. Widen only the genuine final readiness holder,
+            // outside the admission mutex. Do not catch an arbitrary IO/lock error.
+            waitFor("actual final refresh owns its distinct generation writer",90_000){get("trace-ready-held")==pid}
+            try {
+                savedStillIntact()
+                fail("original unsynchronized check accepted while readiness owned the job")
+            } catch(expected:IOException) {
+                assertEquals("Model transfer held: writer busy",expected.message)
+                assertTrue(expected.stackTrace.any{
+                    it.className=="com.studiosubtitle.BoundModelJob" && it.methodName=="<init>"
+                })
+                assertTrue(expected.stackTrace.any{
+                    it.className=="com.studiosubtitle.QaNativeLease" && it.methodName=="verifyTerminal"
+                })
+            }
+            mark("trace-red-seq",QaJobTrace.count().toString());mark("trace-red")
+            // The verifier does not poll terminal authority, retry a lock, or borrow
+            // the active writer. It waits for completion of the actual refresh.
+            waitFor("outside observation of completed final refresh",120_000){
+                get("trace-refresh-done")==pid && File(marks,"allow-trace-green").isFile
+            }
+            val finalState=vm.state.value
+            assertFalse(finalState.running)
+            assertTrue("refresh returned without verified selected models",finalState.modelsReady && finalState.speechModelsVerified)
             savedStillIntact()
+            mark("trace-green-seq",QaJobTrace.count().toString());mark("trace-green")
+            waitFor("independent terminal and generation-lock check",90_000){File(marks,"allow-trace-exit").isFile}
         }
         assertEquals(head.key,QaNativeLease.inspect(app).key);assertEquals(QaModelCatalog.SHA,hash(bank))
         assertTrue(File(marks,"gate-close").delete())

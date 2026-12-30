@@ -82,7 +82,7 @@ internal object QaNativeLease {
         val s=scope(ctx)
         QaOwnerHandoff.verify(s.root.toPath(),generation(s),key,offer)
     }
-    fun verifyTerminal(ctx: Context): String = authority(scope(ctx)).use{it.binding()}
+    fun verifyTerminal(ctx: Context): String = QaCleanupTrace.role("terminal") { authority(scope(ctx)).use{it.binding()} }
     fun rejectWrongJob(ctx: Context): Boolean {
         val s=scope(ctx);val real=generation(s)
         val wrong=UUID(real.mostSignificantBits,real.leastSignificantBits xor 1L)
@@ -201,7 +201,9 @@ internal object QaNativeLease {
             val h=held
             val p=if(h!=null){
                 requireIo(h.scope==s,"different active scope");current();h.source.binding();h.lease.ticket
-            }else withBanks(ctx){it.inspect()}
+            }else QaCleanupTrace.role("readiness") {
+                withBanks(ctx){ b -> QaCleanupTrace.afterReadinessAcquired(); b.inspect() }
+            }
             requireIo(p.key==key && p.pin.size==QaModelCatalog.SIZE && p.pin.sha==QaModelCatalog.SHA,"not the selected model")
             StudioSpeechFiles.State.VERIFIED
         }catch(e:Exception){StudioSpeechFiles.State.MISSING}
@@ -231,7 +233,7 @@ internal object QaNativeLease {
     @Synchronized fun claim(cache: File,pin: StudioModels.Model): ParcelFileDescriptor {
         check(held==null && pin.name=="whisperseg-ja-asmr.onnx" && pin.bytes==QaModelCatalog.SIZE && pin.sha==QaModelCatalog.SHA)
         val s=scope(cache)
-        val key=markValue(s,"selected-key");val sql=authority(s)
+        val key=markValue(s,"selected-key");val sql=QaCleanupTrace.role("native") { authority(s) }
         val lease=try{ banks(s,sql).openNative(key,QaNativeLease.pin(),RollingBanks.NativeOpen { path -> FdFile(path) }) }
             catch(t:Throwable){sql.close();throw t}
         // Retain BOTH cooperating exclusions through actual native-session close. An uncertain
@@ -297,6 +299,7 @@ internal object QaNativeLease {
         h.source.close()
         held=null
         writeMark(h.scope,"finished",Process.myPid().toString())
+        QaCleanupTrace.afterSourceClosed()
     }
     fun mark(name: String,value: String) {
         val s=synchronized(this){checkNotNull(lastScope)}

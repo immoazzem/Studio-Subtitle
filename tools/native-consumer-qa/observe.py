@@ -14,6 +14,8 @@ import re
 import secrets
 import volume_witness as volume
 import stage_oracle
+import claimant_oracle
+from dataclasses import asdict
 import stat
 import subprocess
 import sys
@@ -96,7 +98,7 @@ def guard():
     expected = {"GITHUB_ACTIONS":"true", "GITHUB_EVENT_NAME":"push",
         "GITHUB_REPOSITORY":"immoazzem/Studio-Subtitle",
         "GITHUB_SERVER_URL":"https://github.com",
-        "GITHUB_REF":"refs/heads/qa/rolling-owner-qualified-handoff"}
+        "GITHUB_REF":"refs/heads/qa/rolling-writer-claimant-trace"}
     assert all(os.environ.get(k)==v for k,v in expected.items()), "not the authorized isolated public push"
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     assert event["ref"]==expected["GITHUB_REF"] and event["after"]==os.environ["GITHUB_SHA"]
@@ -169,6 +171,18 @@ def probe(s,pid=None,kind=None,job=None):
     if pid:
         assert words[4:6]==[pid,kind] and int(words[6]) in (11,13), words
     print("CROSS_PROCESS_POSIX", "JOB" if job else "BANK", r.stdout.strip(),flush=True)
+
+def claimant_log():
+    # Main-buffer-only, exact diagnostic tag: no account, native data, model or system dump.
+    r=subprocess.run(["adb","logcat","-b","main","-d","-v","raw","QaJobTrace:I","*:S"],
+        capture_output=True,text=True,timeout=8,check=True)
+    assert not r.stderr.strip() and 0<len(r.stdout)<400000,"missing/unbounded writer trace"
+    return r.stdout
+
+def seq_at(name):
+    seq=marker_text(name+"-seq")
+    assert seq is not None and re.fullmatch(r"[1-9][0-9]{0,8}",seq),(name,seq)
+    return int(seq)
 
 def marker_text(name):
     assert re.fullmatch(r"[a-z0-9-]+",name)
@@ -590,6 +604,41 @@ def main():
         assert alive(pid,proc)
         no_retirement();provider_quiet()
         signal("allow-after-close")
+        # Exact source close before running=false/refresh, while the process lives.
+        # Read the unchanged per-job inode from OUTSIDE the JVM at each held boundary.
+        barrier(proc,"trace-source-closed",seen,pid)
+        assert mark("finished")==pid
+        source_count=seq_at("trace-source-closed")
+        assert epoch.snapshot()==ready and job_record(job,model,len(model))==terminal
+        probe(ready);probe(terminal,job=job)
+        no_retirement();provider_quiet()
+        signal("allow-trace-source")
+        # The old terminal check has just refused the actual default-process writer.
+        # Its thread is NOT still inside admission; the job lock is independently busy.
+        barrier(proc,"trace-red",seen,pid)
+        assert mark("trace-ready-held")==pid
+        busy_count=seq_at("trace-red")
+        assert source_count<seq_at("trace-ready-held")<busy_count
+        assert epoch.snapshot()==ready and job_record(job,model,len(model))==terminal
+        probe(ready);probe(terminal,pid,"WRITE",job=job)
+        no_retirement();provider_quiet()
+        signal("allow-trace-readiness")
+        barrier(proc,"trace-refresh-done",seen,pid)
+        ready_count=seq_at("trace-refresh-done")
+        assert epoch.snapshot()==ready and job_record(job,model,len(model))==terminal
+        probe(ready);probe(terminal,job=job)
+        no_retirement();provider_quiet()
+        signal("allow-trace-green")
+        barrier(proc,"trace-green",seen,pid)
+        done_count=seq_at("trace-green")
+        assert epoch.snapshot()==ready and job_record(job,model,len(model))==terminal
+        probe(ready);probe(terminal,job=job)
+        no_retirement();provider_quiet()
+        got=claimant_oracle.verify(claimant_log(),pid,job,busy_count,ready_count,done_count,source_count=source_count)
+        assert got["readiness"].seq==seq_at("trace-ready-held")
+        print("OBSERVED_STOP_CLAIMANTS",json.dumps({k:asdict(v) for k,v in got.items()},sort_keys=True),
+              "boundaries",source_count,busy_count,ready_count,done_count,flush=True)
+        signal("allow-trace-exit")
         success("recoverAndStopRealDetector",proc);seen.add(pid)
     assert mark("finished")==pid
     assert epoch.snapshot()==ready and job_record(job,model,len(model))==terminal
@@ -647,5 +696,12 @@ def main():
 if __name__=="__main__":
     if sys.argv[1:]==["--probe-source"]: print(PROBE_C,end="")
     elif sys.argv[1:]==["--guard"]: guard()
-    elif sys.argv[1:]==["--scenario"]: guard();main()
+    elif sys.argv[1:]==["--scenario"]:
+        guard()
+        try:main()
+        except BaseException:
+            # Keep raw actual events even if the causal oracle or a later handoff gate refuses.
+            try:print("CLAIMANT_TRACE_ON_FAILURE",claimant_log(),flush=True)
+            except Exception as e:print("CLAIMANT_TRACE_UNAVAILABLE",str(e),flush=True)
+            raise
     else: raise SystemExit("expected --guard, --probe-source or --scenario")

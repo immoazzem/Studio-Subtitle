@@ -12,8 +12,8 @@ import linkfree_prepare as qualified
 sys.path.insert(0,str(ROOT/"tools/owner-retirement-qa"))
 import retirement_overlay as retirement
 old=qualified.reader.prior.previous
-REF="refs/heads/qa/rolling-owner-qualified-handoff"
-BASE="790a922a56408ceafcdaeb33616fda3f2d797c20"
+REF="refs/heads/qa/rolling-writer-claimant-trace"
+BASE="a47aa5f1b3a9ba9f86e2f0699d8568119e2e9649"
 MAIN=Path("app/src/main/java/com/studiosubtitle")
 DEBUG=Path("app/src/debug/java/com/studiosubtitle")
 TEST=Path("app/src/androidTest/java/com/studiosubtitle")
@@ -26,6 +26,20 @@ def rep(s,a,b):
     return s.replace(a,b)
 def change(path,a,b):
     path.write_text(rep(path.read_text(),a,b))
+def trace_writer(s):
+    # Read-only hooks observe the ORIGINAL critical section and kernel operations.
+    # No second descriptor is opened on an ACTIVE conflict.
+    s=rep(s,"    BoundModelJob(Path root,UUID owner,Spec spec)","    private long qaAttempt;private String qaRole;\n    BoundModelJob(Path root,UUID owner,Spec spec)")
+    s=rep(s,'            must(!ACTIVE.contains(lockPath),"writer busy");',
+        '            qaRole=QaJobTrace.role();qaAttempt=QaJobTrace.trying(owner,qaRole);\n'
+        '            if(ACTIVE.contains(lockPath))QaJobTrace.busy(owner,qaAttempt,qaRole,lockPath);\n'
+        '            must(!ACTIVE.contains(lockPath),"writer busy");')
+    s=rep(s,"ACTIVE.add(lockPath);registered=true;","ACTIVE.add(lockPath);registered=true;\n                QaJobTrace.acquired(owner,qaAttempt,qaRole,lockPath);")
+    return rep(s,"holder.close();ACTIVE.remove(lockPath);registered=false;","holder.close();ACTIVE.remove(lockPath);registered=false;\n            QaJobTrace.released(owner,qaAttempt,qaRole,lockPath);")
+def trace_final_refresh(s):
+    # Do not change which state is published, when it is published or which refresh runs.
+    return rep(s,"                refresh()\n            }\n        }\n        if (background) StudioBackgroundService",
+        "                QaCleanupTrace.aroundFinalRefresh { refresh() }\n            }\n        }\n        if (background) StudioBackgroundService")
 def speech(src):
     s=rep(src,"val dir=leaseDir(cache);val held=ArrayList<Held>()","val dir=leaseDir(cache);val held=ArrayList<Held>()\n        var rolling = false")
     pos='                for(location in locations(primary,legacy,pin)) {'
@@ -97,6 +111,9 @@ def prepare(target):
     jobs=target/MAIN/"StudioJobs.kt"
     change(jobs,"private fun speechState(pin: StudioModels.Model) = StudioSpeechFiles.state(store.modelLocations(listOf(pin)),pin)",
         "private fun speechState(pin: StudioModels.Model) = if(pin === StudioModels.whisperSeg) QaNativeLease.state(ctx) else StudioSpeechFiles.state(store.modelLocations(listOf(pin)),pin)")
+    jobs.write_text(trace_final_refresh(jobs.read_text()))
+    lock=target/MAIN/"BoundModelJob.java"
+    lock.write_text(trace_writer(lock.read_text()))
     # The prior unrelated candidate/settlement adapter is not this lineage.
     # Only this debug UI's Start/Pause/Resume actions remain reachable.
     factory=target/DEBUG/"StudioOwnedFixtureFactory.kt"
@@ -109,7 +126,7 @@ def prepare(target):
 ''',"")
     # Never place generated detector bytes in an APK source asset or app storage.
     (target/DEBUG/"QaModelCatalog.kt").write_text("package com.studiosubtitle\ninternal object QaModelCatalog { const val SIZE: Long = "+str(len(data))+"L; const val SHA = \""+digest(data)+"\" }\n")
-    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),(Q/"VolumeWitness.kt",TEST),(Q/"StageWitnessReceiver.kt",DEBUG),
+    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaJobTrace.java",DEBUG),(Q/"QaCleanupTrace.kt",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),(Q/"VolumeWitness.kt",TEST),(Q/"StageWitnessReceiver.kt",DEBUG),
                     (ROOT/"core/rolling-ownership/RollingBanks.java",DEBUG)):
         destination=target/dst/src.name
         assert not destination.exists()
@@ -154,7 +171,7 @@ def apk(app,tests):
             assert fixture not in raw and b"neutral-http-v1 "*128 not in raw,item.filename
     with ZipFile(app) as z:
         definitions,data=dex(z)
-        for n in ("StageWitnessReceiver","QaNativeLease","QaSqlTerminal","OwnerRetirement","QaOwnerHandoff","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
+        for n in ("StageWitnessReceiver","QaJobTrace","QaCleanupTrace","QaNativeLease","QaSqlTerminal","OwnerRetirement","QaOwnerHandoff","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
             assert ("Lcom/studiosubtitle/"+n+";").encode() in definitions
         for needle in old.all_model_needles(ROOT): assert needle not in data,"live catalog origin in APK"
         assert b"http://127.0.0.1:37372/model" in data and model_pin in data
