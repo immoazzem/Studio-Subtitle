@@ -355,6 +355,71 @@ final class RollingBanks {
             return finishIssued(a,pin,terminal,terminal);
         }
     }
+    // The platform adapter opens one no-follow read-only descriptor. All three
+    // operations address that SAME descriptor; bytes() borrows, rather than owns,
+    // it. The factory must clean up any resources it opens before throwing.
+    interface NativeFile extends Closeable {
+        InputStream bytes()throws IOException;
+        void rewind()throws IOException;
+        String change()throws IOException;
+    }
+    interface NativeOpen<T extends NativeFile>{T open(Path p)throws IOException;}
+    // A native backend can outlive a coroutine or Java scope. Until successful
+    // native close acknowledgement AND descriptor close, keep the lease and
+    // guard strongly reachable. A missing acknowledgement is an intentional
+    // fail-closed hold, not permission to release via shutdown/finally or GC.
+    private static final Set<NativeLease<?>> NATIVE_LIVE=ConcurrentHashMap.newKeySet();
+    static final class NativeLease<T extends NativeFile> implements Closeable{
+        final Ticket ticket;final T file;
+        private final Closeable guard;
+        private Object active;
+        private boolean closeAttempted,closed;
+        private NativeLease(Ticket ticket,T file,Closeable guard){
+            this.ticket=ticket;this.file=file;this.guard=guard;NATIVE_LIVE.add(this);
+        }
+        synchronized Object enter()throws IOException {
+            require(!closed&&!closeAttempted&&active==null,"native lease unavailable or active");
+            return active=new Object();
+        }
+        synchronized void exited(Object token)throws IOException{
+            require(active!=null&&active==token,"wrong or stale native lifetime token");
+            active=null; // caller confirms native close completed successfully
+        }
+        public synchronized void close()throws IOException{
+            if(closed)return;
+            require(active==null,"native consumer still active");
+            require(!closeAttempted,"native lease close uncertain");
+            closeAttempted=true;
+            // A throw here quarantines this lease until process death. A second
+            // close of some wrappers can be a no-op success, not proof that the
+            // first native descriptor close completed. Never call it again.
+            file.close();
+            guard.close();closed=true;NATIVE_LIVE.remove(this);
+        }
+    }
+    <T extends NativeFile> NativeLease<T> openNative(String exactTicket,Pin expected,NativeOpen<T> factory)throws IOException{
+        require(hex64(exactTicket)&&expected!=null&&factory!=null,"invalid native selection");
+        Guard g=lock(true);NativeLease<T> lease=null;
+        try{
+            Page p=observe();require(p.key.equals(exactTicket),"stale native selection ticket");
+            require(equalPin(expected,p.pin),"different native model pin");
+            Path selected=bank((int)(p.epoch&1));
+            String before=changed(selected);require(sum(before).equals(p.bodyStamp),"selected bank changed");
+            T file=factory.open(selected);require(file!=null,"native descriptor unavailable");
+            lease=new NativeLease<>(new Ticket(p),file,g);
+            require(before.equals(file.change()),"native descriptor identity differs");
+            // Never close the borrowed stream. Native uses the same verified,
+            // rewound fd under this guard, not a newly opened selected path.
+            file.rewind();transfer(file.bytes(),p.pin,null);file.rewind();
+            require(before.equals(file.change())&&before.equals(changed(selected)),"native descriptor changed during verification");
+            return lease;
+        }catch(IOException|RuntimeException|Error failure){
+            try{
+                if(lease!=null)lease.close();else g.close();
+            }catch(IOException|RuntimeException|Error release){failure.addSuppressed(release);}
+            throw failure;
+        }
+    }
     static final class Reader implements Closeable{
         final Ticket ticket;final InputStream bytes;private final Closeable gate;private boolean closed;
         Reader(Ticket t,InputStream b,Closeable g){ticket=t;bytes=b;gate=g;}
