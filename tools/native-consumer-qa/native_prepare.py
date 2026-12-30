@@ -12,12 +12,12 @@ import linkfree_prepare as qualified
 sys.path.insert(0,str(ROOT/"tools/owner-retirement-qa"))
 import retirement_overlay as retirement
 old=qualified.reader.prior.previous
-REF="refs/heads/qa/rolling-writer-claimant-trace"
-BASE="a47aa5f1b3a9ba9f86e2f0699d8568119e2e9649"
+REF="refs/heads/qa/rolling-successor-cold-continuation"
+BASE="511459c7c0e2540db96d80d1cebaa838ea9b9877"
 MAIN=Path("app/src/main/java/com/studiosubtitle")
 DEBUG=Path("app/src/debug/java/com/studiosubtitle")
 TEST=Path("app/src/androidTest/java/com/studiosubtitle")
-CASES=("volumeWitnessAtPipelinePause","resumeHttpAndKillTerminalCopy","recoverAndStopRealDetector","prepareRetirementAndWait","commitRetirementAndWait","coldRetiredThenProvider")
+CASES=("volumeWitnessAtPipelinePause","resumeHttpAndKillTerminalCopy","recoverAndStopRealDetector","prepareRetirementAndWait","commitRetirementAndWait","coldRetiredThenProvider","continueRetiredSuccessorAfterKill")
 def source():
     guard.REF=REF;guard.BASE=BASE;guard.source()
     old.BASE=BASE
@@ -40,6 +40,41 @@ def trace_final_refresh(s):
     # Do not change which state is published, when it is published or which refresh runs.
     return rep(s,"                refresh()\n            }\n        }\n        if (background) StudioBackgroundService",
         "                QaCleanupTrace.aroundFinalRefresh { refresh() }\n            }\n        }\n        if (background) StudioBackgroundService")
+def successor_admission(s):
+    return rep(s,"    fun acquireOwned(",'''    // No new enqueue callback: the existing committed-retirement proof is
+    // requalified under admission, then the exact issued positive row is checked.
+    internal fun qaRetiredColdSuccessor():Long {
+        inDefaultProcess()
+        var id=-1L
+        slot.qaRetiredProvider({ id=QaSuccessorContinuation.qualify(ctx,models) }, { Unit })
+        check(id>0L)
+        return id
+    }
+    fun acquireOwned(''')
+def successor_observation(s):
+    s=rep(s,"        continueOnly: Boolean,\n","        continueOnly: Boolean,\n        qaColdSuccessor: Boolean = false,\n")
+    s=rep(s,"        if (continueOnly) StudioOwnedFixtureFactory.legacyWrite(context, directory) { Unit }",
+        '''        val qaId=if(qaColdSuccessor) {
+            if(!continueOnly || models.size!=1 || !qaProvider(models.single()) || replace.isNotEmpty())
+                throw ExclusiveTransferSlot.Held("Only an exact issued neutral successor can be observed")
+            admission.qaRetiredColdSuccessor()
+        } else {
+            if (continueOnly) StudioOwnedFixtureFactory.legacyWrite(context, directory) { Unit }
+            null
+        }''')
+    s=rep(s,"            try { observe(model, checkTransfer, report) }",
+        "            try { observe(model, checkTransfer, report, qaExpectedId=qaId) }")
+    s=rep(s,"                                completedAtStopId: Long? = null) {",
+        "                                completedAtStopId: Long? = null, qaExpectedId:Long?=null) {")
+    # Before the normal observer touches the row, check that the same positive ID
+    # remains; never let PREPARING recovery or a replacement ID pass under this grant.
+    return rep(s,"        val id = trackedId(model)\n        check(completedAtStopId",
+        '''        if(qaExpectedId!=null && preferences.getLong(model.name,-1L)!=qaExpectedId)
+            throw ExclusiveTransferSlot.Held("The issued neutral successor changed before observation")
+        val id = trackedId(model)
+        if(qaExpectedId!=null && id!=qaExpectedId)
+            throw ExclusiveTransferSlot.Held("The issued neutral successor no longer matches")
+        check(completedAtStopId''')
 def speech(src):
     s=rep(src,"val dir=leaseDir(cache);val held=ArrayList<Held>()","val dir=leaseDir(cache);val held=ArrayList<Held>()\n        var rolling = false")
     pos='                for(location in locations(primary,legacy,pin)) {'
@@ -126,7 +161,7 @@ def prepare(target):
 ''',"")
     # Never place generated detector bytes in an APK source asset or app storage.
     (target/DEBUG/"QaModelCatalog.kt").write_text("package com.studiosubtitle\ninternal object QaModelCatalog { const val SIZE: Long = "+str(len(data))+"L; const val SHA = \""+digest(data)+"\" }\n")
-    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaJobTrace.java",DEBUG),(Q/"QaCleanupTrace.kt",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),(Q/"VolumeWitness.kt",TEST),(Q/"StageWitnessReceiver.kt",DEBUG),
+    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaJobTrace.java",DEBUG),(Q/"QaCleanupTrace.kt",DEBUG),(Q/"QaSuccessorContinuation.kt",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),(Q/"VolumeWitness.kt",TEST),(Q/"StageWitnessReceiver.kt",DEBUG),
                     (ROOT/"core/rolling-ownership/RollingBanks.java",DEBUG)):
         destination=target/dst/src.name
         assert not destination.exists()
@@ -149,6 +184,8 @@ def prepare(target):
         path=target/MAIN/name
         path.write_text(fn(path.read_text()))
 
+    path=target/MAIN/"StudioModelAdmission.kt";path.write_text(successor_admission(path.read_text()))
+    path=target/MAIN/"StudioModelTransfer.kt";path.write_text(successor_observation(path.read_text()))
     path=target/MAIN/"WhisperSegRuntime.kt";path.write_text(runtime(path.read_text()))
     path=target/MAIN/"StudioSpeechFiles.kt";path.write_text(speech(path.read_text()))
 def apk(app,tests):
@@ -171,7 +208,7 @@ def apk(app,tests):
             assert fixture not in raw and b"neutral-http-v1 "*128 not in raw,item.filename
     with ZipFile(app) as z:
         definitions,data=dex(z)
-        for n in ("StageWitnessReceiver","QaJobTrace","QaCleanupTrace","QaNativeLease","QaSqlTerminal","OwnerRetirement","QaOwnerHandoff","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
+        for n in ("StageWitnessReceiver","QaJobTrace","QaCleanupTrace","QaSuccessorContinuation","QaNativeLease","QaSqlTerminal","OwnerRetirement","QaOwnerHandoff","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
             assert ("Lcom/studiosubtitle/"+n+";").encode() in definitions
         for needle in old.all_model_needles(ROOT): assert needle not in data,"live catalog origin in APK"
         assert b"http://127.0.0.1:37372/model" in data and model_pin in data
@@ -185,7 +222,7 @@ def apk(app,tests):
         assert b"Lcom/studiosubtitle/VolumeWitness;" in defs
         assert all(n.encode() in data for n in CASES)
         for needle in old.all_model_needles(ROOT): assert needle not in data,"live catalog origin in test APK"
-    print("Disposable x86_64 DEX, exact loopback pin, no embedded detector, JNI and six selected instrumentation entry points verified.",flush=True)
+    print("Disposable x86_64 DEX, exact loopback pin, no embedded detector, JNI and seven selected instrumentation entry points verified.",flush=True)
 if __name__=="__main__":
     if sys.argv[1:]==["source"]: source()
     elif len(sys.argv)==3 and sys.argv[1]=="build": prepare(Path(sys.argv[2]))

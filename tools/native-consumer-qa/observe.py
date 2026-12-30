@@ -15,6 +15,8 @@ import secrets
 import volume_witness as volume
 import stage_oracle
 import claimant_oracle
+import successor_oracle
+import successor_peer
 from dataclasses import asdict
 import stat
 import subprocess
@@ -98,7 +100,7 @@ def guard():
     expected = {"GITHUB_ACTIONS":"true", "GITHUB_EVENT_NAME":"push",
         "GITHUB_REPOSITORY":"immoazzem/Studio-Subtitle",
         "GITHUB_SERVER_URL":"https://github.com",
-        "GITHUB_REF":"refs/heads/qa/rolling-writer-claimant-trace"}
+        "GITHUB_REF":"refs/heads/qa/rolling-successor-cold-continuation"}
     assert all(os.environ.get(k)==v for k,v in expected.items()), "not the authorized isolated public push"
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     assert event["ref"]==expected["GITHUB_REF"] and event["after"]==os.environ["GITHUB_SHA"]
@@ -455,6 +457,12 @@ def provider_quiet():
     for suffix in (".bak",".new",".tmp"):j.absent(PROVIDER_JOURNAL+suffix)
 
 
+def successor_journal():
+    f=physical(PROVIDER_JOURNAL,4096)
+    values=provider_journal()
+    assert physical(PROVIDER_JOURNAL,4096)==f,"provider journal changed while reading"
+    return values,(*f.record.identity[1:3],sha(f.record.body).decode("ascii"))
+
 def provider_admitted():
     raw=marker_text("provider-id");assert raw and re.fullmatch(r"[1-9][0-9]*",raw)
     rowid=int(raw);token=marker_text("provider-token");assert token and str(uuid.UUID(token))==token
@@ -677,21 +685,65 @@ def main():
     # Fresh process seeks legacy/provider admission for an unrelated neutral model.
     # The original SQL, owner marker, native bank and both retirement artifacts must
     # all remain byte/physical-identity identical throughout its lifecycle.
-    with case("coldRetiredThenProvider") as proc:
-        pid=barrier(proc,"provider-admitted",seen,seconds=240)
-        frozen();assert retirement_snapshot(job,pg.key,origin,bank_ticket,True)==committed
-        probe(ready);probe(terminal,job=job)
-        staged=provider_admitted()
-        assert alive(pid,proc)
-        signal("allow-provider-completion")
-        success("coldRetiredThenProvider",proc,240);seen.add(pid)
-    assert mark("provider-complete")==pid
-    frozen();assert retirement_snapshot(job,pg.key,origin,bank_ticket,True)==committed
-    provider_completed(staged);probe(ready);probe(terminal,job=job)
+    # The successor socket is hosted outside ALL app processes. Keep the same
+    # request held through literal kill, independent cold inventory, and observer.
+    with successor_peer.Peer() as successor,j.prior.reverse(37371,successor.server.server_port):
+        def check_wire(*,complete=False):
+            if complete:successor.assert_complete()
+            else:successor.assert_held()
+            successor_oracle.verify_peer(successor.connections,len(successor.requests),successor.flushed,complete=complete)
+            print("SUCCESSOR_HTTP",successor.connections,successor.requests,"offered",successor.flushed,flush=True)
+        def original_frozen():
+            frozen()
+            assert retirement_snapshot(job,pg.key,origin,bank_ticket,True)==committed
+            probe(ready);probe(terminal,job=job)
+        with case("coldRetiredThenProvider") as proc:
+            killed=barrier(proc,"provider-admitted",seen,seconds=240)
+            assert successor.held.wait(10)
+            check_wire();original_frozen()
+            initial,token,rowid=provider_admitted()
+            assert initial.size==PROVIDER_TOTAL and initial.prefix==successor_peer.PREFIX
+            before=successor_journal()
+            assert alive(killed,proc)
+            check_wire()
+            kill("live-successor-ui",proc,killed);seen.add(killed)
+        assert not j.cold.package_pids(),"a default UI process is already alive"
+        original_frozen();check_wire()
+        missing=stage_view("stage",token,rowid);middle=successor_journal()
+        assert successor_oracle.same_held(initial,missing,before_journal=before,after_journal=middle,old_pid=killed)==(rowid,token)
+        assert not j.cold.package_pids()
+        print("SUCCESSOR_AFTER_LITERAL_KILL",killed,"same row",rowid,"same inode",missing.identity,"journal",middle[1],flush=True)
+        with case("continueRetiredSuccessorAfterKill") as proc:
+            pid=barrier(proc,"cold-successor-held",seen,seconds=180)
+            original_frozen();check_wire()
+            cold_stage=stage_view("stage",token,rowid);cold_journal=successor_journal()
+            assert successor_oracle.same_held(missing,cold_stage,before_journal=middle,after_journal=cold_journal,old_pid=killed,new_pid=pid)==(rowid,token)
+            print("SUCCESSOR_COLD_OLD_GUARD_REFUSED",pid,"row",rowid,"inode",cold_stage.identity,flush=True)
+            signal("allow-successor-observe")
+            barrier(proc,"cold-successor-observing",seen,pid)
+            original_frozen();check_wire()
+            reattached=stage_view("stage",token,rowid);reattached_journal=successor_journal()
+            assert successor_oracle.same_held(cold_stage,reattached,before_journal=cold_journal,after_journal=reattached_journal,old_pid=killed,new_pid=pid)==(rowid,token)
+            print("SUCCESSOR_COLD_OBSERVER",pid,"row",rowid,"inode",reattached.identity,"journal",reattached_journal[1],flush=True)
+            # No app process sends or stages payload bytes. Release the original host
+            # HTTP socket only after the normal observe callback actually saw Downloading.
+            assert alive(pid,proc)
+            signal("allow-provider-completion");successor.release.set()
+            assert successor.complete.wait(60),"same successor HTTP body did not finish"
+            check_wire(complete=True)
+            success("continueRetiredSuccessorAfterKill",proc,240);seen.add(pid)
+        assert mark("provider-complete")==pid
+        original_frozen();check_wire(complete=True)
+        final=stage_view("final",token,rowid)
+        successor_oracle.same_final(reattached,final,old_pid=killed,new_pid=pid)
+        assert provider_journal()=={}
+        print("PROVIDER_FINAL_READBACK",final.size,final.digest,final.identity,"same staged inode",flush=True)
+        print("SUCCESSOR_COLD_CONTINUATION_PASS","killed",killed,"cold",pid,"row",rowid,"token",token,
+              "prefix",initial.prefix,"final",final.size,"connections",successor.connections,"GETs",len(successor.requests),flush=True)
     assert not j.cold.adb("reverse","--list",timeout=5).stdout.strip()
     print("HTTP_NATIVE_OWNER_RETIREMENT_OBSERVER_PASS", "terminal",len(model),sha(model).decode(),
           "generation",job,"original_http",expected_wire,"bank_inode",ready.rows[D+"/bank1"].ino,
-          "offer",committed[2].decode(),"provider",PROVIDER_TOTAL,"2 ordinary successful Android tests + 4 literal process deaths; no artifact",flush=True)
+          "offer",committed[2].decode(),"provider",PROVIDER_TOTAL,"2 ordinary successful Android tests + 5 literal process deaths; no artifact",flush=True)
 
 if __name__=="__main__":
     if sys.argv[1:]==["--probe-source"]: print(PROBE_C,end="")

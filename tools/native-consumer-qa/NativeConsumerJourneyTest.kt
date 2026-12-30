@@ -431,78 +431,98 @@ class NativeConsumerJourneyTest {
         failIo{QaNativeLease.retired(app,key,"0".repeat(64))}
         failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
         quietProvider()
-        val bankInode=Os.stat(bank.path).st_ino
-        ProviderPeer().use { peer ->
-            val task=FutureTask<Unit>{transfer()}
-            val worker=thread(isDaemon=true,name="qa-legitimate-provider"){task.run()}
-            val deadline=SystemClock.elapsedRealtime()+150_000L
-            var id=-1L
-            var token=""
-            try {
-                // Hold a real HTTP body with the provider independently moving bytes.
-                // The production transfer must have a positive binder ID + durable UUID journal.
-                while(SystemClock.elapsedRealtime()<deadline){
-                    if(task.isDone) task.get()
-                    peer.fault.get()?.let{throw AssertionError("provider peer failed",it)}
-                    id=journal.getLong(providerName,-1)
-                    token=journal.getString("stage:"+providerName,null).orEmpty()
-                    if(id>0L && token.isNotEmpty() && peer.flushed.get()==589824){
-                        val row=requireNotNull(dm.query(DownloadManager.Query().setFilterById(id))).use { c ->
-                            if(!c.moveToFirst()) false else {
-                                val status=c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                                val count=c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                                val uri=c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI))
-                                assertEquals(providerUrl,uri)
-                                status==DownloadManager.STATUS_RUNNING && count in 1L until providerPayload.size.toLong()
-                            }
-                        }
-                        if(row) break
+        // External host peer survives this default app process. No socket server is
+        // started inside this successor invocation, no cancellation/finish callback runs.
+        val task=FutureTask<Unit>{transfer()}
+        thread(isDaemon=true,name="qa-provider-before-kill"){task.run()}
+        val deadline=SystemClock.elapsedRealtime()+150_000L
+        var id=-1L
+        var token=""
+        while(SystemClock.elapsedRealtime()<deadline){
+            if(task.isDone) task.get()
+            id=journal.getLong(providerName,-1)
+            token=journal.getString("stage:"+providerName,null).orEmpty()
+            if(id>0L && token.isNotEmpty()){
+                val row=requireNotNull(dm.query(DownloadManager.Query().setFilterById(id))).use { c ->
+                    if(!c.moveToFirst()) false else {
+                        val status=c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                        val count=c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                        assertEquals(providerUrl,c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI)))
+                        status==DownloadManager.STATUS_RUNNING && count in 1L until providerPayload.size.toLong()
                     }
-                    SystemClock.sleep(25)
                 }
-                assertTrue("No observed real provider transfer",SystemClock.elapsedRealtime()<deadline)
-                assertEquals(UUID.fromString(token).toString(),token)
-                assertEquals(providerUrl,journal.getString("request-source:"+providerName,null))
-                assertEquals(1,peer.requests.get())
-                assertFalse(providerFile.exists())
-                val stage=File(disk.models,providerName+"."+token+".part")
-                assertTrue(stage.isFile)
-                // Competing exact old writer and normal next app-owned claim cannot collide
-                // with the still-running provider. The provider remains entirely untouched.
-                failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
-                failIo{StudioModelAdmission(app,disk.models).acquireOwned(OwnedFixtureWorker.SPEC)}
-                try { transfer();fail("duplicate neutral provider transfer admitted while first is running") }
-                catch(expected:ExclusiveTransferSlot.Held){assertTrue(expected.message.orEmpty().isNotEmpty())}
-                assertEquals(1,peer.requests.get())
-                assertEquals(id,journal.getLong(providerName,-1))
-                assertEquals(token,journal.getString("stage:"+providerName,null))
-                mark("provider-id",id.toString());mark("provider-token",token);mark("provider-admitted")
-                waitFor("observer verified exact live provider journal and bank lineage",90_000){
-                    File(marks,"allow-provider-completion").isFile
-                }
-                peer.release.set(true)
-                task.get(150,TimeUnit.SECONDS)
-                worker.join(5000);assertFalse(worker.isAlive)
-                assertEquals(1,peer.requests.get());assertEquals(providerPayload.size,peer.flushed.get())
-                assertNull(peer.fault.get())
-                assertArrayEquals(providerPayload,providerFile.readBytes())
-                assertFalse(stage.exists());assertTrue(journal.all.isEmpty())
-                requireNotNull(dm.query(DownloadManager.Query().setFilterById(id))).use{assertFalse(it.moveToFirst())}
-                assertEquals(bankInode,Os.stat(bank.path).st_ino)
-                assertEquals(QaModelCatalog.SHA,hash(bank))
-                QaNativeLease.retired(app,key,offer)
-                failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
-                mark("provider-complete")
-                Log.i("QaNativeLease","Retired original, cold ordinary provider ID="+id+" staged token="+token+
-                    ", exact 4194304-byte provider install verified; no changed original bank.")
-            } finally {
-                peer.release.set(true)
+                if(row) break
             }
+            SystemClock.sleep(25)
         }
+        assertTrue("No observed real provider transfer",SystemClock.elapsedRealtime()<deadline)
+        assertEquals(UUID.fromString(token).toString(),token)
+        assertEquals(providerUrl,journal.getString("request-source:"+providerName,null))
+        assertFalse(providerFile.exists())
+        assertTrue(File(disk.models,providerName+"."+token+".part").isFile)
+        refuseWhileProviderLive(id,token)
+        mark("provider-id",id.toString());mark("provider-token",token);mark("provider-admitted")
+        // No normal completion is possible at this held network prefix.
+        SystemClock.sleep(90_000);fail("independent live process kill was not exercised")
     }
 
-    /** Bounded, instrumentation-local peer, no route other than one neutral
-     * model. Delay the completion until host observes real DownloadProvider. */
+    private fun refuseWhileProviderLive(id:Long,token:String) {
+        failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
+        failIo{StudioModelAdmission(app,disk.models).acquireOwned(OwnedFixtureWorker.SPEC)}
+        try { transfer();fail("duplicate neutral provider transfer admitted while first is running") }
+        catch(expected:ExclusiveTransferSlot.Held){assertTrue(expected.message.orEmpty().isNotEmpty())}
+        assertEquals(id,journal.getLong(providerName,-1))
+        assertEquals(token,journal.getString("stage:"+providerName,null))
+        assertFalse(providerFile.exists())
+    }
+    @Test fun continueRetiredSuccessorAfterKill(){
+        checkDevice()
+        assertNotEquals(pid,requireNotNull(get("provider-admitted")))
+        val key=requireNotNull(get("selected-key"));val offer=requireNotNull(get("retirement-offer"))
+        val id=requireNotNull(get("provider-id")).toLong();val token=requireNotNull(get("provider-token"))
+        val stage=File(disk.models,providerName+"."+token+".part")
+        val bankInode=Os.stat(bank.path).st_ino
+        // Existing continuation's ordinary legacy entry is still held. No broadening
+        // the old route, no new enqueue or restore; preserve the exact issued row.
+        try { runBlocking { StudioModelTransfer(app,disk.models).fetch(listOf(providerModel),
+            continueOnly=true,checkStop={},report={_,_->}) };fail("old continue-only guard unexpectedly admitted") }
+        catch(expected:ExclusiveTransferSlot.Held){assertTrue(expected.message.orEmpty().isNotEmpty())}
+        // The special candidate cannot become a fresh enqueue or observe another pin.
+        failIo{runBlocking { StudioModelTransfer(app,disk.models).fetch(listOf(providerModel),
+            continueOnly=false,qaColdSuccessor=true,checkStop={},report={_,_->}) }}
+        failIo{runBlocking { StudioModelTransfer(app,disk.models).fetch(listOf(providerModel.copy(sha="0".repeat(64))),
+            continueOnly=true,qaColdSuccessor=true,checkStop={},report={_,_->}) }}
+        refuseWhileProviderLive(id,token)
+        mark("cold-successor-held")
+        waitFor("host confirmed original issued row and stage after process death",90_000){File(marks,"allow-successor-observe").isFile}
+        // Narrow candidate is only in this disposable overlay. It qualifies the exact
+        // committed handoff, sole current issued row, original journal and stage
+        // before entering normal continue-only observation (which never enqueues).
+        val reportGate=AtomicBoolean(false)
+        runBlocking {
+            StudioModelTransfer(app,disk.models).fetch(listOf(providerModel),continueOnly=true,
+                qaColdSuccessor=true,checkStop={},report={stageLabel,_->
+                    if(stageLabel.startsWith("Downloading ") && reportGate.compareAndSet(false,true)){
+                        mark("cold-successor-observing")
+                        waitFor("outside observation of same live row",90_000){File(marks,"allow-provider-completion").isFile}
+                    }
+                })
+        }
+        assertTrue("normal observer never reported genuine downloading",reportGate.get())
+        assertArrayEquals(providerPayload,providerFile.readBytes())
+        assertFalse(stage.exists());assertTrue(journal.all.isEmpty())
+        requireNotNull(dm.query(DownloadManager.Query().setFilterById(id))).use{assertFalse(it.moveToFirst())}
+        assertEquals(bankInode,Os.stat(bank.path).st_ino)
+        assertEquals(QaModelCatalog.SHA,hash(bank))
+        QaNativeLease.retired(app,key,offer)
+        failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
+        mark("provider-complete")
+        Log.i("QaNativeLease","Cold continuation observed original provider ID="+id+" staged token="+token+
+            ", exact 4194304-byte provider install verified; no changed original bank.")
+    }
+
+    /** Original negative controls for before a committed retirement.
+     * Never open a second server while the independent successor peer is alive. */
     private inner class ProviderPeer:Closeable {
         val requests=AtomicInteger()
         val flushed=AtomicInteger()
