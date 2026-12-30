@@ -177,8 +177,8 @@ class NativeConsumerJourneyTest {
             assertFalse(bank.exists())
             mark("volume-child-paused",VolumeWitness.readAgain(app,disk.models))
             mark("http-paused")
-            // If the unprivileged host observer cannot see the same volume, finish only
-            // the genuine Pause diagnostic. No retirement or provider admission is attempted.
+            // Host now requires an independent ordinary app-context stage read before this PID
+            // can be killed; an unqualified observer never opens the rest of the handoff.
             waitFor("independent Pause observation or literal process death",120_000){
                 File(marks,"finish-volume-only").isFile
             }

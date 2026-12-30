@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import secrets
 import volume_witness as volume
+import stage_oracle
 import stat
 import subprocess
 import sys
@@ -95,7 +96,7 @@ def guard():
     expected = {"GITHUB_ACTIONS":"true", "GITHUB_EVENT_NAME":"push",
         "GITHUB_REPOSITORY":"immoazzem/Studio-Subtitle",
         "GITHUB_SERVER_URL":"https://github.com",
-        "GITHUB_REF":"refs/heads/qa/rolling-owner-volume-witness"}
+        "GITHUB_REF":"refs/heads/qa/rolling-owner-qualified-handoff"}
     assert all(os.environ.get(k)==v for k,v in expected.items()), "not the authorized isolated public push"
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     assert event["ref"]==expected["GITHUB_REF"] and event["after"]==os.environ["GITHUB_SHA"]
@@ -355,9 +356,11 @@ def no_retirement():
 
 
 def provider_journal():
-    r=j.adb("test","-e",PROVIDER_JOURNAL,check=False,timeout=4)
-    if r.returncode==1:return {}
-    assert r.returncode==0
+    records_on_disk=private_inventory("shared_prefs")
+    base=PROVIDER_JOURNAL.split("/")[-1]
+    assert "studio_owned_fixture_qa.xml" in records_on_disk,"unqualified private preference directory"
+    assert not any((base+s) in records_on_disk for s in (".bak",".new",".tmp"))
+    if base not in records_on_disk:return {}
     raw=j.record(PROVIDER_JOURNAL,cap=65536).body
     assert b"<!" not in raw
     root=ET.fromstring(raw)
@@ -385,45 +388,75 @@ def volume_direct(exe,c,challenge):
     return volume.observation(r.returncode,r.stdout,r.stderr,c,challenge)
 
 
-def require_qualified_volume():
-    assert QUALIFIED_VOLUME is not None and PROVIDER_DIR==QUALIFIED_VOLUME[1].selected
-    assert volume_direct(*QUALIFIED_VOLUME)==(True,"OK",0),"external view changed; no provider observation"
+def private_inventory(path):
+    # Positive parent enumeration: an inaccessible or linked private directory is not empty.
+    def ident():
+        s=j.adb("stat","-c","%f:%d:%i",path,timeout=6).stdout.strip()
+        m=re.fullmatch(r"([a-fA-F0-9]+):([1-9][0-9]*):([1-9][0-9]*)",s)
+        assert m and stat.S_ISDIR(int(m[1],16)),(path,s)
+        return s
+    before=ident()
+    rows=j.adb("ls","-1A",path,timeout=8).stdout.splitlines()
+    assert len(rows)<=64 and len(set(rows))==len(rows) and before==ident(),path
+    return set(rows)
+
+
+def quiet_private_models():
+    root="files/studio"
+    names=private_inventory(root)
+    assert {"projects","audio"}<=names
+    for n in ("models","studio-models"):
+        if n in names:
+            actual=private_inventory(root+"/"+n)
+            assert not any(x.startswith(PROVIDER_NAME) or x.lower().endswith(".part") or
+                (x.startswith(".studio-model-restore-") and x.lower().endswith(".partial")) for x in actual),n
+
+
+def stage_view(mode,token=None,row_id=None):
+    assert QUALIFIED_VOLUME is not None and PROVIDER_DIR==QUALIFIED_VOLUME[0].selected
+    c,challenge,handle=QUALIFIED_VOLUME
+    quiet_private_models()
+    nonce=secrets.token_hex(16)
+    active=j.cold.package_pids()
+    args=["adb","shell","am","broadcast","--user","0","--include-stopped-packages","--receiver-foreground",
+          "-n","com.studiosubtitle/.StageWitnessReceiver","-a","com.studiosubtitle.qa.OBSERVE",
+          "--es","mode",mode,"--es","nonce",nonce,"--es","session",handle]
+    if token is not None:
+        assert str(uuid.UUID(token))==token
+        args+=["--es","token",token]
+    res=subprocess.run(args,capture_output=True,text=True,timeout=25)
+    assert res.returncode==0 and not res.stderr.strip(),"ordered receiver transport failed"
+    after=j.cold.package_pids()
+    assert set(after)<=set(active),"read-only observer launched an unexpected default process"
+    got=stage_oracle.parse(res.stdout,nonce,c,challenge,active+after,mode,token,row_id)
+    print("QUALIFIED_PROVIDER_VIEW",mode,"receiver",got.process,"reader",got.reader,"default_process",active,
+        "original_directory_and_marker",c.ids,"observed_node",got.identity,"read_through_eof",got.size,
+        "actual_R_prefix",got.prefix,"real_OS_row_bytes",got.count,"read_sha256",got.digest,flush=True)
+    return got
 
 
 def provider_quiet():
-    require_qualified_volume()
-    j.absent(PROVIDER_DIR+"/"+PROVIDER_NAME)
-    assert not any(x.startswith(PROVIDER_NAME) for x in j.entries(PROVIDER_DIR))
+    stage_view("quiet")
     assert provider_journal()=={},"provider journal existed before retirement"
     for suffix in (".bak",".new",".tmp"):j.absent(PROVIDER_JOURNAL+suffix)
 
 
 def provider_admitted():
-    require_qualified_volume()
     raw=marker_text("provider-id");assert raw and re.fullmatch(r"[1-9][0-9]*",raw)
     rowid=int(raw);token=marker_text("provider-token");assert token and str(uuid.UUID(token))==token
     rows=provider_journal()
     assert rows=={PROVIDER_NAME:rowid,"stage:"+PROVIDER_NAME:token,"request-source:"+PROVIDER_NAME:PROVIDER_URL},rows
-    final=PROVIDER_DIR+"/"+PROVIDER_NAME
-    staged=final+"."+token+".part"
-    j.absent(final)
-    names={x for x in j.entries(PROVIDER_DIR) if x.startswith(PROVIDER_NAME)}
-    assert names=={staged.rsplit("/",1)[1]},"unexpected provider stage"
-    # Observe the actual prefix, not preallocated full file length or the UI byte count.
-    assert j.adb("head","-c","4096",staged,timeout=10).stdout=="R"*4096
-    print("PROVIDER_JOURNAL_AND_STAGE",rowid,token,"independent first 4096 bytes",flush=True)
-    return staged
+    live=stage_view("stage",token,rowid)
+    print("PROVIDER_JOURNAL_AND_STAGE","row",rowid,"token",token,"real prefix",live.prefix,flush=True)
+    return live,token,rowid
 
 
 def provider_completed(staged):
-    require_qualified_volume()
-    final=PROVIDER_DIR+"/"+PROVIDER_NAME
-    j.absent(staged)
-    assert {x for x in j.entries(PROVIDER_DIR) if x.startswith(PROVIDER_NAME)}=={PROVIDER_NAME}
+    live,token,rowid=staged
+    final=stage_view("final",token,rowid)
+    stage_oracle.same_install(live,final)
     assert provider_journal()=={},"the completed provider journal was not cleared"
-    f=j.record(final,cap=PROVIDER_TOTAL)
-    assert f.body==b"R"*PROVIDER_TOTAL,"provider completed wrong bytes"
-    print("PROVIDER_FINAL_READBACK",len(f.body),sha(f.body).decode(),f.identity[1:3],flush=True)
+    print("PROVIDER_FINAL_READBACK",final.size,final.digest,final.identity,"same staged inode",flush=True)
 
 
 def main():
@@ -440,6 +473,12 @@ def main():
     challenge_file=runner/"volume-qa-challenge"
     with challenge_file.open("xb") as f:f.write(challenge)
     stage(challenge_file,"cache/volume-qa-challenge")
+    # A disposable session handle authorizes only these read-only observation commands.
+    # The receiver does not receive the marker bytes or their digest.
+    handle=secrets.token_hex(16)
+    handle_file=runner/"stage-witness-session"
+    with handle_file.open("xb") as f:f.write(handle.encode("ascii"))
+    stage(handle_file,"cache/stage-witness-session")
     volume_exe=installed_probe("libqa_volumeprobe.so")
     PROBE=installed_probe()
     assert not j.cold.package_pids()
@@ -461,13 +500,9 @@ def main():
             if not qualified:
                 print("HOST_VOLUME_UNQUALIFIED",op,code,errno.errorcode.get(code,"UNKNOWN"),
                       "reported by actual syscall; no inference of empty directory",flush=True)
-            if not c.mounted:
-                signal("finish-volume-early");success("volumeWitnessAtPipelinePause",proc)
-                assert peer.requests==[]
-                print("VOLUME_DIAGNOSTIC_ONLY no confirmed mounted external selection; zero GETs, no provider handoff",flush=True)
-                return
-            if qualified:
-                PROVIDER_DIR=c.selected;QUALIFIED_VOLUME=(volume_exe,c,challenge)
+            assert c.mounted,"full handoff requires positively qualified mounted external directory"
+            PROVIDER_DIR=c.selected;QUALIFIED_VOLUME=(c,challenge,handle)
+            provider_quiet()
             signal("allow-volume-pipeline")
             barrier(proc,"http-paused",seen,pid)
             job=marker_text("selected-job");assert job and str(uuid.UUID(job))==job
@@ -481,24 +516,16 @@ def main():
             print("VOLUME_PAUSED_READ",pid,"second_reader",child2,"same nodes",c.ids,"same 48 bytes",
                   "SQLite committed",PREFIX,"of",len(model),"requests",len(peer.requests),flush=True)
             no_retirement()
-            if not qualified:
-                probe(paused,job=job)
-                signal("finish-volume-only")
-                success("volumeWitnessAtPipelinePause",proc)
-                assert peer.requests==expected_wire[:1] and peer.offered==[(0,0,PREFIX)]
-                assert job_record(job,model,PREFIX)==paused
-                print("VOLUME_DIAGNOSTIC_ONLY single completed Android Pipeline case; independent app-context reads; external host not qualified;",
-                      "no asserted stage absence, deliberate kills, retirement or provider installation",flush=True)
-                return
             provider_quiet()
             probe(paused,job=job)
             kill("paused-transfer",proc,pid);seen.add(pid)
         assert job_record(job,model,PREFIX)==paused
+        provider_quiet();no_retirement()
         with case("resumeHttpAndKillTerminalCopy") as proc:
             pid=barrier(proc,"cold-paused",seen)
             assert marker_text("selected-job")==job
             assert job_record(job,model,PREFIX)==paused
-            probe(paused,job=job);no_banks()
+            probe(paused,job=job);no_banks();no_retirement();provider_quiet()
             assert peer.requests==expected_wire[:1], "cold inspection issued network request"
             signal("allow-http-resume")
             barrier(proc,"writer-active",seen,pid)
@@ -527,6 +554,7 @@ def main():
             assert epoch.contents(dirty,"bank1")==model[:128] and epoch.contents(dirty,"page1")==b""
             probe(dirty,pid,"WRITE")
             probe(terminal,pid,"WRITE",job=job)
+            no_retirement();provider_quiet()
             kill("writer",proc,pid);seen.add(pid)
         assert peer.requests==expected_wire
     assert not j.cold.adb("reverse","--list",timeout=5).stdout.strip(), "HTTP reverse still open"

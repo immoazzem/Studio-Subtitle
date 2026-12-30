@@ -48,8 +48,12 @@ static int same(const struct stat *a,const struct stat *b) {
     return a->st_dev==b->st_dev && a->st_ino==b->st_ino && a->st_size==b->st_size &&
            a->st_mode==b->st_mode;
 }
+#include "stage_inventory.h"
 int main(int argc,char **argv) {
-    if(argc!=2) return invalid("usage");
+    const char *mode=NULL,*token=NULL;
+    if(argc==3 && !strcmp(argv[2],"quiet"))mode=argv[2];
+    else if(argc==4 && (!strcmp(argv[2],"stage")||!strcmp(argv[2],"final")) && stage_uuid(argv[3])){mode=argv[2];token=argv[3];}
+    else if(argc!=2)return invalid("usage");
 #ifndef QA_VOLUME_HOST_CONTROL
     if(getuid()<10000 || !allowed(argv[1])) return invalid("scope");
 #endif
@@ -85,6 +89,12 @@ int main(int argc,char **argv) {
     if(fstatat(d,NEGATIVE,&last,AT_SYMLINK_NOFOLLOW)==0)return invalid("negative-exists");
     const int missing=errno;
     if(missing!=ENOENT)return fail_errno("negative-lookup",missing);
+    struct qa_runs runs={0};
+    if(mode) {
+        int rc=collect(dir,mode,token,&runs);if(rc)return rc;
+        if(fstatat(d,WITNESS,&last,AT_SYMLINK_NOFOLLOW)<0)return fail_errno("recheck-witness",errno);
+        if(!unchanged(&fs,&last))return invalid("witness-changed-during-inventory");
+    }
     if(lstat(argv[1],&last)<0)return fail_errno("recheck-dir",errno);
     if(!S_ISDIR(last.st_mode)||ds.st_dev!=last.st_dev||ds.st_ino!=last.st_ino)return invalid("dir-changed");
     if(closedir(dir)<0)return fail_errno("closedir",errno);
@@ -92,5 +102,13 @@ int main(int argc,char **argv) {
            (uintmax_t)ds.st_dev,(uintmax_t)ds.st_ino,(uintmax_t)fs.st_dev,(uintmax_t)fs.st_ino,n,missing);
     for(size_t i=0;i<n;i++) printf("%02x",b[i]);
     putchar('\n');
+    if(mode) {
+        if(!token)printf("TREE quiet EMPTY\n");
+        else {
+            printf("TREE %s %ju %ju %jd ",mode,(uintmax_t)runs.file.st_dev,(uintmax_t)runs.file.st_ino,(intmax_t)runs.file.st_size);
+            for(unsigned i=0;i<runs.n;i++)printf("%s%u:%02x",i?",":"",runs.len[i],runs.value[i]);
+            putchar('\n');
+        }
+    }
     return 0;
 }

@@ -12,8 +12,8 @@ import linkfree_prepare as qualified
 sys.path.insert(0,str(ROOT/"tools/owner-retirement-qa"))
 import retirement_overlay as retirement
 old=qualified.reader.prior.previous
-REF="refs/heads/qa/rolling-owner-volume-witness"
-BASE="7052c6664df9de3c27b687e67235a66b0f68784b"
+REF="refs/heads/qa/rolling-owner-qualified-handoff"
+BASE="790a922a56408ceafcdaeb33616fda3f2d797c20"
 MAIN=Path("app/src/main/java/com/studiosubtitle")
 DEBUG=Path("app/src/debug/java/com/studiosubtitle")
 TEST=Path("app/src/androidTest/java/com/studiosubtitle")
@@ -75,6 +75,10 @@ def prepare(target):
     assert 'android.permission.INTERNET' in (target/"app/src/main/AndroidManifest.xml").read_text()
     # Retain the existing debug allowlist; do not add a permission. All other
     # model origins are rewritten to unserved loopback addresses.
+    # This component exists only in the locally assembled throwaway debug APK. It never
+    # starts the default process / edits model storage and requests no Android permission.
+    change(manifest,'android:networkSecurityConfig="@xml/qa_pipeline_owned_network"/>',
+        'android:networkSecurityConfig="@xml/qa_pipeline_owned_network"><receiver android:name=".StageWitnessReceiver" android:exported="true" android:process=":stagewitness"/></application>')
     data,unused=generate(tmp/"whisperseg-qa")
     digest=lambda b:hashlib.sha256(b).hexdigest()
     def pin(path,key,b,url="http://127.0.0.1:9/unreachable"):
@@ -105,7 +109,7 @@ def prepare(target):
 ''',"")
     # Never place generated detector bytes in an APK source asset or app storage.
     (target/DEBUG/"QaModelCatalog.kt").write_text("package com.studiosubtitle\ninternal object QaModelCatalog { const val SIZE: Long = "+str(len(data))+"L; const val SHA = \""+digest(data)+"\" }\n")
-    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),(Q/"VolumeWitness.kt",TEST),
+    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),(Q/"VolumeWitness.kt",TEST),(Q/"StageWitnessReceiver.kt",DEBUG),
                     (ROOT/"core/rolling-ownership/RollingBanks.java",DEBUG)):
         destination=target/dst/src.name
         assert not destination.exists()
@@ -150,7 +154,7 @@ def apk(app,tests):
             assert fixture not in raw and b"neutral-http-v1 "*128 not in raw,item.filename
     with ZipFile(app) as z:
         definitions,data=dex(z)
-        for n in ("QaNativeLease","QaSqlTerminal","OwnerRetirement","QaOwnerHandoff","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
+        for n in ("StageWitnessReceiver","QaNativeLease","QaSqlTerminal","OwnerRetirement","QaOwnerHandoff","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
             assert ("Lcom/studiosubtitle/"+n+";").encode() in definitions
         for needle in old.all_model_needles(ROOT): assert needle not in data,"live catalog origin in APK"
         assert b"http://127.0.0.1:37372/model" in data and model_pin in data
