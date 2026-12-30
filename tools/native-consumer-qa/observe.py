@@ -5,11 +5,14 @@ All data are the bounded neutral synthetic fixture. Only the prescribed
 loopback HTTP peer serves model bytes. No real model origin or user-data access.
 """
 from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
+import volume_witness as volume
 import stat
 import subprocess
 import sys
@@ -29,7 +32,8 @@ RETIRE_PERMIT = "no_backup/studio-transfer-retire-permit"
 RETIRE_DECISION = "no_backup/studio-transfer-retire-decision"
 PROVIDER_NAME = "qa-retirement-provider.bin"
 PROVIDER_URL = "http://127.0.0.1:37371/retirement-provider"
-PROVIDER_DIR = "/storage/emulated/0/Android/data/com.studiosubtitle/files/studio-models"
+PROVIDER_DIR = None  # Set only after a bound, positive independent read.
+QUALIFIED_VOLUME = None
 PROVIDER_TOTAL = 4194304
 PROVIDER_JOURNAL = "shared_prefs/studio_model_downloads_v1.xml"
 MODEL_NAME = "whisperseg-ja-asmr.onnx"
@@ -91,7 +95,7 @@ def guard():
     expected = {"GITHUB_ACTIONS":"true", "GITHUB_EVENT_NAME":"push",
         "GITHUB_REPOSITORY":"immoazzem/Studio-Subtitle",
         "GITHUB_SERVER_URL":"https://github.com",
-        "GITHUB_REF":"refs/heads/qa/rolling-owner-retirement"}
+        "GITHUB_REF":"refs/heads/qa/rolling-owner-volume-witness"}
     assert all(os.environ.get(k)==v for k,v in expected.items()), "not the authorized isolated public push"
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     assert event["ref"]==expected["GITHUB_REF"] and event["after"]==os.environ["GITHUB_SHA"]
@@ -136,13 +140,14 @@ def stage(src, dest):
     assert not r.stdout and not r.stderr
     assert j.record(dest,cap=src.stat().st_size).body==src.read_bytes()
 
-def installed_probe():
+def installed_probe(name="libqa_lockprobe.so"):
+    assert name in ("libqa_lockprobe.so","libqa_volumeprobe.so")
     # A PIE is supplied as an extracted native library by the disposable APK.
     # Never execute mutable app-data code (Android W^X), chmod, or search other apps.
     raw=j.cold.adb("shell","pm","path","com.studiosubtitle",timeout=8).stdout.strip()
     m=re.fullmatch(r"package:(/data/app/~~[A-Za-z0-9_+=-]+/com\.studiosubtitle-[A-Za-z0-9_+=-]+)/base\.apk",raw)
     assert m, "Unexpected debug APK location: "+raw
-    exact=m[1]+"/lib/x86_64/libqa_lockprobe.so"
+    exact=m[1]+"/lib/x86_64/"+name
     assert j.adb("test","-f",exact,timeout=5).returncode==0 and j.adb("test","-x",exact,timeout=5).returncode==0
     return exact
 
@@ -370,7 +375,23 @@ def provider_journal():
     return records
 
 
+def volume_direct(exe,c,challenge):
+    r=subprocess.run(["adb","shell","-T","run-as",j.cold.PACKAGE,exe,c.selected],
+                     stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=10,check=False)
+    # No assumption that a run-as command has the app's external-storage view.
+    # In particular never turn a nonzero ls/test/exec into "no stage".
+    words=r.stdout.strip().split()
+    print("VOLUME_DIRECT",c.selected,"rc",r.returncode,"fields",words[:9],"stderr",r.stderr[:500],flush=True)
+    return volume.observation(r.returncode,r.stdout,r.stderr,c,challenge)
+
+
+def require_qualified_volume():
+    assert QUALIFIED_VOLUME is not None and PROVIDER_DIR==QUALIFIED_VOLUME[1].selected
+    assert volume_direct(*QUALIFIED_VOLUME)==(True,"OK",0),"external view changed; no provider observation"
+
+
 def provider_quiet():
+    require_qualified_volume()
     j.absent(PROVIDER_DIR+"/"+PROVIDER_NAME)
     assert not any(x.startswith(PROVIDER_NAME) for x in j.entries(PROVIDER_DIR))
     assert provider_journal()=={},"provider journal existed before retirement"
@@ -378,6 +399,7 @@ def provider_quiet():
 
 
 def provider_admitted():
+    require_qualified_volume()
     raw=marker_text("provider-id");assert raw and re.fullmatch(r"[1-9][0-9]*",raw)
     rowid=int(raw);token=marker_text("provider-token");assert token and str(uuid.UUID(token))==token
     rows=provider_journal()
@@ -394,6 +416,7 @@ def provider_admitted():
 
 
 def provider_completed(staged):
+    require_qualified_volume()
     final=PROVIDER_DIR+"/"+PROVIDER_NAME
     j.absent(staged)
     assert {x for x in j.entries(PROVIDER_DIR) if x.startswith(PROVIDER_NAME)}=={PROVIDER_NAME}
@@ -404,7 +427,7 @@ def provider_completed(staged):
 
 
 def main():
-    global PROBE
+    global PROBE,PROVIDER_DIR,QUALIFIED_VOLUME
     assert os.environ["ANDROID_SERIAL"]=="emulator-5554"
     runner=Path(os.environ["RUNNER_TEMP"])
     fixture=runner/"whisperseg-qa"
@@ -413,6 +436,11 @@ def main():
     j.adb("mkdir","-p","cache/whisperseg-stop-qa",timeout=5)
     for n in ("unused-generator","silence.wav"):
         stage(fixture/n,"cache/whisperseg-stop-qa/"+n)
+    challenge=secrets.token_bytes(48)
+    challenge_file=runner/"volume-qa-challenge"
+    with challenge_file.open("xb") as f:f.write(challenge)
+    stage(challenge_file,"cache/volume-qa-challenge")
+    volume_exe=installed_probe("libqa_volumeprobe.so")
     PROBE=installed_probe()
     assert not j.cold.package_pids()
     seen=set()
@@ -421,15 +449,48 @@ def main():
     expected_wire=[rp.FIRST,rp.range_request(PREFIX)]
     with rp.Peer([rp.Response(0,PREFIX,"hold"),rp.Response(PREFIX,len(model)-PREFIX)],
                  body=model) as peer,j.prior.reverse(37372,peer.server.server_port):
-        with case("pauseHttpAndWait") as proc:
-            pid=barrier(proc,"http-paused",seen)
+        with case("volumeWitnessAtPipelinePause") as proc:
+            pid=barrier(proc,"volume-ready",seen)
+            uid=int(j.adb("id","-u",timeout=5).stdout.strip())
+            c=volume.coordinate(marker_text("volume-context"),pid,uid)
+            child=volume.positive(marker_text("volume-child"),c,challenge)
+            print("VOLUME_CONTEXT",json.dumps(c.facts,sort_keys=True),"matches_previous_literal",c.selected==volume.HISTORICAL,
+                  "child_pid",child,"independent_bytes",len(challenge),"sha256",sha(challenge).decode(),
+                  "enumerated_and_negative_errno",errno.ENOENT,flush=True)
+            qualified,op,code=volume_direct(volume_exe,c,challenge)
+            if not qualified:
+                print("HOST_VOLUME_UNQUALIFIED",op,code,errno.errorcode.get(code,"UNKNOWN"),
+                      "reported by actual syscall; no inference of empty directory",flush=True)
+            if not c.mounted:
+                signal("finish-volume-early");success("volumeWitnessAtPipelinePause",proc)
+                assert peer.requests==[]
+                print("VOLUME_DIAGNOSTIC_ONLY no confirmed mounted external selection; zero GETs, no provider handoff",flush=True)
+                return
+            if qualified:
+                PROVIDER_DIR=c.selected;QUALIFIED_VOLUME=(volume_exe,c,challenge)
+            signal("allow-volume-pipeline")
+            barrier(proc,"http-paused",seen,pid)
             job=marker_text("selected-job");assert job and str(uuid.UUID(job))==job
             assert peer.closed[0].wait(5), "Pause did not close the original HTTP socket"
             assert peer.requests==expected_wire[:1] and peer.offered==[(0,0,PREFIX)]
             no_banks()
             paused=job_record(job,model,PREFIX)
             admission=physical(ADMISSION,0)
-            no_retirement();provider_quiet()
+            child2=volume.positive(marker_text("volume-child-paused"),c,challenge)
+            assert child2!=child
+            print("VOLUME_PAUSED_READ",pid,"second_reader",child2,"same nodes",c.ids,"same 48 bytes",
+                  "SQLite committed",PREFIX,"of",len(model),"requests",len(peer.requests),flush=True)
+            no_retirement()
+            if not qualified:
+                probe(paused,job=job)
+                signal("finish-volume-only")
+                success("volumeWitnessAtPipelinePause",proc)
+                assert peer.requests==expected_wire[:1] and peer.offered==[(0,0,PREFIX)]
+                assert job_record(job,model,PREFIX)==paused
+                print("VOLUME_DIAGNOSTIC_ONLY single completed Android Pipeline case; independent app-context reads; external host not qualified;",
+                      "no asserted stage absence, deliberate kills, retirement or provider installation",flush=True)
+                return
+            provider_quiet()
             probe(paused,job=job)
             kill("paused-transfer",proc,pid);seen.add(pid)
         assert job_record(job,model,PREFIX)==paused

@@ -144,7 +144,7 @@ class NativeConsumerJourneyTest {
         assertEquals(64,QaNativeLease.verifyTerminal(app).length)
         assertTrue(File(app.cacheDir,"verified-speech-inputs").listFiles().orEmpty().isEmpty())
     }
-    @Test fun pauseHttpAndWait(){
+    @Test fun volumeWitnessAtPipelinePause(){
         checkDevice()
         assertEquals(24607L,QaModelCatalog.SIZE)
         assertNull(ownerPrefs.getString("generation",null))
@@ -156,6 +156,13 @@ class NativeConsumerJourneyTest {
             tap("Pipeline")
             show("STUDIO SUBTITLE / SETTINGS");show("Local QA model selected")
             show("Ready to download");committed(0L)
+            // Capture the store that the actual selected Pipeline and its transfer backend use.
+            VolumeWitness.capture(app,disk.models) { name, value -> mark(name,value) }
+            mark("volume-ready")
+            waitFor("host qualified the app-selected volume or explicitly stopped",120_000){
+                File(marks,"allow-volume-pipeline").isFile || File(marks,"finish-volume-early").isFile
+            }
+            if(File(marks,"finish-volume-early").isFile) return@use
             checkNotReady()
             tap("Download selected models")
             show("Receiving QA model")
@@ -168,8 +175,13 @@ class NativeConsumerJourneyTest {
             failIo{QaNativeLease.verifyTerminal(app)}
             checkNotReady()
             assertFalse(bank.exists())
+            mark("volume-child-paused",VolumeWitness.readAgain(app,disk.models))
             mark("http-paused")
-            SystemClock.sleep(90_000);fail("observer did not kill acknowledged paused HTTP process")
+            // If the unprivileged host observer cannot see the same volume, finish only
+            // the genuine Pause diagnostic. No retirement or provider admission is attempted.
+            waitFor("independent Pause observation or literal process death",120_000){
+                File(marks,"finish-volume-only").isFile
+            }
         }
     }
     @Test fun resumeHttpAndKillTerminalCopy(){

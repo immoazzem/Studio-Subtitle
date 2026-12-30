@@ -12,12 +12,12 @@ import linkfree_prepare as qualified
 sys.path.insert(0,str(ROOT/"tools/owner-retirement-qa"))
 import retirement_overlay as retirement
 old=qualified.reader.prior.previous
-REF="refs/heads/qa/rolling-owner-retirement"
-BASE="33b6ca011d9d1061d5a373db86a504a449f5a395"
+REF="refs/heads/qa/rolling-owner-volume-witness"
+BASE="7052c6664df9de3c27b687e67235a66b0f68784b"
 MAIN=Path("app/src/main/java/com/studiosubtitle")
 DEBUG=Path("app/src/debug/java/com/studiosubtitle")
 TEST=Path("app/src/androidTest/java/com/studiosubtitle")
-CASES=("pauseHttpAndWait","resumeHttpAndKillTerminalCopy","recoverAndStopRealDetector","prepareRetirementAndWait","commitRetirementAndWait","coldRetiredThenProvider")
+CASES=("volumeWitnessAtPipelinePause","resumeHttpAndKillTerminalCopy","recoverAndStopRealDetector","prepareRetirementAndWait","commitRetirementAndWait","coldRetiredThenProvider")
 def source():
     guard.REF=REF;guard.BASE=BASE;guard.source()
     old.BASE=BASE
@@ -105,7 +105,7 @@ def prepare(target):
 ''',"")
     # Never place generated detector bytes in an APK source asset or app storage.
     (target/DEBUG/"QaModelCatalog.kt").write_text("package com.studiosubtitle\ninternal object QaModelCatalog { const val SIZE: Long = "+str(len(data))+"L; const val SHA = \""+digest(data)+"\" }\n")
-    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),
+    for src,dst in ((Q/"QaNativeLease.kt",DEBUG),(Q/"QaSqlTerminal.java",DEBUG),(Q/"QaOrtRunWitness.kt",DEBUG),(Q/"NativeConsumerJourneyTest.kt",TEST),(Q/"VolumeWitness.kt",TEST),
                     (ROOT/"core/rolling-ownership/RollingBanks.java",DEBUG)):
         destination=target/dst/src.name
         assert not destination.exists()
@@ -156,11 +156,12 @@ def apk(app,tests):
         assert b"http://127.0.0.1:37372/model" in data and model_pin in data
         no_embedded_detector(z)
         assert "res/xml/qa_pipeline_owned_network.xml" in z.namelist()
-        assert all("lib/x86_64/"+name in z.namelist() for name in ("libonnxruntime.so","libstudiosubtitle_jni.so","libqa_creationprobe.so","libqa_lockprobe.so"))
+        assert all("lib/x86_64/"+name in z.namelist() for name in ("libonnxruntime.so","libstudiosubtitle_jni.so","libqa_creationprobe.so","libqa_lockprobe.so","libqa_volumeprobe.so"))
         assert not any(n.startswith("lib/arm64-v8a/") for n in z.namelist())
     with ZipFile(tests) as z:
         no_embedded_detector(z)
         defs,data=dex(z);assert b"Lcom/studiosubtitle/NativeConsumerJourneyTest;" in defs
+        assert b"Lcom/studiosubtitle/VolumeWitness;" in defs
         assert all(n.encode() in data for n in CASES)
         for needle in old.all_model_needles(ROOT): assert needle not in data,"live catalog origin in test APK"
     print("Disposable x86_64 DEX, exact loopback pin, no embedded detector, JNI and six selected instrumentation entry points verified.",flush=True)
