@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/rolling-ownership-qa"))
@@ -23,6 +24,14 @@ j = epoch.j
 import repeat_peer as rp
 D, SEAL = epoch.D, epoch.SEAL
 OWNER = "no_backup/studio-model-owner-v1"
+ADMISSION = "no_backup/studio-model-admission-v1.lock"
+RETIRE_PERMIT = "no_backup/studio-transfer-retire-permit"
+RETIRE_DECISION = "no_backup/studio-transfer-retire-decision"
+PROVIDER_NAME = "qa-retirement-provider.bin"
+PROVIDER_URL = "http://127.0.0.1:37371/retirement-provider"
+PROVIDER_DIR = "/storage/emulated/0/Android/data/com.studiosubtitle/files/studio-models"
+PROVIDER_TOTAL = 4194304
+PROVIDER_JOURNAL = "shared_prefs/studio_model_downloads_v1.xml"
 MODEL_NAME = "whisperseg-ja-asmr.onnx"
 PREFIX = 8193
 MARK = "cache/lease-qa/"
@@ -82,7 +91,7 @@ def guard():
     expected = {"GITHUB_ACTIONS":"true", "GITHUB_EVENT_NAME":"push",
         "GITHUB_REPOSITORY":"immoazzem/Studio-Subtitle",
         "GITHUB_SERVER_URL":"https://github.com",
-        "GITHUB_REF":"refs/heads/qa/rolling-http-native-bridge"}
+        "GITHUB_REF":"refs/heads/qa/rolling-owner-retirement"}
     assert all(os.environ.get(k)==v for k,v in expected.items()), "not the authorized isolated public push"
     event=json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     assert event["ref"]==expected["GITHUB_REF"] and event["after"]==os.environ["GITHUB_SHA"]
@@ -272,6 +281,128 @@ def read_page(s,index,n,body):
     scope=sha(b"".join(epoch.contents(s,"seal").splitlines(keepends=True)[:11]))
     return epoch.verify_page(s,scope,index,n,body)
 
+def stamp_text(stamp):
+    return " ".join(map(str,stamp)).encode("ascii")
+
+
+def bank_retire_permit(snapshot,pg,origin):
+    """Reconstruct exact previous issuance and committed selected object stamps."""
+    raw=epoch.contents(snapshot,"permit")
+    issued=sha(b"ROLL-RETRY-1\n"+sha(raw)+b"\n"+stamp_text(snapshot.files[D+"/permit"].ctime)+b"\n")
+    index=str(pg.epoch%2)
+    fields=[b"ROLL-RETIRE-1",pg.scope,pg.key,str(pg.size).encode("ascii"),pg.pin,origin,issued,
+            stamp_text(snapshot.files[D+"/page"+index].ctime),stamp_text(snapshot.files[D+"/bank"+index].ctime)]
+    return sha(b"\n".join(fields)+b"\n")
+
+
+def receipt_lines(raw, length, magic):
+    assert 0<len(raw)<=4096 and raw.endswith(b"\n"),"missing or oversized receipt"
+    rows=raw.split(b"\n")
+    assert len(rows)==length+1 and rows[-1]==b"" and rows[0]==magic,"noncanonical retirement receipt"
+    assert epoch.hex64(rows[-2]) and sha(b"\n".join(rows[:-2])+b"\n")==rows[-2],"invalid retirement receipt checksum"
+    return rows[:-1]
+
+
+def change_fields(raw):
+    assert re.fullmatch(rb"[1-9][0-9]* [1-9][0-9]* [1-9][0-9]* (?:0|[1-9][0-9]*)",raw)
+    a=tuple(map(int,raw.split()))
+    assert a[3]<10**9 and all(x<=2**63-1 for x in a)
+    return a
+
+
+def retire_receipt(permit,decision,job,key,origin,bank_ticket,committed):
+    assert str(uuid.UUID(job))==job and all(epoch.hex64(x) for x in (key,origin,bank_ticket))
+    common=[job.encode("ascii"),key,origin,bank_ticket]
+    rows=receipt_lines(permit.record.body,9,b"OWNER-RETIRE-PERMIT-1")
+    assert rows[1:5]==common,"retirement permit wrong generation, source or stage"
+    pstamp,dstamp=(j.stable_fields(x+b"\n") for x in rows[5:7]);blank=change_fields(rows[7])
+    assert stat.S_IMODE(permit.record.identity[0])==0o400 and permit.record.identity[4]==1
+    assert pstamp[:2]==permit.record.identity[1:3]==permit.ctime[:2] and pstamp[6]==61267
+    assert dstamp[:2]==decision.record.identity[1:3]==decision.ctime[:2]==blank[:2] and dstamp[6]==61267
+    assert permit.record.identity[1:3]!=decision.record.identity[1:3] and decision.record.identity[4]==1
+    offer=sha(b"OWNER-RETIRE-OFFER-1\n"+sha(permit.record.body)+b"\n"+stamp_text(permit.ctime)+b"\n")
+    if not committed:
+        assert not decision.record.body and stat.S_IMODE(decision.record.identity[0])==0o600
+        assert decision.ctime==blank,"blank decision changed before commitment"
+    else:
+        rows=receipt_lines(decision.record.body,7,b"OWNER-RETIRE-DECISION-1")
+        assert rows[1:6]==common+[offer],"decision not committed to this exact offer"
+        assert stat.S_IMODE(decision.record.identity[0])==0o400 and decision.ctime[2:]>blank[2:],"unqualified decision issuance"
+    return offer,pstamp,dstamp
+
+
+def retirement_snapshot(job,key,origin,bank_ticket,committed):
+    permit,decision=physical(RETIRE_PERMIT,4096),physical(RETIRE_DECISION,4096)
+    offer,*tuples=retire_receipt(permit,decision,job,key,origin,bank_ticket,committed)
+    for path,identity in zip((RETIRE_PERMIT,RETIRE_DECISION),tuples):
+        assert identity[5]==j.owner_uid(path)
+        b=j.birthtime(path)
+        if b is not None:assert b==identity[2:4]
+    assert marker_text("retirement-offer")==offer.decode("ascii"),"instrumented explicit choice disagrees with independent permit"
+    print("RETIREMENT_"+("COMMITTED" if committed else "OFFERED"),"generation",job,"bank",key.decode(),
+        "stage_permit",bank_ticket.decode(),"offer",offer.decode(),"permit",permit.ctime,
+        "decision",decision.ctime,flush=True)
+    return permit,decision,offer
+
+
+def no_retirement():
+    for path in (RETIRE_PERMIT,RETIRE_DECISION):j.absent(path)
+
+
+def provider_journal():
+    r=j.adb("test","-e",PROVIDER_JOURNAL,check=False,timeout=4)
+    if r.returncode==1:return {}
+    assert r.returncode==0
+    raw=j.record(PROVIDER_JOURNAL,cap=65536).body
+    assert b"<!" not in raw
+    root=ET.fromstring(raw)
+    assert root.tag=="map" and not root.attrib and not (root.text or "").strip()
+    records={}
+    for entry in root:
+        name=entry.get("name")
+        assert name and name not in records and not len(entry) and not (entry.tail or "").strip()
+        if entry.tag=="long":
+            assert set(entry.attrib)=={"name","value"} and not (entry.text or "").strip()
+            records[name]=int(entry.get("value"))
+        else:
+            assert entry.tag=="string" and set(entry.attrib)=={"name"}
+            records[name]=entry.text or ""
+    return records
+
+
+def provider_quiet():
+    j.absent(PROVIDER_DIR+"/"+PROVIDER_NAME)
+    assert not any(x.startswith(PROVIDER_NAME) for x in j.entries(PROVIDER_DIR))
+    assert provider_journal()=={},"provider journal existed before retirement"
+    for suffix in (".bak",".new",".tmp"):j.absent(PROVIDER_JOURNAL+suffix)
+
+
+def provider_admitted():
+    raw=marker_text("provider-id");assert raw and re.fullmatch(r"[1-9][0-9]*",raw)
+    rowid=int(raw);token=marker_text("provider-token");assert token and str(uuid.UUID(token))==token
+    rows=provider_journal()
+    assert rows=={PROVIDER_NAME:rowid,"stage:"+PROVIDER_NAME:token,"request-source:"+PROVIDER_NAME:PROVIDER_URL},rows
+    final=PROVIDER_DIR+"/"+PROVIDER_NAME
+    staged=final+"."+token+".part"
+    j.absent(final)
+    names={x for x in j.entries(PROVIDER_DIR) if x.startswith(PROVIDER_NAME)}
+    assert names=={staged.rsplit("/",1)[1]},"unexpected provider stage"
+    # Observe the actual prefix, not preallocated full file length or the UI byte count.
+    assert j.adb("head","-c","4096",staged,timeout=10).stdout=="R"*4096
+    print("PROVIDER_JOURNAL_AND_STAGE",rowid,token,"independent first 4096 bytes",flush=True)
+    return staged
+
+
+def provider_completed(staged):
+    final=PROVIDER_DIR+"/"+PROVIDER_NAME
+    j.absent(staged)
+    assert {x for x in j.entries(PROVIDER_DIR) if x.startswith(PROVIDER_NAME)}=={PROVIDER_NAME}
+    assert provider_journal()=={},"the completed provider journal was not cleared"
+    f=j.record(final,cap=PROVIDER_TOTAL)
+    assert f.body==b"R"*PROVIDER_TOTAL,"provider completed wrong bytes"
+    print("PROVIDER_FINAL_READBACK",len(f.body),sha(f.body).decode(),f.identity[1:3],flush=True)
+
+
 def main():
     global PROBE
     assert os.environ["ANDROID_SERIAL"]=="emulator-5554"
@@ -297,6 +428,8 @@ def main():
             assert peer.requests==expected_wire[:1] and peer.offered==[(0,0,PREFIX)]
             no_banks()
             paused=job_record(job,model,PREFIX)
+            admission=physical(ADMISSION,0)
+            no_retirement();provider_quiet()
             probe(paused,job=job)
             kill("paused-transfer",proc,pid);seen.add(pid)
         assert job_record(job,model,PREFIX)==paused
@@ -337,6 +470,7 @@ def main():
         assert peer.requests==expected_wire
     assert not j.cold.adb("reverse","--list",timeout=5).stdout.strip(), "HTTP reverse still open"
     assert epoch.snapshot()==dirty and job_record(job,model,len(model))==terminal
+    no_retirement();provider_quiet()
     probe(dirty);probe(terminal,job=job)
 
     # Same file/model must be recovered then read under an actual native consumer lease.
@@ -355,6 +489,8 @@ def main():
         probe(ready,pid,"READ")
         probe(terminal,pid,"WRITE",job=job)
         assert alive(pid,proc)
+        barrier(proc,"retirement-native-blocked",seen,pid)
+        no_retirement();provider_quiet()
         signal("allow-before-close")
         barrier(proc,"after-close",seen,pid)
         assert mark("finished")!=pid
@@ -363,53 +499,61 @@ def main():
         probe(ready,pid,"READ")
         probe(terminal,pid,"WRITE",job=job)
         assert alive(pid,proc)
+        no_retirement();provider_quiet()
         signal("allow-after-close")
         success("recoverAndStopRealDetector",proc);seen.add(pid)
     assert mark("finished")==pid
     assert epoch.snapshot()==ready and job_record(job,model,len(model))==terminal
     probe(ready);probe(terminal,job=job)
 
-    # Do not slow the process-death checkpoint with reads before killing native ORT.
-    # This test attests the actual JNI stack immediately before writing kill-active.
-    with case("killReaderInNative") as proc:
-        pid=barrier(proc,"kill-active",seen)
-        kill("reader",proc,pid);seen.add(pid)
-    assert marker_text("result-"+pid) is None
-    assert mark("before-close")!=pid and mark("after-close")!=pid and mark("finished")!=pid
-    assert epoch.snapshot()==ready and job_record(job,model,len(model))==terminal
-    probe(ready);probe(terminal,job=job)
-
-    # New process executes the verified detector normally. Only then roll twice.
-    with case("coldReopenThenReplace") as proc:
-        pid=barrier(proc,"rolled-once",seen,seconds=240)
-        assert mark("finished")==pid and mark("after-close")==pid
-        assert marker_text("result-"+pid)=="RETURNED"
-        assert marker_text("logits-"+pid)=="1500 -41.5 -41.5"
-        once=epoch.snapshot();epoch.same_identity(ready,once)
-        for name in ("bank1","page1"):epoch.stable_path(ready,once,name)
-        b1=body(1)
-        assert epoch.contents(once,"bank0")==b1
-        one=read_page(once,0,2,b1)
-        p1=epoch.verify_intent(once,ready,scope,pg,b1,epoch.ZERO)
-        assert p1.nonce==one.nonce and job_record(job,model,len(model))==terminal
-        probe(once);probe(terminal,job=job)
+    no_retirement();provider_quiet()
+    bank_ticket=bank_retire_permit(ready,pg,origin)
+    def frozen():
+        assert epoch.snapshot()==ready and job_record(job,model,len(model))==terminal
+        assert source_binding(job,model,terminal)==origin
+        assert physical(ADMISSION,0)==admission,"admission mutex was replaced or modified"
+        assert peer.requests==expected_wire,"additional original HTTP traffic"
+    # Explicitly prepare while no original stages/readers/writers remain. Kill before
+    # authorization to commit: a second app process must see the exact durable offer,
+    # not start a provider transfer, manufacture an owner, or repair a receipt.
+    with case("prepareRetirementAndWait") as proc:
+        pid=barrier(proc,"retire-prepared",seen,seconds=240)
+        frozen();provider_quiet();probe(ready);probe(terminal,job=job)
+        prepared=retirement_snapshot(job,pg.key,origin,bank_ticket,False)
+        assert len({prepared[0].ctime[:2],prepared[1].ctime[:2],terminal["owner"].ctime[:2],
+                    terminal["db"].ctime[:2],terminal["lock"].ctime[:2],admission.ctime[:2]})==6
+        kill("prepared-retirement",proc,pid);seen.add(pid)
+    frozen();provider_quiet();assert retirement_snapshot(job,pg.key,origin,bank_ticket,False)==prepared
+    with case("commitRetirementAndWait") as proc:
+        pid=barrier(proc,"retire-cold-held",seen,seconds=240)
+        frozen();provider_quiet();probe(ready);probe(terminal,job=job)
+        assert retirement_snapshot(job,pg.key,origin,bank_ticket,False)==prepared
+        signal("allow-retire-commit")
+        barrier(proc,"retire-committed",seen,pid,seconds=240)
+        frozen();provider_quiet();probe(ready);probe(terminal,job=job)
+        committed=retirement_snapshot(job,pg.key,origin,bank_ticket,True)
+        assert committed[0]==prepared[0] and committed[2]==prepared[2],"permit was rewritten"
+        assert committed[1].ctime[:2]==prepared[1].ctime[:2],"decision inode was recycled"
+        kill("committed-retirement",proc,pid);seen.add(pid)
+    frozen();provider_quiet();assert retirement_snapshot(job,pg.key,origin,bank_ticket,True)==committed
+    # Fresh process seeks legacy/provider admission for an unrelated neutral model.
+    # The original SQL, owner marker, native bank and both retirement artifacts must
+    # all remain byte/physical-identity identical throughout its lifecycle.
+    with case("coldRetiredThenProvider") as proc:
+        pid=barrier(proc,"provider-admitted",seen,seconds=240)
+        frozen();assert retirement_snapshot(job,pg.key,origin,bank_ticket,True)==committed
+        probe(ready);probe(terminal,job=job)
+        staged=provider_admitted()
         assert alive(pid,proc)
-        signal("allow-roll-second")
-        success("coldReopenThenReplace",proc,180)
-    final=epoch.snapshot();epoch.same_identity(once,final)
-    for name in ("bank0","page0"):epoch.stable_path(once,final,name)
-    b2=body(2)
-    assert epoch.contents(final,"bank1")==b2
-    end=read_page(final,1,3,b2)
-    p2=epoch.verify_intent(final,once,scope,one,b2,epoch.ZERO)
-    assert p2.nonce==end.nonce and job_record(job,model,len(model))==terminal
-    probe(final);probe(terminal,job=job)
-    assert source_binding(job,model,terminal)==origin and peer.requests==expected_wire
-    print("HTTP_NATIVE_LEASE_OBSERVER_PASS", "terminal",len(model),sha(model).decode(), "job",job,
-          "http",expected_wire,
-          "bank1_inode_reused", final.rows[D+"/bank1"].ino,
-          "replacement",len(b2),sha(b2).decode(),
-          "2 ordinary successful Android tests + 3 literal process deaths; no artifact",flush=True)
+        signal("allow-provider-completion")
+        success("coldRetiredThenProvider",proc,240);seen.add(pid)
+    assert mark("provider-complete")==pid
+    frozen();assert retirement_snapshot(job,pg.key,origin,bank_ticket,True)==committed
+    provider_completed(staged);probe(ready);probe(terminal,job=job)
+    assert not j.cold.adb("reverse","--list",timeout=5).stdout.strip()
+    print("HTTP_NATIVE_OWNER_RETIREMENT_OBSERVER_PASS", "terminal",len(model),sha(model).decode(),
+          "generation",job,"original_http",expected_wire,"bank_inode",ready.rows[D+"/bank1"].ino,
+          "offer",committed[2].decode(),"provider",PROVIDER_TOTAL,"2 ordinary successful Android tests + 4 literal process deaths; no artifact",flush=True)
 
 if __name__=="__main__":
     if sys.argv[1:]==["--probe-source"]: print(PROBE_C,end="")

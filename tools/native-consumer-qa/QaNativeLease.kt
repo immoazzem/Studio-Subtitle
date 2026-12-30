@@ -66,6 +66,22 @@ internal object QaNativeLease {
         val s=scope(ctx);return authority(s).use{ action(banks(s,it)) }
     }
     fun inspect(ctx: Context)=withBanks(ctx){ it.inspect() }
+    // The selected UUID is a hint, not authority: admission reopens the exact original
+    // under admission -> generation -> exclusive bank for both prepare and commit.
+    fun prepareRetirement(ctx: Context,key:String): String {
+        val s=scope(ctx);val g=generation(s)
+        val a=StudioModelAdmission(ctx.applicationContext,StudioStore(ctx).models)
+        return QaOwnerHandoff.prepare(s.root.toPath(),g,key){a.requireLegacyIdle()}
+    }
+    fun retire(ctx: Context,key:String,offer:String) {
+        val s=scope(ctx);val g=generation(s)
+        val a=StudioModelAdmission(ctx.applicationContext,StudioStore(ctx).models)
+        QaOwnerHandoff.commit(s.root.toPath(),g,key,offer){a.requireLegacyIdle()}
+    }
+    fun retired(ctx: Context,key:String,offer:String) {
+        val s=scope(ctx)
+        QaOwnerHandoff.verify(s.root.toPath(),generation(s),key,offer)
+    }
     fun verifyTerminal(ctx: Context): String = authority(scope(ctx)).use{it.binding()}
     fun rejectWrongJob(ctx: Context): Boolean {
         val s=scope(ctx);val real=generation(s)

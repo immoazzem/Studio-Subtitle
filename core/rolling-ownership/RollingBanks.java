@@ -323,6 +323,38 @@ final class RollingBanks {
         Page next=new Page(t.scope,t.epoch+1,t.id,t.pin,sum(body),t.parent,t.parentStamp);
         writePage(t.to,next);require(observe().key.equals(next.key),"unqualified new head");return new Ticket(next);
     }
+    // Retirement is narrower than ordinary read/advance. A committed content pin
+    // alone is not authority: establish the exact original terminal transfer,
+    // its issued (not merely copied) stage permit and committed head. The caller
+    // owns the original transfer writer and admission locks for the entire call.
+    interface RetirementStep { void run() throws IOException; }
+    private String retirePermitLocked(String key,Pin pin,Terminal source)throws IOException{
+        require(hex64(key)&&pin!=null&&source!=null,"missing retirement selection");
+        Page selected=observe();
+        Reg r=registration();Issued a=issued(r);
+        String origin=sourceId(source);
+        require(selected.key.equals(key)&&equalPin(pin,selected.pin)&&a!=null
+            &&a.request.source.equals(origin)&&origin.equals(evidence.origin()),
+            "not the exact committed original terminal");
+        verifyInput(source,pin);
+        Page again=observe();Issued next=issued(registration());
+        require(again.key.equals(key)&&next!=null&&next.ticket.equals(a.ticket)
+            &&sourceId(source).equals(origin)&&evidence.origin().equals(origin),
+            "retirement selection changed during source verification");
+        int n=(int)(again.epoch&1);
+        return sum("ROLL-RETIRE-1\n"+r.scope+"\n"+key+"\n"+pin.size+"\n"+pin.sha+"\n"
+            +origin+"\n"+a.ticket+"\n"+changed(page(n))+"\n"+changed(bank(n))+"\n");
+    }
+    String retirePermit(String key,Pin pin,Terminal source)throws IOException{
+        try(Guard ignored=lock(false)){return retirePermitLocked(key,pin,source);}
+    }
+    void withRetirement(String key,Pin pin,Terminal source,String exact,RetirementStep callback)throws IOException{
+        require(hex64(exact)&&callback!=null,"missing retirement permit");
+        try(Guard ignored=lock(false)){
+            require(exact.equals(retirePermitLocked(key,pin,source)),"stale retirement permit");
+            callback.run(); // no reader/writer may enter the bank until this returns
+        }
+    }
     Ticket inspect()throws IOException{try(Guard ignored=lock(true)){return new Ticket(observe());}}
     String pending()throws IOException{
         try(Guard ignored=lock(true)){Issued a=pendingLocked();require(!a.request.source.equals(ZERO),"no qualified terminal source");return a.ticket;}

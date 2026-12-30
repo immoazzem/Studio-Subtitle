@@ -14,6 +14,19 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.io.IOException
+import java.io.Closeable
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.UUID
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
 import android.util.AtomicFile
 import org.junit.Assert.*
 import org.junit.Rule
@@ -38,10 +51,10 @@ class NativeConsumerJourneyTest {
     private val prefix=8193L
     private val bank get()=File(app.noBackupFilesDir,"studio-epoch-banks/bank1")
     private fun get(name:String)=File(marks,name).takeIf{it.isFile}?.readText()?.trim()
-    private fun mark(name:String) {
+    private fun mark(name:String,value:String=pid) {
         assertTrue(marks.mkdirs() || marks.isDirectory)
         val file=AtomicFile(File(marks,name));val out=file.startWrite()
-        try { out.write((pid+"\n").toByteArray(Charsets.US_ASCII));file.finishWrite(out) }
+        try { out.write((value+"\n").toByteArray(Charsets.US_ASCII));file.finishWrite(out) }
         catch (t:Throwable) {file.failWrite(out);throw t}
     }
     private fun hash(f:File)=RollingBanks.digest(f.readBytes())
@@ -199,6 +212,10 @@ class NativeConsumerJourneyTest {
             val pending=b.pending();failIo{b.inspect()};failIo{b.open().use{}}
             assertEquals(pending,b.pending())
         }
+        // The exact predecessor page still exists while the destination is dirty.
+        // Its hash is not authority to retire an uncommitted successor.
+        failIo{QaNativeLease.prepareRetirement(app,hash(File(bank.parentFile,"page0")))}
+        assertNoRetirementReceipt()
         val head=QaNativeLease.retry(app)
         assertEquals(1L,head.epoch);assertEquals(QaModelCatalog.SHA,hash(bank))
         QaNativeLease.withBanks(app){ b ->
@@ -220,6 +237,12 @@ class NativeConsumerJourneyTest {
             assertTrue("writer refusal occurred too late",nativeRunning());mark("native-live")
             tap("Stop")
             waitFor("real ORT termination before close"){get("before-close")==pid}
+            // A stopped JNI call is not a closed native session. Try actual competing
+            // admission and explicit retirement while the independent host sees both FDs held.
+            failIo{QaNativeLease.prepareRetirement(app,head.key)}
+            assertNoRetirementReceipt()
+            ProviderPeer().use { rejectProvider(it) }
+            mark("retirement-native-blocked")
             val result=get("result-"+pid).orEmpty()
             assertTrue("worker did not actually terminate the native call: "+result,result.startsWith("ORT:") && result.contains("terminat",true))
             // The independent process probes the same record lock on BOTH sides of session.close().
@@ -273,5 +296,221 @@ class NativeConsumerJourneyTest {
         assertEquals(third.pin.sha,hash(bank));assertEquals(64,QaNativeLease.verifyTerminal(app).length)
         assertEquals(third.key,QaNativeLease.inspect(app).key)
         Log.i("QaNativeLease","Cold real inference returned 1500 expected logits; only second post-close roll rewrote the formerly leased inode "+inode+".")
+    }
+
+    // New gate: original committed bank remains selected. The later unrelated bank
+    // roll experiment above is NOT called in this handoff scenario.
+    private val providerName="qa-retirement-provider.bin"
+    private val providerUrl="http://127.0.0.1:37371/retirement-provider"
+    private val providerPayload by lazy { ByteArray(4_194_304){82.toByte()} }
+    private val providerModel by lazy { StudioModels.Model(providerName,providerUrl,
+        providerPayload.size.toLong(),RollingBanks.digest(providerPayload)) }
+    private val providerFile get()=File(disk.models,providerName)
+    private val journal get()=app.getSharedPreferences("studio_model_downloads_v1",0)
+    private val dm get()=requireNotNull(app.getSystemService(DownloadManager::class.java))
+    private val originalGeneration get()=UUID.fromString(selectedJob())
+    private fun quietProvider() {
+        requireNotNull(dm.query(DownloadManager.Query())).use {assertFalse(it.moveToFirst())}
+        assertTrue(journal.all.isEmpty())
+        assertFalse(providerFile.exists())
+        assertTrue(disk.models.listFiles().orEmpty().none {it.name.startsWith(providerName+".")})
+    }
+    private fun assertNoRetirementReceipt() {
+        for(name in listOf("studio-transfer-retire-permit","studio-transfer-retire-decision"))
+            assertFalse("Premature durable retirement evidence: "+name,File(app.noBackupFilesDir,name).exists())
+    }
+    private fun transfer() {
+        runBlocking { StudioModelTransfer(app,disk.models).fetch(listOf(providerModel),
+            continueOnly=false,checkStop={},report={_,_->}) }
+    }
+    private fun rejectProvider(peer:ProviderPeer) {
+        quietProvider()
+        try { transfer();fail("ordinary provider transfer admitted before explicit retirement") }
+        catch(expected:ExclusiveTransferSlot.Held){assertTrue(expected.message.orEmpty().isNotEmpty())}
+        quietProvider()
+        assertEquals("Blocked admission opened a real HTTP connection",0,peer.requests.get())
+        assertNull(peer.fault.get())
+    }
+
+    @Test fun prepareRetirementAndWait(){
+        checkDevice()
+        assertNotEquals(pid,get("native-live"))
+        val head=QaNativeLease.inspect(app)
+        assertEquals(get("selected-key"),head.key);assertEquals(1L,head.epoch)
+        assertEquals(QaModelCatalog.SHA,hash(bank))
+        assertNoRetirementReceipt()
+        savedStillIntact()
+        failIo{QaNativeLease.prepareRetirement(app,"f".repeat(64))}
+        assertNoRetirementReceipt()
+        ProviderPeer().use { peer ->
+            rejectProvider(peer)
+            // Explicit prepare; no commit or provider permission granted by this step.
+            val offer=QaNativeLease.prepareRetirement(app,head.key)
+            assertTrue(offer.matches(Regex("[0-9a-f]{64}")))
+            mark("retirement-offer",offer)
+            rejectProvider(peer)
+            failIo{QaNativeLease.retire(app,head.key,"0".repeat(64))}
+            rejectProvider(peer)
+            assertEquals(QaModelCatalog.SHA,hash(bank))
+            mark("retire-prepared")
+            SystemClock.sleep(90_000);fail("observer did not kill prepared retirement process")
+        }
+    }
+
+    @Test fun commitRetirementAndWait(){
+        checkDevice()
+        assertNotEquals(pid,requireNotNull(get("retire-prepared")))
+        val key=requireNotNull(get("selected-key"))
+        val offer=requireNotNull(get("retirement-offer"))
+        ProviderPeer().use { peer ->
+            // Cold reopen itself does not retire the source or admit a provider.
+            rejectProvider(peer)
+            failIo{QaNativeLease.retire(app,"f".repeat(64),offer)}
+            failIo{QaNativeLease.retire(app,key,"0".repeat(64))}
+            rejectProvider(peer)
+            mark("retire-cold-held")
+            waitFor("observer verified unchanged cold prepared receipt and no provider",90_000){
+                File(marks,"allow-retire-commit").isFile
+            }
+            QaNativeLease.retire(app,key,offer)
+            QaNativeLease.retired(app,key,offer)
+            assertEquals(QaModelCatalog.SHA,hash(bank))
+            quietProvider()
+            assertEquals(0,peer.requests.get())
+            failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
+            mark("retire-committed")
+            SystemClock.sleep(90_000);fail("observer did not kill explicitly committed retirement process")
+        }
+    }
+
+    @Test fun coldRetiredThenProvider(){
+        checkDevice()
+        assertNotEquals(pid,requireNotNull(get("retire-committed")))
+        val key=requireNotNull(get("selected-key"));val offer=requireNotNull(get("retirement-offer"))
+        QaNativeLease.retired(app,key,offer)
+        failIo{QaNativeLease.retired(app,key,"0".repeat(64))}
+        failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
+        quietProvider()
+        val bankInode=Os.stat(bank.path).st_ino
+        ProviderPeer().use { peer ->
+            val task=FutureTask<Unit>{transfer()}
+            val worker=thread(isDaemon=true,name="qa-legitimate-provider"){task.run()}
+            val deadline=SystemClock.elapsedRealtime()+150_000L
+            var id=-1L
+            var token=""
+            try {
+                // Hold a real HTTP body with the provider independently moving bytes.
+                // The production transfer must have a positive binder ID + durable UUID journal.
+                while(SystemClock.elapsedRealtime()<deadline){
+                    if(task.isDone) task.get()
+                    peer.fault.get()?.let{throw AssertionError("provider peer failed",it)}
+                    id=journal.getLong(providerName,-1)
+                    token=journal.getString("stage:"+providerName,null).orEmpty()
+                    if(id>0L && token.isNotEmpty() && peer.flushed.get()==589824){
+                        val row=requireNotNull(dm.query(DownloadManager.Query().setFilterById(id))).use { c ->
+                            if(!c.moveToFirst()) false else {
+                                val status=c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                                val count=c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                                val uri=c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_URI))
+                                assertEquals(providerUrl,uri)
+                                status==DownloadManager.STATUS_RUNNING && count in 1L until providerPayload.size.toLong()
+                            }
+                        }
+                        if(row) break
+                    }
+                    SystemClock.sleep(25)
+                }
+                assertTrue("No observed real provider transfer",SystemClock.elapsedRealtime()<deadline)
+                assertEquals(UUID.fromString(token).toString(),token)
+                assertEquals(providerUrl,journal.getString("request-source:"+providerName,null))
+                assertEquals(1,peer.requests.get())
+                assertFalse(providerFile.exists())
+                val stage=File(disk.models,providerName+"."+token+".part")
+                assertTrue(stage.isFile)
+                // Competing exact old writer and normal next app-owned claim cannot collide
+                // with the still-running provider. The provider remains entirely untouched.
+                failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
+                failIo{StudioModelAdmission(app,disk.models).acquireOwned(OwnedFixtureWorker.SPEC)}
+                try { transfer();fail("duplicate neutral provider transfer admitted while first is running") }
+                catch(expected:ExclusiveTransferSlot.Held){assertTrue(expected.message.orEmpty().isNotEmpty())}
+                assertEquals(1,peer.requests.get())
+                assertEquals(id,journal.getLong(providerName,-1))
+                assertEquals(token,journal.getString("stage:"+providerName,null))
+                mark("provider-id",id.toString());mark("provider-token",token);mark("provider-admitted")
+                waitFor("observer verified exact live provider journal and bank lineage",90_000){
+                    File(marks,"allow-provider-completion").isFile
+                }
+                peer.release.set(true)
+                task.get(150,TimeUnit.SECONDS)
+                worker.join(5000);assertFalse(worker.isAlive)
+                assertEquals(1,peer.requests.get());assertEquals(providerPayload.size,peer.flushed.get())
+                assertNull(peer.fault.get())
+                assertArrayEquals(providerPayload,providerFile.readBytes())
+                assertFalse(stage.exists());assertTrue(journal.all.isEmpty())
+                requireNotNull(dm.query(DownloadManager.Query().setFilterById(id))).use{assertFalse(it.moveToFirst())}
+                assertEquals(bankInode,Os.stat(bank.path).st_ino)
+                assertEquals(QaModelCatalog.SHA,hash(bank))
+                QaNativeLease.retired(app,key,offer)
+                failIo{ExclusiveTransferSlot(app.noBackupFilesDir.toPath()).open(originalGeneration,OwnedFixtureWorker.SPEC).close()}
+                mark("provider-complete")
+                Log.i("QaNativeLease","Retired original, cold ordinary provider ID="+id+" staged token="+token+
+                    ", exact 4194304-byte provider install verified; no changed original bank.")
+            } finally {
+                peer.release.set(true)
+            }
+        }
+    }
+
+    /** Bounded, instrumentation-local peer, no route other than one neutral
+     * model. Delay the completion until host observes real DownloadProvider. */
+    private inner class ProviderPeer:Closeable {
+        val requests=AtomicInteger()
+        val flushed=AtomicInteger()
+        val release=AtomicBoolean(false)
+        val fault=AtomicReference<Throwable?>()
+        private val live=AtomicBoolean(true)
+        private val server=ServerSocket().apply {
+            reuseAddress=true;bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"),37371))
+        }
+        private val active=AtomicReference<Socket?>()
+        private val listener=thread(isDaemon=true,name="qa-retirement-peer"){
+            try {
+                while(live.get()){
+                    val socket=server.accept()
+                    active.set(socket)
+                    socket.use{serve(it)}
+                    active.set(null)
+                }
+            }catch(t:Throwable){if(live.get())fault.compareAndSet(null,t)}
+        }
+        private fun serve(s:Socket){
+            s.soTimeout=5000
+            val input=s.getInputStream().bufferedReader(Charsets.US_ASCII)
+            val line=input.readLine() ?: throw IOException("missing provider request")
+            assertTrue(line.matches(Regex("GET /retirement-provider HTTP/1\\.[01]")))
+            var consumed=0
+            while(true){
+                val header=input.readLine() ?: throw IOException("truncated provider request")
+                consumed+=header.length
+                assertTrue(consumed<=16384)
+                if(header.isEmpty())break
+                assertFalse("unexpected provider range",header.startsWith("Range:",ignoreCase=true))
+            }
+            assertEquals(1,requests.incrementAndGet())
+            val out=s.getOutputStream()
+            out.write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n"+
+                "ETag: \"qa-retirement-provider-v1\"\r\nAccept-Ranges: bytes\r\nContent-Length: "+
+                providerPayload.size+"\r\n\r\n").toByteArray(Charsets.US_ASCII))
+            for(i in 0 until 64){
+                while(live.get() && i>=9 && !release.get())SystemClock.sleep(20)
+                if(!live.get())return
+                out.write(providerPayload,i*65536,65536);out.flush();flushed.set((i+1)*65536)
+                if(i<9)SystemClock.sleep(100)
+            }
+        }
+        override fun close(){
+            live.set(false);server.close();active.get()?.close();listener.join(6000)
+            assertFalse(listener.isAlive)
+        }
     }
 }

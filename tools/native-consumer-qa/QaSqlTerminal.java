@@ -19,7 +19,7 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** Disposable fixture only. Caller cannot supply a path, pin, stream or terminal bytes.
  * Lock order is exact transfer-generation writer, then rolling-bank reader/writer.
- * The generation is never released or adopted. Ordinary product downloads do not use this. */
+ * The original marker/SQL are never removed or adopted; the diagnostic decision is separate. Ordinary product downloads do not use this. */
 final class QaSqlTerminal implements Closeable, RollingBanks.Terminal, RollingBanks.Evidence {
     private final BoundModelJob locked;
     private final UUID generation;
@@ -28,6 +28,7 @@ final class QaSqlTerminal implements Closeable, RollingBanks.Terminal, RollingBa
     private final String dbStable,dbChange,ownerStable,ownerChange;
     private final String witness,key;
     private boolean closed;
+    private final boolean owns;
     private static void need(boolean ok,String why)throws IOException{RollingBanks.require(ok,why);}
     private static byte[] ascii(String s){return s.getBytes(StandardCharsets.US_ASCII);}
     private static final class Read {
@@ -35,11 +36,17 @@ final class QaSqlTerminal implements Closeable, RollingBanks.Terminal, RollingBa
         Read(byte[] data,String witness){this.data=data;this.witness=witness;}
     }
     QaSqlTerminal(Path root,UUID selected)throws IOException{
+        this(root,selected,new ExclusiveTransferSlot(root).open(selected,OwnedFixtureWorker.SPEC),true);
+    }
+    /** Borrow only the exact already-held generation, under the caller's admission mutex.
+     * Never reacquire admission or open a second writer descriptor over the same inode. */
+    QaSqlTerminal(Path root,UUID selected,BoundModelJob job,boolean owns)throws IOException{
         generation=selected;spec=OwnedFixtureWorker.SPEC;
-        need(spec.total==24607 && spec.name.equals("whisperseg-ja-asmr.onnx"),"wrong fixed model");
-        locked=new ExclusiveTransferSlot(root).open(selected,spec);
+        this.locked=job;this.owns=owns;
         db=locked.dir.resolve(OwnedFixtureChunks.NAME);marker=root.resolve("studio-model-owner-v1");
         try{
+            need(job.dir.equals(BoundModelJob.location(root,generation)) && job.spec==spec &&
+                 spec.total==24607 && spec.name.equals("whisperseg-ja-asmr.onnx"),"wrong fixed generation or model");
             dbStable=QualifiedCreation.stable(db);dbChange=change(db);
             ownerStable=QualifiedCreation.stable(marker);ownerChange=change(marker);
             Read read=read();
@@ -86,5 +93,5 @@ final class QaSqlTerminal implements Closeable, RollingBanks.Terminal, RollingBa
         need(witness.equals(r.witness),"same content is not same HTTP terminal");
         return new ByteArrayInputStream(r.data);
     }
-    public void close()throws IOException{if(!closed){locked.close();closed=true;}}
+    public void close()throws IOException{if(!closed){if(owns)locked.close();closed=true;}}
 }

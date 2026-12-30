@@ -9,13 +9,15 @@ ROOT=Q.parents[1]
 sys.path.insert(0,str(ROOT/"tools/private-generation-qa"))
 import journey_preflight as guard
 import linkfree_prepare as qualified
+sys.path.insert(0,str(ROOT/"tools/owner-retirement-qa"))
+import retirement_overlay as retirement
 old=qualified.reader.prior.previous
-REF="refs/heads/qa/rolling-http-native-bridge"
-BASE="e34a869135cab270205bb8a4cbcd1fa649e44205"
+REF="refs/heads/qa/rolling-owner-retirement"
+BASE="33b6ca011d9d1061d5a373db86a504a449f5a395"
 MAIN=Path("app/src/main/java/com/studiosubtitle")
 DEBUG=Path("app/src/debug/java/com/studiosubtitle")
 TEST=Path("app/src/androidTest/java/com/studiosubtitle")
-CASES=("pauseHttpAndWait","resumeHttpAndKillTerminalCopy","recoverAndStopRealDetector","killReaderInNative","coldReopenThenReplace")
+CASES=("pauseHttpAndWait","resumeHttpAndKillTerminalCopy","recoverAndStopRealDetector","prepareRetirementAndWait","commitRetirementAndWait","coldRetiredThenProvider")
 def source():
     guard.REF=REF;guard.BASE=BASE;guard.source()
     old.BASE=BASE
@@ -114,6 +116,18 @@ def prepare(target):
     (target/DEBUG/"QaFdInput.kt").write_text(prior.split("/** Unlisted logical asset.")[0])
     change(target/"app/build.gradle.kts","    namespace = \"com.studiosubtitle\"","    namespace = \"com.studiosubtitle\"\n    packaging { jniLibs.useLegacyPackaging = true }")
     qualified.build_helper(target)
+    qret=ROOT/"tools/owner-retirement-qa"
+    for name in ("OwnerRetirement.java","QaOwnerHandoff.java"):
+        out=target/DEBUG/name
+        assert not out.exists()
+        shutil.copyfile(qret/name,out)
+    change(target/DEBUG/"QualifiedCreation.java",'n.equals("studio-model-owner-v1")||',
+        'n.equals("studio-model-owner-v1")||n.equals("studio-transfer-retire-permit")||n.equals("studio-transfer-retire-decision")||')
+    for name,fn in (("ExclusiveTransferSlot.java",retirement.admission_slot),
+            ("StudioModelTransfer.kt",retirement.transfer),("StudioModelAdmission.kt",retirement.model_admission)):
+        path=target/MAIN/name
+        path.write_text(fn(path.read_text()))
+
     path=target/MAIN/"WhisperSegRuntime.kt";path.write_text(runtime(path.read_text()))
     path=target/MAIN/"StudioSpeechFiles.kt";path.write_text(speech(path.read_text()))
 def apk(app,tests):
@@ -136,7 +150,7 @@ def apk(app,tests):
             assert fixture not in raw and b"neutral-http-v1 "*128 not in raw,item.filename
     with ZipFile(app) as z:
         definitions,data=dex(z)
-        for n in ("QaNativeLease","QaSqlTerminal","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
+        for n in ("QaNativeLease","QaSqlTerminal","OwnerRetirement","QaOwnerHandoff","QaOrtRunWitness","OwnedFixtureWorker","OwnedFixtureChunks","RollingBanks$NativeLease","WhisperSegRuntime","StudioSpeechFiles"):
             assert ("Lcom/studiosubtitle/"+n+";").encode() in definitions
         for needle in old.all_model_needles(ROOT): assert needle not in data,"live catalog origin in APK"
         assert b"http://127.0.0.1:37372/model" in data and model_pin in data
@@ -149,7 +163,7 @@ def apk(app,tests):
         defs,data=dex(z);assert b"Lcom/studiosubtitle/NativeConsumerJourneyTest;" in defs
         assert all(n.encode() in data for n in CASES)
         for needle in old.all_model_needles(ROOT): assert needle not in data,"live catalog origin in test APK"
-    print("Disposable x86_64 DEX, exact loopback pin, no embedded detector, JNI and five instrumentation entry points verified.",flush=True)
+    print("Disposable x86_64 DEX, exact loopback pin, no embedded detector, JNI and six selected instrumentation entry points verified.",flush=True)
 if __name__=="__main__":
     if sys.argv[1:]==["source"]: source()
     elif len(sys.argv)==3 and sys.argv[1]=="build": prepare(Path(sys.argv[2]))
