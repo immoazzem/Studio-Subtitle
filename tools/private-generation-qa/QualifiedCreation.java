@@ -39,7 +39,7 @@ final class QualifiedCreation {
                 java.util.Arrays.asList("base.owner","base.creation","active","pointer.next","operation","settled",
                     "retire.issuance","retire.ready","retire.intent","retired").contains(n))){
             root=parent.getParent();
-        }else if(d.equals("studio-epoch-banks") && java.util.Arrays.asList("bank0","bank1","page0","page1").contains(n)){
+        }else if(d.equals("studio-epoch-banks") && java.util.Arrays.asList("bank0","bank1","page0","page1","intent","permit").contains(n)){
             root=parent.getParent();
         }else if(n.equals("studio-epoch-enrollment")){
             root=parent;

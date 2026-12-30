@@ -15,6 +15,25 @@ import java.util.UUID;
 final class BankAndroid {
     interface Work {void run(RollingBanks b)throws IOException;}
     interface Stop {void waitForObserver()throws IOException;}
+    interface TerminalWork {void run(RollingBanks b,RepeatFixture.TerminalSource terminal)throws IOException;}
+    static RollingBanks.Pin terminalPin()throws IOException{return new RollingBanks.Pin(OwnedFixturePublication.SIZE,OwnedFixturePublication.NEW);}
+    static RollingBanks.Terminal terminal(RepeatFixture.TerminalSource t,Stop before,Stop after){
+        return new RollingBanks.Terminal(){
+            int pass;
+            public String binding()throws IOException{return t.binding();}
+            public InputStream open()throws IOException{
+                byte[] b=t.bytes();
+                if(++pass!=2||before==null||after==null)return new ByteArrayInputStream(b);
+                return new FilterInputStream(new ByteArrayInputStream(b)){
+                    boolean first=true;
+                    public int read(byte[] target,int off,int len)throws IOException{
+                        if(first)before.waitForObserver();else after.waitForObserver();
+                        first=false;return super.read(target,off,Math.min(4096,len));
+                    }
+                };
+            }
+        };
+    }
     private static final long MAX=98333;
     static byte[] body(int n)throws IOException{
         RollingBanks.require(n>=0&&n<=12,"unknown disposable fixture");int k=n==1||n==3?1:n%4;int[] sizes={24607,57391,98333,48129};
@@ -41,7 +60,8 @@ final class BankAndroid {
         return RollingBanks.digest(("ROLL-ANDROID-ORIGIN-1\n"+original.q.originalJob+"\n"+
                 original.q.original.retiredBinding(original.q.originalJob)+"\n"+original.legacy.read()+"\n").getBytes(StandardCharsets.US_ASCII));
     }
-    static void with(Context ctx,UUID job,Work action)throws IOException{
+    static void with(Context ctx,UUID job,Work action)throws IOException{withTerminal(ctx,job,(b,t)->action.run(b));}
+    static void withTerminal(Context ctx,UUID job,TerminalWork action)throws IOException{
         SlotAction.with(ctx,job,s->{
             // Nothing here repurposes or adopts the earlier two-publication slot.
             RollingBanks.require(s.inspect()==PrivateGenerations.State.RETIRED,"original qualified fixture missing");
@@ -61,7 +81,8 @@ final class BankAndroid {
             };
             // This is only a tiny-namespace free-space precondition, not a hard reservation.
             RollingBanks.require(s.q.space.unit(root)==4096&&s.q.space.free(root)>=(32L<<20)+(1L<<20),"disposable space hold");
-            action.run(new RollingBanks(root,MAX,evidence));
+            RollingBanks.require(s.q.terminal!=null,"missing archived source capability");
+            action.run(new RollingBanks(root,MAX,evidence),s.q.terminal);
             RollingBanks.require(anchor(s).equals(enroll),"original changed");
         });
     }

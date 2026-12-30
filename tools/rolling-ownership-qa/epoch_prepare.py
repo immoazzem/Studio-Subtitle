@@ -6,7 +6,7 @@ Q=Path(__file__).resolve().parent
 ROOT=Q.parents[1]
 sys.path.insert(0,str(ROOT/"tools/private-generation-qa"))
 import repeat_prepare as previous
-REF="refs/heads/qa/rolling-epoch-banks"
+REF="refs/heads/qa/rolling-terminal-intent"
 def main():
     from epoch_preflight import source
     source()

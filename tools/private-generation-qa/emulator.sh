@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$GITHUB_WORKSPACE"
 qa_dir=tools/private-generation-qa
-if [[ "${GITHUB_REF:-}" == "refs/heads/qa/rolling-epoch-banks" ]]; then
+if [[ "${GITHUB_REF:-}" == "refs/heads/qa/rolling-terminal-intent" ]]; then
     qa_dir=tools/rolling-ownership-qa; qa_guard=epoch_preflight.py; qa_journey=epoch_journey.py; qa_timeout=2100
 elif [[ "${GITHUB_REF:-}" == "refs/heads/qa/private-slot-lineage-guard" ]]; then
     qa_guard=slot_preflight.py; qa_journey=slot_journey.py; qa_timeout=1800

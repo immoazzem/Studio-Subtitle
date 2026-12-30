@@ -1,0 +1,63 @@
+name: Explicit terminal-source retry after interrupted bank write
+on:
+  push:
+    branches: ['qa/rolling-terminal-intent']
+    paths:
+      - 'tools/private-generation-qa/**'
+      - 'tools/rolling-ownership-qa/**'
+      - 'core/rolling-ownership/**'
+      - '.github/workflows/rolling-terminal-intent.yml'
+permissions:
+  contents: read
+jobs:
+  android:
+    name: API 35 x86_64 · durable intent, actual process death and explicit terminal retry
+    if: github.event_name == 'push' && github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/rolling-terminal-intent'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 8}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Pinned source, Linux descriptor gates and independent readback controls
+        run: |
+          set -euo pipefail
+          q=tools/private-generation-qa
+          python3 -B tools/rolling-ownership-qa/epoch_preflight.py source
+          bash "$q/host.sh"
+          python3 -B "$q/test_active_reader.py"
+          python3 -B "$q/test_journey.py"
+          python3 -B "$q/test_reader_oracle.py"
+          python3 -B "$q/test_retirement_oracle.py"
+          python3 -B "$q/test_retire.py"
+          python3 -B "$q/test_repeat.py"
+          python3 -B "$q/test_repeat_oracle.py"
+          python3 -B "$q/test_repeat_witness.py"
+          python3 -B "$q/test_inventory_quote.py"
+          python3 -B "$q/test_slot_lineage.py"
+          python3 -B "$q/test_linkfree.py"
+          python3 -B "$q/test_stage_trace.py"
+          python3 -B "$q/test_failure_readback.py"
+          python3 -B tools/model-pipeline-owned-qa/test_supervise.py
+          bash "$q/reader_local.sh"
+          python3 -B tools/rolling-ownership-qa/test_banks.py
+          python3 -B tools/rolling-ownership-qa/test_fences.py
+          python3 -B tools/rolling-ownership-qa/test_epoch_oracle.py
+          python3 -B tools/rolling-ownership-qa/test_intents.py
+      - name: Build disposable debug and test APKs only
+        run: |
+          set -euo pipefail
+          q="$GITHUB_WORKSPACE/tools/rolling-ownership-qa"
+          python3 -B "$q/epoch_prepare.py" "$RUNNER_TEMP/studio-pipeline-disposable"
+          cd "$RUNNER_TEMP/studio-pipeline-disposable"
+          bash gradlew --no-daemon -PskipNative -PfidelityQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+          app=app/build/outputs/apk/debug/app-debug.apk
+          tests=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          python3 -B "$q/epoch_preflight.py" apk "$app" "$tests"
+          cp "$app" "$RUNNER_TEMP/private-generation-debug.apk"
+          cp "$tests" "$RUNNER_TEMP/private-generation-test.apk"
+      - name: Actual Pipeline foundation, durable pre-write intent, literal dirty-stage SIGKILL and explicit retry
+        run: bash tools/private-generation-qa/emulator.sh

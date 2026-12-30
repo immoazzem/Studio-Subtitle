@@ -870,20 +870,65 @@ class PipelineOwnedJourneyTest {
     }
     @Test fun epochBanksInterrupted() {
         setup();ensureFreshPid();launcher();generationState("QA fixture settled")
-        BankAndroid.with(ctx,UUID.fromString(publicationGeneration())) { b ->
+        BankAndroid.withTerminal(ctx,UUID.fromString(publicationGeneration())) { b, tsource ->
             val t=b.inspect()
             assertEquals(6L,t.epoch)
-            b.advance(t.key,BankAndroid.pin(7),BankAndroid.partial(7) { readerBarrier("epoch-bank-dirty",true) })
+            // This source is the original completed SQLite job, not the synthetic epoch-7 data.
+            b.advanceTerminal(t.key,BankAndroid.terminalPin(),BankAndroid.terminal(tsource,
+                { readerBarrier("epoch-bank-intent") }, { readerBarrier("epoch-bank-dirty",true) }))
             fail("Driver failed to kill the writer")
         }
     }
     @Test fun epochBanksColdHold() {
-        setup();ensureFreshPid();launcher();generationState("QA fixture settled")
-        BankAndroid.with(ctx,UUID.fromString(publicationGeneration())) { b ->
+        setup();ensureFreshPid();assertTrue(pref.edit().putBoolean("qa_epoch_retry_control",true).commit());launcher();generationState("QA fixture settled")
+        text("Retry interrupted fixture")
+        assertFalse(visible("Interrupted fixture recovered") || visible("Retrying interrupted fixture"))
+        BankAndroid.withTerminal(ctx,UUID.fromString(publicationGeneration())) { b, tsource ->
             mustHoldBank("") { b.inspect() }
             mustHoldBank("") { b.open().use { } }
             mustHoldBank("never adopt") { b.fresh(BankAndroid.pin(0),BankAndroid.source(0)) }
+            val ticket=b.pending()
+            assertTrue(ticket.matches(Regex("[a-f0-9]{64}")))
+            // Test-only read of the previous page: even its exact ticket cannot make ordinary
+            // Advance act as Retry. No ticket supplied by the outside observer.
+            val active=RollingBanks.digest(File(ctx.noBackupFilesDir,"studio-epoch-banks/page0").readBytes())
+            mustHoldBank("") { b.advanceTerminal(active,BankAndroid.terminalPin(),BankAndroid.terminal(tsource,null,null)) }
+            mustHoldBank("") { b.advance(active,BankAndroid.pin(1),BankAndroid.source(1)) }
+            mustHoldBank("") { b.retry("0".repeat(64),BankAndroid.terminalPin(),BankAndroid.terminal(tsource,null,null)) }
+            mustHoldBank("") { b.retry(ticket,BankAndroid.pin(1),BankAndroid.terminal(tsource,null,null)) }
+            assertEquals(ticket,b.pending())
         }
         assertLegacyUntouched();readerBarrier("epoch-bank-held")
+    }
+    @Test fun epochBanksExplicitRetry() {
+        setup();ensureFreshPid();assertTrue(pref.edit().putBoolean("qa_epoch_retry_control",true).commit());launcher();generationState("QA fixture settled")
+        val g=UUID.fromString(publicationGeneration())
+        var exact:String?=null
+        BankAndroid.withTerminal(ctx,g) { b, _ -> exact=b.pending() }
+        text("Retry interrupted fixture")
+        readerBarrier("epoch-bank-retry-ready")
+        tap("Retry interrupted fixture")
+        waitFor("explicit Retry UI outcome",60_000) { visible("Interrupted fixture recovered") || visible("Interrupted fixture retry held") }
+        assertTrue("The actual Retry control must report success",visible("Interrupted fixture recovered"))
+        BankAndroid.withTerminal(ctx,g) { b, tsource ->
+            val retry=b.inspect()
+            assertEquals(7L,retry.epoch)
+            b.open().use { r ->
+                assertEquals(retry.key,r.ticket.key)
+                assertArrayEquals(tsource.bytes(),r.bytes.readBytes())
+            }
+            mustHoldBank("") { b.retry(requireNotNull(exact),BankAndroid.terminalPin(),BankAndroid.terminal(tsource,null,null)) }
+        }
+        assertLegacyUntouched();readerBarrier("epoch-bank-retried")
+    }
+    @Test fun epochBanksColdRecovered() {
+        setup();ensureFreshPid();launcher();generationState("QA fixture settled")
+        BankAndroid.withTerminal(ctx,UUID.fromString(publicationGeneration())) { b, tsource ->
+            b.open().use { r ->
+                assertEquals(7L,r.ticket.epoch)
+                assertArrayEquals(tsource.bytes(),r.bytes.readBytes())
+            }
+        }
+        assertLegacyUntouched();readerBarrier("epoch-bank-recovered-cold")
     }
 }

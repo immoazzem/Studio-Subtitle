@@ -31,6 +31,9 @@ final class RepeatFixture {
             this.minimum=quote.minimum;this.usable=usable;this.unit=quote.unit;
         }
     }
+    // Only the fixture adapter can supply this capability, while it owns the original job lease.
+    interface TerminalSource { String binding() throws IOException; byte[] bytes() throws IOException; }
+    TerminalSource terminal;
     RepeatTrace trace=RepeatTrace.NONE;
     PrivateGenerations.Check outsideStage; // optional disposable observer barrier, never an authority
     final Path root; final UUID originalJob;final PrivateGenerations original;

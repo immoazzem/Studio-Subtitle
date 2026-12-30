@@ -33,6 +33,36 @@ internal class QaRetireAction(private val ctx: Context, private val prefs: Share
     val busy = MutableStateFlow(false)
     private val arm = File(ctx.filesDir,"qa-retire-arm").toPath()
 
+    // Disposable debug-only UI flag merely chooses the panel. All authority comes from
+    // the selected canonical archived job and the independently verified durable intent.
+    fun retryEnabled() = prefs.getBoolean("qa_epoch_retry_control",false)
+    val retryOutcome = MutableStateFlow("")
+    @Synchronized
+    fun retryTap() {
+        if (busy.value || !retryEnabled() || retryOutcome.value == "Interrupted fixture recovered") return
+        busy.value = true
+        retryOutcome.value = "Retrying interrupted fixture"
+        scope.launch {
+            try {
+                check(Application.getProcessName() == ctx.applicationInfo.processName)
+                OwnedFixtureWorker.requireSupported(android.os.Build.VERSION.SDK_INT)
+                check(retryEnabled() && prefs.all["selected"] == true)
+                val raw = prefs.getString("generation",null) ?: error("no registered transfer")
+                val g = UUID.fromString(raw)
+                check(g.toString()==raw)
+                BankAndroid.withTerminal(ctx,g) { bank,source ->
+                    val exact = bank.pending()
+                    val recovered = bank.retry(exact,BankAndroid.terminalPin(),BankAndroid.terminal(source,null,null))
+                    check(bank.inspect().key==recovered.key)
+                }
+                retryOutcome.value = "Interrupted fixture recovered"
+            } catch (e: Exception) {
+                Log.i("QaEpochRetry","REFUSED "+e.javaClass.simpleName+" "+(e.message ?: "").take(120))
+                retryOutcome.value = "Interrupted fixture retry held"
+            } finally { busy.value = false }
+        }
+    }
+
     private val slot = SlotAction(ctx, prefs)
     val slotIndex = MutableStateFlow(0)
     fun slotEnabled() = slot.enabled()
@@ -147,7 +177,11 @@ internal class QaRetireAction(private val ctx: Context, private val prefs: Share
 @Composable
 internal fun QaRetireControl(action: QaRetireAction) {
     val working by action.busy.collectAsState()
-    if (action.slotEnabled()) {
+    if (action.retryEnabled()) {
+        val result by action.retryOutcome.collectAsState()
+        if (result.isNotEmpty()) Text(result)
+        Button(onClick=action::retryTap,enabled=!working && result!="Interrupted fixture recovered") { Text("Retry interrupted fixture") }
+    } else if (action.slotEnabled()) {
         val i by action.slotIndex.collectAsState()
         Button(onClick=action::slotTap,enabled=!working && i < SlotAction.LABELS.size) { Text(SlotAction.label(i)) }
     } else if (action.repeatEnabled()) {

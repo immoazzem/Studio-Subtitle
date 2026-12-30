@@ -42,7 +42,7 @@ class Banks(unittest.TestCase):
     def stable(self):return (snap(self.d),snap(self.seal),self.originals())
     def held(self,op,*args):
         before=self.stable();result=self.call(op,*args,ok=False);self.assertEqual(before,self.stable());return result
-    def test_each_epoch_reuses_only_one_owned_bank_and_five_inodes_remain_constant(self):
+    def test_each_epoch_reuses_only_one_owned_bank_and_seven_inodes_remain_constant(self):
         if not (ROOT/"core/rolling-ownership/RollingBanks.java").exists():
             # Prior grammar cannot advance its two issued pins to an arbitrary next pin.
             sys.path.insert(0,str(ROOT/"tools/private-generation-qa"))
@@ -53,7 +53,7 @@ class Banks(unittest.TestCase):
             self.assertNotIn("no new rolling transition",old.action("third",ok=False),"prior slot has no general rollover")
             return
         active=self.call("fresh");self.assertEqual(self.call("read"),"0 "+hashlib.sha256(body(0)).hexdigest())
-        names={"bank0","bank1","page0","page1","readers"};files=lambda:{x.name:x.stat().st_ino for x in self.d.iterdir()}
+        names={"bank0","bank1","page0","page1","readers","intent","permit"};files=lambda:{x.name:x.stat().st_ino for x in self.d.iterdir()}
         ids=files();self.assertEqual(set(ids),names);anchor=snap(self.seal);peak=0
         history=[]
         for n in range(1,13):
@@ -62,9 +62,9 @@ class Banks(unittest.TestCase):
             self.assertNotEqual(active,old);self.assertEqual(self.d.joinpath(f"bank{n%2}").read_bytes(),body(n))
             self.assertEqual(snap(self.d/f"bank{sel}"),before);self.assertEqual(self.call("read"),f"{n} "+hashlib.sha256(body(n)).hexdigest())
             self.assertEqual(self.call("inspect"),active);self.assertEqual(ids,files());self.assertEqual(anchor,snap(self.seal))
-            logical=sum(x.stat().st_size for x in self.d.iterdir());self.assertLessEqual(logical,2*98333+2*512);peak=max(peak,logical)
+            logical=sum(x.stat().st_size for x in self.d.iterdir());self.assertLessEqual(logical,2*98333+4*512);peak=max(peak,logical)
             if n>1:self.held("next",history[n-2],n+1)
-        self.assertEqual(self.originals(),self.fixed);print("LINUX_BANKS epochs=12 permanent_entries=5 peak_logical_inside="+str(peak),flush=True)
+        self.assertEqual(self.originals(),self.fixed);print("LINUX_BANKS epochs=12 permanent_entries=7 peak_logical_inside="+str(peak),flush=True)
     def test_separate_reader_blocks_writer_and_close_does_not_reclaim(self):
         t=self.call("fresh");p=self.blocked("reader");self.assertIn("busy",self.held("next",t,1))
         before=self.stable();p.stdin.write("x");p.stdin.flush();out,err=p.communicate(timeout=15);self.assertEqual(p.returncode,0,(out,err))
@@ -78,6 +78,10 @@ class Banks(unittest.TestCase):
     def test_kill_during_reuse_preserves_selected_and_holds_on_two_cold_reopens(self):
         t=self.call("fresh");t=self.call("next",t,1);old=snap(self.d/"bank1");p=self.blocked("partial",t,2)
         p.kill();self.assertEqual(p.wait(5),-9);self.assertNotEqual((self.d/"bank0").read_bytes(),body(0))
+        for n in ("intent","permit"):
+            self.assertTrue((self.d/n).is_file(), f"missing durable {n} before overwrite")
+            self.assertGreater((self.d/n).stat().st_size,0)
+            self.assertLessEqual((self.d/n).stat().st_size,512)
         self.assertEqual(snap(self.d/"bank1"),old);self.assertEqual(self.originals(),self.fixed)
         for _ in range(2): self.held("inspect");self.held("next",t,2)
     def test_kill_after_durable_commit_does_not_advance_again_on_two_cold_reopens(self):

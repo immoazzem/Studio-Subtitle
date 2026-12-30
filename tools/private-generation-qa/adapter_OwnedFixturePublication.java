@@ -287,6 +287,30 @@ final class OwnedFixturePublication {
                 RepeatFixture q=new RepeatFixture(root,g,base,new PrivateGenerations.Pin(SIZE,NEW),
                     OwnedFixturePublication::creationStamp,QualifiedCreation::stable,new LegacyAndroid(),new RepeatAndroidSpace(),
                     Arrays.asList(root.resolve(DIR),root.resolve(LEGACY_DIR),receipt,j.dir,admission));
+                // A repeatable source under the actual archived terminal writer lease. Never
+                // manufacture these bytes from the HTTP fixture or accept a caller path.
+                Path sql=j.dir.resolve(OwnedFixtureChunks.NAME);
+                String sqliteStamp=QualifiedCreation.stable(sql);
+                q.terminal=new RepeatFixture.TerminalSource(){
+                    public String binding()throws IOException{
+                        require(before.equals(base.retiredBinding(g))&&sqliteStamp.equals(QualifiedCreation.stable(sql)),"terminal source changed");
+                        return BoundModelJob.digest(("ROLL-ANDROID-TERMINAL-1\n"+g+"\n"+before+"\n"+sqliteStamp+"\n"+SIZE+"\n"+NEW+"\n").getBytes(StandardCharsets.US_ASCII));
+                    }
+                    public byte[] bytes()throws IOException{
+                        String expected=binding();byte[] bytes=new byte[SIZE];int[] written={0};
+                        OwnedFixtureChunks.copyTerminal(j,g,OwnedFixtureWorker.SPEC,new OutputStream(){
+                            @Override public void write(int b)throws IOException{
+                                require(written[0]<bytes.length,"terminal source exceeds fixture cap");bytes[written[0]++]=(byte)b;
+                            }
+                            @Override public void write(byte[] b,int o,int n)throws IOException{
+                                require(n>=0&&n<=bytes.length-written[0],"terminal source exceeds fixture cap");
+                                System.arraycopy(b,o,bytes,written[0],n);written[0]+=n;
+                            }
+                        });
+                        require(written[0]==SIZE&&NEW.equals(BoundModelJob.digest(bytes))&&expected.equals(binding()),"terminal source changed or incomplete");
+                        return bytes;
+                    }
+                };
                 q.trace=trace;action.run(q);
                 require(before.equals(base.retiredBinding(g)),"original retired context changed");
                 OwnedFixtureChunks.closed(j,g,OwnedFixtureWorker.SPEC,true);
