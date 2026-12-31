@@ -1,0 +1,53 @@
+name: TinyASR restore transaction (host)
+on:
+  push:
+    branches: ['qa/tinyasr-restore-transaction-host']
+    paths: ['tools/tinyasr-qa/restore/**', '.github/workflows/tinyasr-restore-transaction-host.yml']
+permissions:
+  contents: read
+jobs:
+  restore:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-restore-transaction-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Verify app tree and prepare only the disposable fixture pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = b7080decb47428da3ac9eac8d48ae784c11923ae
+          dir="$RUNNER_TEMP/restore-host"
+          mkdir "$dir"
+          git archive HEAD | tar -x -C "$dir"
+          cd "$dir"
+          python3 -B tools/tinyasr-qa/restore/prepare.py
+          diff -qr "$GITHUB_WORKSPACE/app/src/main" app/src/main > "$RUNNER_TEMP/restore-deltas" || test "$?" = 1
+          cat "$RUNNER_TEMP/restore-deltas"
+          test "$(wc -l < "$RUNNER_TEMP/restore-deltas")" -eq 1
+          grep -q '/StudioTinyAsrModels.kt differ$' "$RUNNER_TEMP/restore-deltas"
+      - name: Run the actual restore service against six host transaction cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/restore-host"
+          bash gradlew -PskipNative --no-daemon :app:testDebugUnitTest --tests 'com.studiosubtitle.RestoreTransactionHostTest'
+      - name: Count and identify exact executed host cases
+        shell: bash
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/restore-host"
+          python3 - <<'PY'
+          from xml.etree.ElementTree import parse
+          root=parse("app/build/test-results/testDebugUnitTest/TEST-com.studiosubtitle.RestoreTransactionHostTest.xml").getroot()
+          counts={k:int(root.attrib[k]) for k in ("tests","failures","errors","skipped")}
+          print("RESTORE_HOST_COUNTS", counts)
+          for case in root.findall("testcase"):
+              print(case.get("name"), case.get("time"), "PASS" if not list(case) else [e.tag for e in case])
+          assert counts==dict(tests=6,failures=0,errors=0,skipped=0),counts
+          PY
