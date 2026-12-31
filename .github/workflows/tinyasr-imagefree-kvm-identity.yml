@@ -1,0 +1,107 @@
+name: TinyASR image-free KVM launch identity
+on:
+  push:
+    branches: ['qa/tinyasr-imagefree-kvm-identity']
+    paths: ['.github/workflows/tinyasr-imagefree-kvm-identity.yml']
+permissions:
+  contents: read
+jobs:
+  accel:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-imagefree-kvm-identity'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 2}
+      - name: Verify source and selectable tool scope
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = '9f64a47a5b8660667c5022bed163b6398b3bd0be'
+          test "$(git rev-parse HEAD:app)" = 'b7080decb47428da3ac9eac8d48ae784c11923ae'
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/tinyasr-imagefree-kvm-identity.yml'
+          echo "SOURCE head=$GITHUB_SHA parent=$(git rev-parse HEAD^) app=$(git rev-parse HEAD:app) host=$ImageOS/$ImageVersion kernel=$(uname -r)"
+      - name: Check official tool selection before any image or boot
+        run: |
+          set -euo pipefail
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          test -x "$manager"
+          # Same official tools request as the earlier job, deliberately excluding all platforms and system images.
+          timeout 240 "$manager" --sdk_root="$ANDROID_HOME" --install emulator platform-tools > "$RUNNER_TEMP/tool-install.log" 2>&1 || {
+            python3 -B tools/tinyasr-qa/boot/excerpt.py "$RUNNER_TEMP/tool-install.log"; exit 1;
+          }
+      - name: Install only the named runtime and mandatory dependencies from signed Ubuntu sources
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$ID:$VERSION_CODENAME:$(dpkg --print-architecture)" = ubuntu:noble:amd64
+          key=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -r "$key"
+          work="$(mktemp -d /tmp/tinyasr-pulse.XXXXXXXX)"
+          for suite in noble noble-updates noble-security; do
+            host=archive.ubuntu.com; if [[ "$suite" = noble-security ]]; then host=security.ubuntu.com; fi
+            printf 'deb [arch=amd64 signed-by=%s] https://%s/ubuntu %s main\n' "$key" "$host" "$suite"
+          done > "$work/ubuntu.list"
+          aptopts=(-o "Dir::Etc::sourcelist=$work/ubuntu.list" -o 'Dir::Etc::sourceparts=-' -o 'Acquire::AllowInsecureRepositories=false' -o 'APT::Get::AllowUnauthenticated=false')
+          dpkg-query -W -f='before=${db:Status-Abbrev} ${Package} ${Version}\n' libpulse0:amd64 || :
+          sudo timeout 150 apt-get "${aptopts[@]}" -o APT::Update::Error-Mode=any update -qq
+          apt-cache "${aptopts[@]}" policy libpulse0:amd64
+          sudo env DEBIAN_FRONTEND=noninteractive timeout 150 apt-get "${aptopts[@]}" -y --no-install-recommends --no-remove install libpulse0:amd64
+          dpkg-query -W -f='after=${db:Status-Abbrev} ${Package}:${Architecture} ${Version}\n' libpulse0:amd64
+          file="$(dpkg-query -L libpulse0:amd64 | grep -xE '/(usr/)?lib/x86_64-linux-gnu/libpulse\.so\.0')"
+          test -f "$file"
+          dpkg-query -S "$file" | grep -F 'libpulse0:amd64:'
+          dpkg-query -S "$(readlink -f "$file")" | grep -F 'libpulse0:amd64:'
+          readelf -d "$(readlink -f "$file")" | grep -F '(SONAME)' | grep -F '[libpulse.so.0]'
+      - name: Compare direct access with actual non-root launch identity before any image
+        run: |
+          set -euo pipefail
+          uid="$(id -u)"; gid="$(id -g)"
+          [[ "$uid" != 0 && -c /dev/kvm ]]
+          fmt='%d:%i:%u:%g:%a'
+          before="$(stat -c "$fmt" /dev/kvm)"
+          trap 'after="$(stat -c "$fmt" /dev/kvm)"; echo "NODE before=$before after=$after"; [[ "$before" == "$after" ]] || exit 1' EXIT
+          cat > "$RUNNER_TEMP/kvm-identity-probe.py" <<'PY'
+          import errno, fcntl, os, pathlib, stat, subprocess, sys
+          stage, uid, gid, sdk = sys.argv[1:]
+          node = '/dev/kvm'
+          s = os.stat(node)
+          r, w = (os.access(node, bit) for bit in (os.R_OK, os.W_OK))
+          print(f'IDENTITY {stage} uid={os.getresuid()} gid={os.getresgid()} groups={os.getgroups()} node={s.st_uid}:{s.st_gid}:{stat.S_IMODE(s.st_mode):04o} char={stat.S_ISCHR(s.st_mode)} r={r} w={w}', flush=True)
+          if os.getresuid() != (int(uid),)*3 or int(uid) == 0 or os.getresgid() != (int(gid),)*3 or not stat.S_ISCHR(s.st_mode):
+              sys.exit('unexpected launch identity or device')
+          try:
+              fd = os.open(node, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+          except OSError as e:
+              print(f'OPEN {stage} errno={e.errno} name={errno.errorcode.get(e.errno)}',flush=True)
+              sys.exit(77 if stage == 'direct' and e.errno in (errno.EACCES,errno.EPERM) and not (r and w) else 1)
+          try:
+              version = fcntl.ioctl(fd, 0xAE00, 0) # linux/kvm.h KVM_GET_API_VERSION
+          finally:
+              os.close(fd)
+          print(f'OPEN {stage} O_RDWR ok api={version}',flush=True)
+          if version != 12 or not (r and w): sys.exit('unexpected KVM API/access')
+          cmds = [('emu-version', 'emulator/emulator', '-version'), ('accel-check', 'emulator/emulator','-accel-check'), ('adb-version','platform-tools/adb','version')]
+          passed = True
+          for label, rel, switch in cmds:
+              p = subprocess.run(['timeout','-k','2','20',str(pathlib.Path(sdk)/rel),switch],stdin=subprocess.DEVNULL,capture_output=True)
+              print(f'COMMAND {stage} {label} exit={p.returncode}',flush=True)
+              for name, buf in [('stdout',p.stdout),('stderr',p.stderr)]:
+                  print(f'{label} {name} bytes={len(buf)} {buf[:2048].decode("utf-8","replace").strip()!r}',flush=True)
+              data = (p.stdout+b'\n'+p.stderr).lower()
+              expected = {'emu-version': b'android emulator version', 'adb-version': b'android debug bridge version', 'accel-check': b'is installed and usable'}
+              passed &= p.returncode == 0 and expected[label] in data and (label != 'accel-check' or b'kvm' in data)
+          sys.exit(0 if passed else 1)
+          PY
+          probe="$RUNNER_TEMP/kvm-identity-probe.py"
+          rc=0; timeout -k 2 75 python3 -B "$probe" direct "$uid" "$gid" "$ANDROID_HOME" || rc=$?
+          if [[ "$rc" == 77 ]]; then
+            test "$(stat -c %G /dev/kvm)" = kvm || { echo "::error::Blocked: device group is not kvm"; exit 1; }
+            echo "ROUTE same-user-primary-kvm"
+            timeout -k 2 75 sudo -n -u "$(id -un)" -g kvm -- python3 -B "$probe" same-user-primary-kvm "$uid" "$(stat -c %g /dev/kvm)" "$ANDROID_HOME" || { echo "::error::Effective group route failed; stopped before any image"; exit 1; }
+          elif [[ "$rc" != 0 ]]; then
+            echo "::error::Direct probe returned $rc; stopped before any image"; exit 1
+          else
+            echo "ROUTE direct (no group change necessary)"
+          fi
+          echo "PASS image-free; no change to KVM node, accounts, or groups; no AVD, boot, model, or APK"
