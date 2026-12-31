@@ -1,0 +1,11 @@
+{
+  global:
+    Java_com_studiosubtitle_StudioTinyAsrNative_open;
+    Java_com_studiosubtitle_StudioTinyAsrNative_newFile;
+    Java_com_studiosubtitle_StudioTinyAsrNative_push;
+    Java_com_studiosubtitle_StudioTinyAsrNative_next;
+    Java_com_studiosubtitle_StudioTinyAsrNative_finish;
+    Java_com_studiosubtitle_StudioTinyAsrNative_closeFile;
+    Java_com_studiosubtitle_StudioTinyAsrNative_closeModel;
+  local: *;
+};

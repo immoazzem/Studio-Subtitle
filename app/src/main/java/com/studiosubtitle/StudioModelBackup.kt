@@ -23,6 +23,7 @@ internal class StudioModelBackup(private val context: Context, private val store
         if (!StudioModels.isReady(store.modelLocations(listOf(model)), model)) return@mapNotNull null
         val label = when (model) {
             StudioModels.vad -> "FireRed speech detector"
+            StudioTinyAsrModels.vad -> "TinyASR · Silero VAD"
             StudioModels.whisperSeg -> "WhisperSeg speech detector"
             StudioModels.japaneseAligner -> "Japanese forced alignment"
             StudioModels.whisperTimer -> "Whisper Small timing model"

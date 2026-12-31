@@ -27,14 +27,23 @@ enum class StudioPreset(
     ChronosAnimeQ5("ChronosJAV · Anime-Whisper", "Q5 · Japanese ASR", NativeRecipe.ChronosAnime, animeModel()),
     ChronosAnimeWhisperSeg("ChronosJAV · Anime-Whisper + WhisperSeg", "Q5 · Japanese ASR", NativeRecipe.ChronosAnime, animeModel(), true),
     ChronosQwenQ4("ChronosJAV · Qwen3-ASR 1.7B", "Q4_K · Japanese ASR", NativeRecipe.ChronosQwen, qwenModel()),
-    ChronosQwenWhisperSeg("ChronosJAV · Qwen3-ASR + WhisperSeg", "Q4_K · Japanese ASR", NativeRecipe.ChronosQwen, qwenModel(), true);
+    ChronosQwenWhisperSeg("ChronosJAV · Qwen3-ASR + WhisperSeg", "Q4_K · Japanese ASR", NativeRecipe.ChronosQwen, qwenModel(), true),
+    TinyAsrJapanese("TinyASR · Japanese", "INT4 · Zipformer", NativeRecipe.TinyAsrJapanese, StudioTinyAsrModels.japanese);
 
-    val detector: StudioModels.Model get() = if (usesWhisperSeg) StudioModels.whisperSeg else StudioModels.vad
-    val detectorLabel: String get() = if (usesWhisperSeg) "WhisperSeg" else "FireRedVAD"
+    val detector: StudioModels.Model get() = when {
+        this == TinyAsrJapanese -> StudioTinyAsrModels.vad
+        usesWhisperSeg -> StudioModels.whisperSeg
+        else -> StudioModels.vad
+    }
+    val detectorLabel: String get() = when {
+        this == TinyAsrJapanese -> "Silero VAD"
+        usesWhisperSeg -> "WhisperSeg"
+        else -> "FireRedVAD"
+    }
     val required: List<StudioModels.Model> get() = listOf(model, detector)
     val sizeMb: Long get() = (model.bytes + 500000L) / 1000000L
     companion object {
-        val allFiles: List<StudioModels.Model> get() = (entries.map { it.model } + listOf(StudioModels.vad, StudioModels.whisperSeg, StudioModels.japaneseAligner, StudioModels.whisperTimer)).distinctBy { it.name }
+        val allFiles: List<StudioModels.Model> get() = (entries.map { it.model } + entries.map { it.detector } + listOf(StudioModels.japaneseAligner, StudioModels.whisperTimer)).distinctBy { it.name }
     }
 }
 

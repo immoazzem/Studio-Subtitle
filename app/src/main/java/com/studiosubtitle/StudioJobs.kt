@@ -526,7 +526,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private fun missingModelFiles(state: StudioState): List<StudioModels.Model> {
         val presets = listOfNotNull(state.preset, state.secondPreset).distinct()
         val speech = presets.flatMap { preset ->
-            if (preset.usesWhisperSeg) preset.required.filterNot { model ->
+            if (preset.usesWhisperSeg || preset == StudioPreset.TinyAsrJapanese) preset.required.filterNot { model ->
                 StudioModels.isReady(store.modelLocations(listOf(model)), model)
             } else if (StudioModels.available(store.modelLocations(preset.required), preset.required)) emptyList()
             else preset.required
@@ -933,6 +933,20 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             val readyDir = store.modelLocations(if (preset.usesWhisperSeg) listOf(preset.model) else preset.required)
             val pass = if (passes.size == 2) " · Pass " + (index + 1) + " of 2" else ""
             progress("Preparing speech engine" + pass, null)
+            if (preset.recipe == NativeRecipe.TinyAsrJapanese) {
+                val modelPin = StudioTinyAsrModels.japanese
+                val vadPin = StudioTinyAsrModels.vad
+                val cues = StudioTinyAsr.transcribe(out,
+                    File(store.modelLocations(listOf(modelPin)), modelPin.name),
+                    File(store.modelLocations(listOf(vadPin)), vadPin.name),
+                    File(ctx.cacheDir, "studio-tinyasr"), check,
+                    { label, fraction -> progress(label + pass, fraction) },
+                    { newCues -> if (index == 0) _state.update { current ->
+                        current.copy(liveTranscript = current.liveTranscript?.append(newCues))
+                    } })
+                if (index == 0) rawFirst = cues
+                return cues
+            }
             var previousPhase: NativeSpeechPhase? = null
             var part = ""
             var lastFraction: Float? = null

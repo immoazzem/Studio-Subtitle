@@ -38,8 +38,10 @@ internal class StudioDebugLog(context: Context) {
         start = SystemClock.elapsedRealtime()
         currentStage = null
         events.clear()
-        val second = settings.secondPreset?.let { " / " + it.label + " (" + settings.secondSensitivity.name + ")" } ?: ""
-        title = base() + "Job: $kind\nPasses: " + settings.preset.label + " (" + settings.sensitivity.name + ")" + second + "\n"
+        fun detail(p: StudioPreset, sensitivity: NativeSensitivity): String =
+            if (p == StudioPreset.TinyAsrJapanese) p.detectorLabel else sensitivity.name
+        val second = settings.secondPreset?.let { " / " + it.label + " (" + detail(it, settings.secondSensitivity) + ")" } ?: ""
+        title = base() + "Job: $kind\nPasses: " + settings.preset.label + " (" + detail(settings.preset, settings.sensitivity) + ")" + second + "\n"
         if (settings.preset.recipe.isChronos || settings.secondPreset?.recipe?.isChronos == true) {
             title += if (settings.chronosAlign) "ChronosJAV timing: wav2vec2-ja with VAD fallback\n" else "ChronosJAV timing: VAD-only\n"
         }

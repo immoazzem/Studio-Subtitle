@@ -7,6 +7,12 @@ plugins {
 }
 
 val skipNative = providers.gradleProperty("skipNative").isPresent
+// Disposable x86_64 TinyASR-only APKs use the bridge built explicitly by the QA
+// script. Shipping builds remain ARM64 and build all native engines normally.
+val tinyAsrQaEmulator = providers.gradleProperty("tinyAsrQaEmulator").isPresent
+require(!tinyAsrQaEmulator || skipNative) { "TinyASR emulator packaging requires -PskipNative." }
+val tinyAsrJniDir = layout.buildDirectory.dir("generated/studio-tinyasr-jni")
+val tinyAsrBuildDir = layout.buildDirectory.dir("intermediates/studio-tinyasr-native")
 val translatorJniDir = layout.buildDirectory.dir("generated/studio-translator-jni")
 val translatorBuildDir = layout.buildDirectory.dir("intermediates/studio-translator-cmake")
 val classicCt2JniDir = layout.buildDirectory.dir("generated/studio-classic-ct2-jni")
@@ -23,7 +29,8 @@ android {
         targetSdk = 35
         versionCode = 14
         versionName = "0.1.13"
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += if (tinyAsrQaEmulator) "x86_64" else "arm64-v8a" }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild { cmake {
             arguments += listOf("-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
         } }
@@ -31,6 +38,7 @@ android {
     buildTypes {
         getByName("debug") { versionNameSuffix = "-debug" }
     }
+    if (!skipNative || tinyAsrQaEmulator) sourceSets.getByName("main").jniLibs.srcDir(tinyAsrJniDir)
     if (!skipNative) {
         sourceSets.getByName("main").jniLibs.srcDir(translatorJniDir)
         sourceSets.getByName("main").jniLibs.srcDir(classicCt2JniDir)
@@ -76,7 +84,22 @@ if (!skipNative) {
                 classicCt2BuildDir.get().asFile.absolutePath, classicCt2JniDir.get().asFile.absolutePath)
         }
     }
-    tasks.named("preBuild") { dependsOn(buildTranslator, buildClassicCt2) }
+    val buildTinyAsr by tasks.registering(Exec::class) {
+        group = "build"
+        description = "Cross-build the pinned Japanese TinyASR v10 bridge (no model weights)"
+        val script = rootProject.file("scripts/build-android-tinyasr.sh")
+        inputs.file(script)
+        inputs.file(rootProject.file("scripts/prepare-tinyasr.sh"))
+        inputs.dir(layout.projectDirectory.dir("src/main/cpp/tinyasr"))
+        inputs.property("tinyAsrNdk", studioNdkVersion)
+        outputs.file(tinyAsrJniDir.map { it.file("arm64-v8a/libstudiosubtitle_tinyasr.so") })
+        doFirst {
+            val sdk = sdkPath.orNull?.takeIf { it.isNotBlank() } ?: error("Set ANDROID_HOME or sdk.dir in local.properties.")
+            commandLine("bash", script.absolutePath, sdk, studioNdkVersion,
+                tinyAsrBuildDir.get().asFile.absolutePath, tinyAsrJniDir.get().asFile.absolutePath, "arm64-v8a")
+        }
+    }
+    tasks.named("preBuild") { dependsOn(buildTranslator, buildClassicCt2, buildTinyAsr) }
 }
 
 dependencies {
@@ -88,4 +111,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:core:1.6.1")
 }

@@ -94,6 +94,8 @@ internal class StudioModelTransfer(private val context: Context, private val dir
     private fun label(model: StudioModels.Model) =
         when (model) {
             StudioModels.vad -> "FireRed speech detector"
+            StudioTinyAsrModels.japanese -> "TinyASR Japanese model"
+            StudioTinyAsrModels.vad -> "TinyASR Silero speech detector"
             StudioTranslationModel.file -> "English translation model"
             else -> model.name.removeSuffix(".bin")
         }

@@ -7,13 +7,18 @@ import org.junit.Test
 
 class StudioPresetTest {
     @Test fun nativeRoutesUseOnlyTheirOwnPinnedWeights() {
-        assertEquals(13, StudioPreset.entries.size)
-        assertEquals(6, StudioPreset.entries.map { it.recipe }.toSet().size)
-        assertEquals(14, StudioPreset.allFiles.size)
+        assertEquals(14, StudioPreset.entries.size)
+        assertEquals(7, StudioPreset.entries.map { it.recipe }.toSet().size)
+        assertEquals(16, StudioPreset.allFiles.size)
         StudioPreset.entries.forEach { preset ->
             assertTrue(preset.model.name in preset.recipe.modelFiles)
             assertTrue(preset.model.sha.matches(Regex("[a-f0-9]{64}")))
-            assertTrue(preset.required.contains(if (preset.usesWhisperSeg) StudioModels.whisperSeg else StudioModels.vad))
+            val expectedDetector = when {
+                preset == StudioPreset.TinyAsrJapanese -> StudioTinyAsrModels.vad
+                preset.usesWhisperSeg -> StudioModels.whisperSeg
+                else -> StudioModels.vad
+            }
+            assertEquals(listOf(preset.model, expectedDetector), preset.required)
         }
         assertEquals("whisper-turbo-q8.bin", StudioPreset.TurboQ8.model.name)
         assertEquals(StudioPreset.AnimeQ5.model, StudioPreset.ChronosAnimeQ5.model)

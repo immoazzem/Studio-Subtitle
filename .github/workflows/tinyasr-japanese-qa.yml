@@ -1,0 +1,59 @@
+name: TinyASR Japanese offline native QA
+on:
+  push:
+    branches: ['feat/tinyasr-japanese']
+    paths:
+      - '.github/workflows/tinyasr-japanese-qa.yml'
+      - 'app/**'
+      - 'scripts/**'
+      - 'tools/tinyasr-qa/**'
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/feat/tinyasr-japanese'
+    name: Original Japanese speech · ARM64 build + API 35 x86_64 job
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Prepare pinned runtime and Android toolchains
+        run: |
+          set -euo pipefail
+          sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' emulator 'system-images;android-35;google_apis;x86_64'
+          rustup toolchain install 1.91.1 --profile minimal --target aarch64-linux-android --target x86_64-linux-android
+          bash scripts/prepare-tinyasr.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends open-jtalk open-jtalk-mecab-naist-jdic hts-voice-nitech-jp-atr503-m001 ffmpeg
+      - name: Verify model downloads and generate original neutral speech
+        run: python3 -B tools/tinyasr-qa/fixture.py "$RUNNER_TEMP/tinyasr-assets"
+      - name: Host native file API, ARM64 bridge and x86_64 emulator bridge
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/tinyasr-assets"
+          bash scripts/test-tinyasr-host.sh "$f/ja.tzf" "$f/silero_vad.onnx" "$RUNNER_TEMP/tinyasr-host" "$f/speech.pcm"
+          bash scripts/build-android-tinyasr.sh "$ANDROID_HOME" 27.2.12479018 "$RUNNER_TEMP/tinyasr-arm" "$RUNNER_TEMP/tinyasr-arm-jni" arm64-v8a
+          bash scripts/build-android-tinyasr.sh "$ANDROID_HOME" 27.2.12479018 "$RUNNER_TEMP/tinyasr-x86" app/build/generated/studio-tinyasr-jni x86_64
+      - name: Full app host tests, lint, isolated test APKs without weights
+        run: |
+          set -euo pipefail
+          bash gradlew -PskipNative -PtinyAsrQaEmulator :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as E
+          from zipfile import ZipFile
+          docs=[E.parse(p).getroot() for p in Path('app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          counts={k:sum(int(d.get(k,0)) for d in docs) for k in ('tests','failures','errors','skipped')}
+          print('Full app host suite',counts);assert counts['tests']>=1 and counts['failures']==counts['errors']==0
+          with ZipFile('app/build/outputs/apk/debug/app-debug.apk') as z:
+              libs=[i for i in z.namelist() if i.startswith('lib/') and i.endswith('/libstudiosubtitle_tinyasr.so')]
+              assert libs==['lib/x86_64/libstudiosubtitle_tinyasr.so'], libs
+              assert not any(i.endswith(('ja.tzf','ja.tzf.gz','silero_vad.onnx','silero_vad.onnx.gz')) for i in z.namelist())
+          PY
+      - name: Actual Android 35 saved-project transcription
+        run: bash tools/tinyasr-qa/device.sh "$RUNNER_TEMP/tinyasr-assets"

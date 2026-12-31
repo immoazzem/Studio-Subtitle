@@ -28,7 +28,8 @@ enum class NativeRecipe(val upstreamId: String, val modelLabel: String, internal
         "ggml-anime-whisper-q5_0.bin",
     )),
     ChronosAnime("chronos-anime-whisper", "ChronosJAV · Anime-Whisper", setOf("ggml-anime-whisper-q5_0.bin")),
-    ChronosQwen("chronos-qwen3", "ChronosJAV · Qwen3-ASR", setOf("qwen3-asr-1.7b-q4_k.gguf"));
+    ChronosQwen("chronos-qwen3", "ChronosJAV · Qwen3-ASR", setOf("qwen3-asr-1.7b-q4_k.gguf")),
+    TinyAsrJapanese("tinyasr-ja", "TinyASR · Japanese", setOf("ja.tzf.gz"));
 
     val isChronos: Boolean get() = this == ChronosAnime || this == ChronosQwen
 }
@@ -79,6 +80,7 @@ object NativeAsr {
         onWhisperTiming: ((moved: Int, failed: Int, total: Int) -> Unit)? = null,
         canLoadWhisperTimer: () -> Boolean = { true },
     ): List<Cue> {
+        require(recipe != NativeRecipe.TinyAsrJapanese) { "TinyASR uses its own native runtime." }
         require(model.name in recipe.modelFiles) { "The selected model does not belong to ${recipe.modelLabel}." }
         require(model.isFile && model.length() > 0) { "Download the ${recipe.modelLabel} model first." }
         val vadModel = File(model.parentFile, VAD_FILENAME)

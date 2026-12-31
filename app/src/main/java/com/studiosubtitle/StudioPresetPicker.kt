@@ -66,10 +66,10 @@ internal fun StudioPipelineWorkspace(
                 OutlinedCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         PresetStage("CURRENT PIPELINE")
-                        Text("Pass 1 · " + state.preset.label + " · " + state.sensitivity.name,
+                        Text("Pass 1 · " + state.preset.pipelineLabel(state.sensitivity),
                             style = MaterialTheme.typography.titleSmall)
                         val secondModel = state.secondPreset
-                        Text(secondModel?.let { "Pass 2 · " + it.label + " · " + state.secondSensitivity.name }
+                        Text(secondModel?.let { "Pass 2 · " + it.pipelineLabel(state.secondSensitivity) }
                             ?: "Single pass", style = MaterialTheme.typography.bodySmall)
                         if (secondModel != null) Text("Merge · " + state.mergeStrategy.displayName(),
                             style = MaterialTheme.typography.bodySmall)
@@ -204,21 +204,37 @@ internal fun StudioPipelineWorkspace(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 PresetStage(if (editingSecond) "PASS 2 / SPEECH DETECTION" else "PASS 1 / SPEECH DETECTION")
-                NativeSensitivity.entries.forEach { profile ->
-                    val detail = when (profile) {
-                        NativeSensitivity.Conservative -> "Stricter detection for clear recording. May miss quiet lines."
-                        NativeSensitivity.Balanced -> "Starting point for regular dialogue and mixed sound."
-                        NativeSensitivity.Aggressive -> "Includes more quiet speech, but may pick up background sounds."
-                    }
-                    PresetOption(selectedSensitivity == profile,
-                        { if (editingSecond) onSecondSensitivity(profile) else onSensitivity(profile) }, enabled = canConfigure) {
-                        Text(profile.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(detail, style = MaterialTheme.typography.bodySmall)
+                if (selectedPreset == StudioPreset.TinyAsrJapanese) {
+                    Text("TinyASR uses its own Silero VAD and model-defined detection settings.",
+                        style = MaterialTheme.typography.bodySmall)
+                } else {
+                    NativeSensitivity.entries.forEach { profile ->
+                        val detail = when (profile) {
+                            NativeSensitivity.Conservative -> "Stricter detection for clear recording. May miss quiet lines."
+                            NativeSensitivity.Balanced -> "Starting point for regular dialogue and mixed sound."
+                            NativeSensitivity.Aggressive -> "Includes more quiet speech, but may pick up background sounds."
+                        }
+                        PresetOption(selectedSensitivity == profile,
+                            { if (editingSecond) onSecondSensitivity(profile) else onSensitivity(profile) }, enabled = canConfigure) {
+                            Text(profile.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(detail, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                PresetStage(if (editingSecond) "PASS 2 / INDEPENDENT JAPANESE ENGINE" else "PASS 1 / INDEPENDENT JAPANESE ENGINE")
+                val tiny = StudioPreset.TinyAsrJapanese
+                PresetOption(selectedPreset == tiny, { choosePreset(tiny) }, enabled = canConfigure) {
+                    PresetStage("INT4 ZIPFORMER / 41 MB INCLUDING SILERO VAD")
+                    Text(tiny.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("TelegramMessenger/TinyASR", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                    Text(tiny.summary(), style = MaterialTheme.typography.bodySmall)
+                    Text("Verified compressed downloads. Temporary unpacking needs about 46 MB extra local storage.",
+                        style = MaterialTheme.typography.labelSmall)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 PresetStage(if (editingSecond) "PASS 2 / ANDROID MODEL" else "PASS 1 / ANDROID MODEL")
-                StudioPreset.entries.filterNot { it.recipe.isChronos }.forEach { preset ->
+                StudioPreset.entries.filterNot { it.recipe.isChronos || it == StudioPreset.TinyAsrJapanese }.forEach { preset ->
                     val source = preset.model.url.substringAfter("huggingface.co/", "").substringBefore("/resolve/")
                     PresetOption(selectedPreset == preset,
                         { if (editingSecond) onSecondPreset(preset) else onPreset(preset) }, enabled = canConfigure) {
@@ -236,13 +252,21 @@ internal fun StudioPipelineWorkspace(
                     Text("This app extracts the selected track once and reuses the cached audio for both passes. Model inference runs offline after the first download.",
                         style = MaterialTheme.typography.bodySmall)
                     PresetStage("DETECTION / " + (selectedPreset?.detectorLabel ?: "FireRedVAD").uppercase())
-                    Text(if (selectedPreset?.usesWhisperSeg == true)
-                        "WhisperSeg detects quiet Japanese speech. Sensitivity changes the detector rules for the selected recognizer."
-                        else "FireRed detects speech before transcription. Conservative / Balanced / Aggressive thresholds: 0.50 / 0.40 / 0.30.",
-                        style = MaterialTheme.typography.bodySmall)
-                    PresetStage("TIMING / " + if (selectedPreset == StudioPreset.AnimeQ5 || selectedPreset?.recipe?.isChronos == true)
-                        "SPEECH GROUPS" else "MODEL TIMESTAMPS")
-                    Text("Whisper-family models use native timestamps to form subtitle lines. Anime-Whisper uses one cue per detected speech group.",
+                    Text(when {
+                        selectedPreset == StudioPreset.TinyAsrJapanese ->
+                            "The independent TinyASR model uses its own Silero VAD; Whisper detector sensitivity does not apply."
+                        selectedPreset?.usesWhisperSeg == true ->
+                            "WhisperSeg detects quiet Japanese speech. Sensitivity changes the detector rules for the selected recognizer."
+                        else -> "FireRed detects speech before transcription. Conservative / Balanced / Aggressive thresholds: 0.50 / 0.40 / 0.30."
+                    }, style = MaterialTheme.typography.bodySmall)
+                    PresetStage("TIMING / " + when {
+                        selectedPreset == StudioPreset.TinyAsrJapanese -> "TINYASR MODEL TIMESTAMPS"
+                        selectedPreset == StudioPreset.AnimeQ5 || selectedPreset?.recipe?.isChronos == true -> "SPEECH GROUPS"
+                        else -> "MODEL TIMESTAMPS"
+                    })
+                    Text(if (selectedPreset == StudioPreset.TinyAsrJapanese)
+                        "TinyASR supplies its own timed Japanese text for subtitle cues. This is not Whisper or ChronosJAV alignment."
+                        else "Whisper-family models use native timestamps to form subtitle lines. Anime-Whisper uses one cue per detected speech group.",
                         style = MaterialTheme.typography.bodySmall)
                     Text("Model sizes describe downloads, not peak RAM. Both passes run locally and sequentially.",
                         style = MaterialTheme.typography.bodySmall)
@@ -296,7 +320,11 @@ private fun StudioPreset.summary(): String = when (this) {
     StudioPreset.ChronosAnimeWhisperSeg -> "Same Anime Q5 weights, with the original WhisperSeg detector. Semantic scenes are not yet available."
     StudioPreset.ChronosQwenWhisperSeg -> "Same Qwen3-ASR weights, with the original WhisperSeg detector. Semantic scenes are not yet available."
     StudioPreset.ChronosQwenQ4 -> "Qwen3-ASR text recognition with ChronosJAV speech grouping. Larger download and more CPU/RAM than Anime Q5."
+    StudioPreset.TinyAsrJapanese -> "Compact Japanese-only recognition with its own native timed text and Silero VAD. Separate from Whisper and ChronosJAV."
 }
+
+private fun StudioPreset.pipelineLabel(sensitivity: NativeSensitivity): String =
+    label + " · " + if (this == StudioPreset.TinyAsrJapanese) detectorLabel else sensitivity.name
 
 private fun EnsembleMerge.Strategy.displayName(): String = when (this) {
     EnsembleMerge.Strategy.FULL -> "Full merge"

@@ -610,7 +610,8 @@ private fun ModelCard(s: StudioState, download: () -> Unit, onPresets: () -> Uni
     OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, StudioStroke)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("Transcription preset", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(s.preset.label + " · " + s.preset.format + " · " + s.sensitivity.name)
+            Text(s.preset.label + " · " + s.preset.format + " · " +
+                if (s.preset == StudioPreset.TinyAsrJapanese) s.preset.detectorLabel else s.sensitivity.name)
             if (s.secondPreset != null) Text("Pass 2: " + s.secondPreset.label + " · " + s.mergeStrategy.id)
             Text(if (s.modelsReady) "Models ready for offline use"
                 else "One-time setup · " + listOfNotNull(s.preset, s.secondPreset).distinct()

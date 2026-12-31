@@ -21,6 +21,7 @@ To keep the extracted audio independently, choose **Extract Audio**. On Android 
 | Workflow | Android support |
 | --- | --- |
 | Japanese transcription | Local Whisper Turbo, Whisper Large v2/v3 and Kotoba weights; three FireRed sensitivity levels. Two selectable Android passes can run sequentially with seven merge strategies. |
+| TinyASR Japanese | Independent offline INT4 Zipformer with its own Silero VAD: ~41 MB one-time verified compressed download. Select **TinyASR · Japanese** under Pipeline. Full-context file recognition returns timed Japanese words; Studio forms timed subtitle cues, keeps original WAV, supports existing Pause/Stop checkpoints and backs up compressed assets. Branch qualification is recorded separately; no S24 speed/accuracy claim. |
 | ChronosJAV | Native **Anime-Whisper Q5** (about **538 MB**) and **Qwen3-ASR 1.7B Q4_K** (about **1.61 GB**) generate Japanese text. Choose FireRedVAD or the optional [original WhisperSeg detector](docs/whisperseg-android.md) (119 MB shared across both recognizers). **VAD-only** timing is the default. Optional **wav2vec2-ja** (232 MB) or **Whisper Small DTW timing** (488 MB) can refine cue starts without changing cue ends or the raw Japanese track. The combined 720 MB preview can also split cues at supported Japanese breaks. |
 | Classic CT2 Tiny previews | In an audio/video project without saved cues, use **Try Classic preview** for up to 30 seconds or **Try Classic long preview** for over 30 seconds through 2 minutes. The longer route adds pinned Silero speech detection. Both are opt-in Japanese transcription, not the complete desktop Classic presets, and keep the WAV if timing is incomplete. Confirming may download up to **80 MB** of separate model files; those preview models are not part of the general backup catalog. |
 | English subtitles | Offline Hy-MT2 translation with up to four prior Japanese cues as context. This is an Android addition, not the full desktop translation stack. Japanese edits mark older English as out of date. |
@@ -56,6 +57,9 @@ Use **JDK 17**, the included **Gradle 8.11.1** wrapper, **Android SDK 35**, buil
 ```sh
 bash scripts/prepare-crispasr.sh
 bash scripts/prepare-llama.sh
+bash scripts/prepare-classic-ct2.sh
+rustup toolchain install 1.91.1 --profile minimal --target aarch64-linux-android
+bash scripts/prepare-tinyasr.sh
 bash ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
@@ -68,5 +72,7 @@ GitHub Actions builds the ARM64 APK without Android Studio or model downloads. D
 - **Not yet desktop parity:** The Android port uses fixed analysis windows by default. The optional **Semantic scenes** and **Auditok silence scenes** previews work with the two **+ WhisperSeg** ChronosJAV presets. TEN VAD is not yet ported. Desktop default Cohere/Parakeet pairing, classic modes, the full detector/editor and translation model matrix, GPU inference, burn-in, and word-level karaoke are not available on this version. See the [upstream parity inventory](docs/whisperjav-parity.md) and [Android preset differences](docs/native-preset-parity.md).
 
 ## Credits and licenses
+
+- [TinyASR](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84) Japanese recognition (Apache-2.0), [official model pack](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models) with Silero VAD (MIT). See the [included notice](app/src/main/assets/notices/TINYASR-NOTICE.md).
 
 Studio Subtitle adapts [WhisperJAV](https://github.com/meizhong986/WhisperJAV) and uses [CrispASR](https://github.com/CrispStrobe/CrispASR) for speech and alignment, and [llama.cpp](https://github.com/ggml-org/llama.cpp) for local text generation. See [WhisperJAV's license](docs/WHISPERJAV-LICENSE), [third-party notices](docs/WHISPERJAV-NOTICES), and [CrispASR's license](docs/CRISPASR-LICENSE). Model weights are not committed or bundled; they are downloaded from pinned repositories and carry their own licenses.
