@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/tinyasr-ordinary-readback.yml'
       - 'tools/tinyasr-qa/readback/**'
+      - 'tools/tinyasr-qa/roundtrip_prepare.py'
 permissions:
   contents: read
 jobs:
