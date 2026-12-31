@@ -1,0 +1,11 @@
+# TinyASR emulator version preflight: installed launcher cannot load libpulse.so.0
+
+One [standard public runner job](https://github.com/immoazzem/Studio-Subtitle/actions/runs/52956530663/job/163958809649), branch `qa/tinyasr-emulator-version-preflight`, tested `5dd8b6b704c29f73222d7c829ebb0e4adc63ad3c`. Workflow compared its immediate parent `e1cfbe3826dc07e9828ed45af5b9c244946d8f12`; only the new workflow changed. Whole app tree `b7080decb47428da3ac9eac8d48ae784c11923ae` at production source baseline `ce806c105ec622ccf80dca42595801b6d30629a0` remained identical.
+
+On Ubuntu 24.04 image 20261129.29.1, x86_64 kernel 7.0.0-1020-azure:
+- Before installation, there was no regular executable at `$SDK/emulator/emulator` and no revision in the package metadata. The bounded version invocation exited 127 (command not found).
+- After official SDK Manager selected **emulator 37.3.10** (package.xml), the same path was a regular executable. Its `-version` invocation exited **127**, **0 bytes stdout**, **185 bytes stderr**. Sanitized loader diagnostic: `[path]: error while loading shared libraries: libpulse.so.0: cannot open shared object file: No such file or directory`. The observed failure is library resolution, not a missing emulator executable. This does not establish that every other dependency is present.
+- Platform-tools **37.0.3** (package.xml) before and after; `$SDK/platform-tools/adb version` exited **0 twice**, printed ADB **1.0.41**, build **37.0.3-16887417**, and had empty stderr both times.
+- `/dev/kvm` was a character device, owner/group **0:993**, mode **0660**. Caller **1001:1001** had neither read nor write access. The earlier policy would select **same-user-primary-kvm**; that route was **not executed**. No permissions, group memberships, or host libraries were changed.
+
+The job is red because version readiness was false; both commands reported independently. No retry, system image, AVD, boot, product build, APK, model download, signing, or upload. Actions artifacts: **0**. This identifies the loader failure on this runner, not the historical cause of the old 240-second transport timeout. Next independent gate: verify the Ubuntu runtime package providing this SONAME and test only the two version invocations with that prerequisite. Do not proceed to images, boot, or model transfer on this result.
