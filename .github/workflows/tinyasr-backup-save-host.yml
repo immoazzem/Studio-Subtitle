@@ -1,13 +1,13 @@
 name: TinyASR model backup save (host)
 on:
   push:
-    branches: ['qa/tinyasr-backup-save-host']
+    branches: ['qa/tinyasr-backup-save-runtime-preflight']
     paths: ['tools/tinyasr-qa/save/**', '.github/workflows/tinyasr-backup-save-host.yml']
 permissions:
   contents: read
 jobs:
   save:
-    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-backup-save-host'
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-backup-save-runtime-preflight'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -32,6 +32,51 @@ jobs:
           cat "$RUNNER_TEMP/save-deltas"
           test "$(wc -l < "$RUNNER_TEMP/save-deltas")" -eq 1
           grep -q '/StudioTinyAsrModels.kt differ$' "$RUNNER_TEMP/save-deltas"
+      - name: Qualify exact sandbox and compile-resource JARs from Maven Central
+        id: deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from hashlib import sha512
+          from pathlib import Path
+          from urllib.request import HTTPRedirectHandler, build_opener
+          from zipfile import ZipFile
+          import os
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  raise ValueError("Unexpected registry redirect")
+          open_url = build_opener(NoRedirect).open
+          dest = Path(os.environ["RUNNER_TEMP"]) / "robolectric-exact"
+          dest.mkdir()
+          for version, size, pin in [["9-robolectric-4913185-2-i7",106130412,"24687b9ea919eb20f5e27e47274f2aa711e98eb332d4769d34044a3b4952a71393831d0a3f61ba726dc8fe220673a76138c11a0716f304999e5b029146fe88eb"],["15-robolectric-12650502-i7",199527464,"87bdd0341838f5f630e1ff412ab29cb2f06e0f8cb7751f14679d11b4ee6084873001f8f6a8581ae6e139fa7c9a654b632412827430f984ebecc3c2588674f7e7"]]:
+              name = f"android-all-instrumented-{version}.jar"
+              url = f"https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/{version}/{name}"
+              with open_url(url + ".sha512", timeout=30) as r:
+                  assert r.status == 200 and r.read(256).decode("ascii").strip() == pin, "Central SHA-512 differs from independent pin"
+              tmp = dest / (name + ".part")
+              hashed, count = sha512(), 0
+              with open_url(url, timeout=90) as r, tmp.open("xb") as out:
+                  assert r.status == 200 and r.geturl() == url
+                  while buf := r.read(1 << 20):
+                      count += len(buf)
+                      assert count <= size
+                      hashed.update(buf)
+                      out.write(buf)
+              assert count == size and hashed.hexdigest() == pin
+              with ZipFile(tmp) as jar:
+                  assert jar.getinfo("android/os/Build.class").file_size > 0
+                  assert jar.getinfo("resources.arsc").file_size > 0
+              tmp.rename(dest / name)
+              print("QUALIFIED", version, count, "sha512="+pin, "HTTP 200", flush=True)
+          print("ROBOLECTRIC_OFFLINE_DIR_READY", len(list(dest.glob("*.jar"))))
+          PY
+          cat >> "$RUNNER_TEMP/save-host/app/build.gradle.kts" <<'KOTLIN'
+          tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+              systemProperty("robolectric.offline", "true")
+              systemProperty("robolectric.dependency.dir", System.getenv("RUNNER_TEMP") + "/robolectric-exact")
+          }
+          KOTLIN
       - name: Exercise six save and save-to-restore host cases
         shell: bash
         run: |
@@ -40,7 +85,7 @@ jobs:
           bash gradlew -PskipNative --no-daemon :app:testDebugUnitTest --tests 'com.studiosubtitle.BackupSaveHostTest'
       - name: Count and identify exact executed host cases
         shell: bash
-        if: always()
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
           cd "$RUNNER_TEMP/save-host"
           python3 - <<'PY'
