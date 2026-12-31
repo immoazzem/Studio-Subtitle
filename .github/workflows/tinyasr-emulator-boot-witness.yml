@@ -1,0 +1,39 @@
+name: TinyASR API 35 emulator boot witness
+on:
+  push:
+    branches: ['qa/tinyasr-emulator-boot-witness']
+    paths:
+      - '.github/workflows/tinyasr-emulator-boot-witness.yml'
+      - 'tools/tinyasr-qa/boot/**'
+      - 'tools/tinyasr-qa/roundtrip_prepare.py'
+permissions:
+  contents: read
+jobs:
+  boot:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-emulator-boot-witness'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 0}
+      - name: Check dedicated scope and archive verifier controls
+        run: |
+          set -euo pipefail
+          bash -n tools/tinyasr-qa/boot/device.sh
+          PYTHONPATH=tools/tinyasr-qa python3 -B -c 'from roundtrip_prepare import guard; guard()'
+          python3 -B tools/tinyasr-qa/test_sdk35_archive.py
+      - name: Prepare verified official image for cold boot (no Gradle, APKs or models)
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          test -x "$manager"
+          export ANDROID_HOME="$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$manager")" "$sdk/platform-tools" "$sdk/emulator" >> "$GITHUB_PATH"
+          "$manager" --sdk_root="$sdk" --install 'platforms;android-35' 'platform-tools' emulator
+          python3 -B tools/tinyasr-qa/sdk35_archive.py
+          "$manager" --sdk_root="$sdk" --list_installed > "$RUNNER_TEMP/boot-sdk-installed.txt"
+          grep -E '^[[:space:]]*system-images;android-35;google_apis;x86_64[[:space:]]*\|[[:space:]]*9[[:space:]]*\|' "$RUNNER_TEMP/boot-sdk-installed.txt"
+      - name: Separate acceleration, AVD creation, launch, serial, transport, and boot
+        run: bash tools/tinyasr-qa/boot/device.sh
