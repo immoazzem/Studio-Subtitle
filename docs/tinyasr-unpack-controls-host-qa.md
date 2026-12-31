@@ -1,0 +1,14 @@
+# TinyASR: Pause, Resume and Stop during model preparation
+
+**Four host cases passed; Android UI, model downloads and native recognition were not exercised.** [Standard public run 53055772407, job 164288618296](https://github.com/immoazzem/Studio-Subtitle/actions/runs/53055772407/job/164288618296) tested [0645d6c76377948fe36c01803714dded6ef92a20](https://github.com/immoazzem/Studio-Subtitle/commit/0645d6c76377948fe36c01803714dded6ef92a20) on `qa/tinyasr-unpack-controls-host`, from [previous proof e1a36081448e97fba05b7b06924fe8e7ea1921eb](https://github.com/immoazzem/Studio-Subtitle/commit/e1a36081448e97fba05b7b06924fe8e7ea1921eb). Product baseline `ce806c105ec622ccf80dca42595801b6d30629a0`, app tree `b7080decb47428da3ac9eac8d48ae784c11923ae` unchanged. No shipping code change.
+
+Existing tests check the pause gate and the unpacker independently. This gate called the same `StudioTinyAsr.transcribe`, actual coroutine cancellation check and `StudioPauseGate` methods used by the worker. Its check callback detected a nonempty *incomplete* file on disk and let a second thread request Pause before the next real checkpoint. Each worker acknowledged PAUSED before Stop or Resume. This tests the control engine, not taps or worker/ViewModel integration.
+
+| Raw file being written | Observed pause | Resume | Stop |
+|---|---:|---|---|
+| Japanese ASR fixture | 131,072 / 786,557 bytes | Both raw files fully verified and compared byte-for-byte at loader boundary | Cancelled before loader |
+| Silero VAD fixture | 131,072 / 656,003 bytes | Both raw files fully verified and compared byte-for-byte at loader boundary | Cancelled before loader |
+
+The two VAD cases additionally checked that Japanese raw output was already complete at Pause. The two ASR cases checked that the VAD output had not yet been created. Every case required the exact phase sequence, no recognized cues, removal of the interrupted/completed job's scratch directory, and byte-identical compressed inputs and a valid one-second recovery WAV. A separate recent sibling scratch directory and its marker survived. The Resume cases intentionally stopped at the load-progress callback, *before* native load; they do not establish native inference or final subtitle saving.
+
+The disposable build substituted only the four size/digest pairs for synthetic input/output. Both original model names and the verifier, unpacker, cancellation and transcription code remained unchanged. No real weights, Robolectric, emulator, KVM, signing assets, release, or uploaded artifacts; one public standard Ubuntu job, one attempt. Gradle succeeded in 44 seconds. JUnit XML: **4 tests, 0 failures, 0 errors, 0 skips**, and four mid-expansion witnesses. The [blocked Android-provider backup-save gate](tinyasr-backup-save-runtime-preflight.md) remains separate and unresolved. This is not user-controlled download Pause or proof of Stop during native decode, process death, or Galaxy S24 behavior.
