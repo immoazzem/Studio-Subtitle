@@ -1,0 +1,57 @@
+name: TinyASR pause and stop during unpack (host)
+on:
+  push:
+    branches: ['qa/tinyasr-unpack-controls-host']
+    paths: ['tools/tinyasr-qa/controls/**', '.github/workflows/tinyasr-unpack-controls-host.yml']
+permissions:
+  contents: read
+jobs:
+  controls:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-unpack-controls-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Prepare two neutral compressed byte fixtures in a disposable tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = b7080decb47428da3ac9eac8d48ae784c11923ae
+          dir="$RUNNER_TEMP/unpack-controls"
+          mkdir "$dir"
+          git archive HEAD | tar -x -C "$dir"
+          cd "$dir"
+          python3 -B tools/tinyasr-qa/controls/prepare.py
+          cp tools/tinyasr-qa/controls/TinyUnpackControlsTest.kt app/src/test/java/com/studiosubtitle/
+          diff -qr "$GITHUB_WORKSPACE/app/src/main" app/src/main > "$RUNNER_TEMP/controls-deltas" || test "$?" = 1
+          cat "$RUNNER_TEMP/controls-deltas"
+          test "$(wc -l < "$RUNNER_TEMP/controls-deltas")" -eq 1
+          grep -q '/StudioTinyAsrModels.kt differ$' "$RUNNER_TEMP/controls-deltas"
+      - name: Run actual transcription pre-load and pause-control paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/unpack-controls"
+          bash gradlew -PskipNative --no-daemon :app:testDebugUnitTest --tests 'com.studiosubtitle.TinyUnpackControlsTest'
+      - name: Check per-case XML and actual mid-expansion observations
+        if: always()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/unpack-controls"
+          python3 - <<'PY'
+          from xml.etree.ElementTree import parse
+          root=parse('app/build/test-results/testDebugUnitTest/TEST-com.studiosubtitle.TinyUnpackControlsTest.xml').getroot()
+          print('UNPACK_COUNTS', {k:root.get(k) for k in ('tests','failures','errors','skipped')})
+          for case in root.findall('testcase'):
+              print('CASE',case.get('name'),[e.tag for e in case])
+          stdout=root.findtext('system-out','')
+          print(stdout)
+          assert [int(root.get(k)) for k in ('tests','failures','errors','skipped')]==[4,0,0,0]
+          assert {case.get('name') for case in root.findall('testcase')}=={'pauseModelAndStop','pauseModelAndResume','pauseVadAndStop','pauseVadAndResume'}
+          assert stdout.count('UNPACK_WITNESS target=')==4
+          PY
