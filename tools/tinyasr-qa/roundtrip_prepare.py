@@ -12,7 +12,7 @@ import tarfile
 ROOT=Path(__file__).resolve().parents[2]
 MAIN=Path("app/src/main/java/com/studiosubtitle")
 TINY=MAIN/"StudioTinyAsrModels.kt"
-REF="refs/heads/qa/tinyasr-ordinary-readback"
+REF="refs/heads/qa/tinyasr-multichunk-readback"
 REPO="immoazzem/Studio-Subtitle"
 BASE="ce806c105ec622ccf80dca42595801b6d30629a0"
 APP="b7080decb47428da3ac9eac8d48ae784c11923ae"

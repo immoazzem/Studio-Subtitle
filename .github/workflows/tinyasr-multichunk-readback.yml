@@ -1,0 +1,50 @@
+name: TinyASR bounded multi-chunk readback diagnostic
+on:
+  push:
+    branches: ['qa/tinyasr-multichunk-readback']
+    paths:
+      - '.github/workflows/tinyasr-multichunk-readback.yml'
+      - 'tools/tinyasr-qa/chunks/**'
+      - 'tools/tinyasr-qa/roundtrip_prepare.py'
+permissions:
+  contents: read
+jobs:
+  roundtrip:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-multichunk-readback'
+    name: Verified Google r09 + 2 MiB + 37 byte scoped-storage fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Prove original app tree, stream oracle controls and SDK archive controls
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = b7080decb47428da3ac9eac8d48ae784c11923ae
+          python3 -B tools/tinyasr-qa/chunks/host.py controls
+          python3 -B tools/tinyasr-qa/test_sdk35_archive.py
+      - name: Verify received official API 35 r09 size, manifest checksum and every ZIP member; install exact bytes
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          test -x "$manager"
+          export ANDROID_HOME="$sdk"
+          export PATH="$(dirname "$manager"):$sdk/platform-tools:$sdk/emulator:$PATH"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          printf '%s\n' "$(dirname "$manager")" "$sdk/platform-tools" "$sdk/emulator" >> "$GITHUB_PATH"
+          "$manager" --sdk_root="$sdk" --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' emulator
+          python3 -B tools/tinyasr-qa/sdk35_archive.py
+          "$manager" --sdk_root="$sdk" --list_installed > "$RUNNER_TEMP/tinyasr-sdk-installed.txt"
+          grep -E '^[[:space:]]*system-images;android-35;google_apis;x86_64[[:space:]]*\|[[:space:]]*9[[:space:]]*\|' "$RUNNER_TEMP/tinyasr-sdk-installed.txt"
+      - name: Build pristine debug app and disposable test overlay (no engines or model fetch)
+        run: |
+          set -euo pipefail
+          cp tools/tinyasr-qa/chunks/TinyChunkTest.kt app/src/androidTest/java/com/studiosubtitle/
+          bash gradlew -PskipNative -PtinyAsrQaEmulator :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify fixed synthetic file in order through bounded same-UID child frames
+        run: bash tools/tinyasr-qa/chunks/device.sh
