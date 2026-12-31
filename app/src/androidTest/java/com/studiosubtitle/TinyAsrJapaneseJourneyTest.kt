@@ -27,6 +27,27 @@ class TinyAsrJapaneseJourneyTest {
         }
     }
 
+    /** running=false is published before the previous worker's final refresh exits.
+     * Prove a fresh normal user start was admitted, not merely that the UI was idle. */
+    private fun beginUserJob(label: String) {
+        val vm = app.studio
+        val previous = vm.state.value.jobStartedMs
+        var attempts = 0
+        await("normal user start admitted: " + label, 20_000) {
+            if (vm.state.value.jobStartedMs == previous) {
+                ui {
+                    // A second tap is permitted only while no fresh job was admitted.
+                    if (vm.state.value.jobStartedMs == previous && !vm.state.value.running) {
+                        attempts++
+                        vm.start()
+                    }
+                }
+            }
+            vm.state.value.jobStartedMs != previous
+        }
+        println("TINYASR_FRESH_JOB_ADMITTED label=$label attempts=$attempts old=$previous new=${vm.state.value.jobStartedMs}")
+    }
+
     @Test fun realJapaneseSpeechThroughSavedProjectAndExport() {
         assertEquals(35, Build.VERSION.SDK_INT)
         assertTrue(Build.SUPPORTED_ABIS.contains("x86_64"))
@@ -58,12 +79,15 @@ class TinyAsrJapaneseJourneyTest {
             val s = vm.state.value
             !s.running && s.modelsReady && s.active?.id == project.id && s.hasAudio && s.preset == preset
         }
-        ui { vm.start() }
+        beginUserJob("speech")
         await("native Japanese job completion", 300_000) {
             !vm.state.value.running
         }
         val state = vm.state.value
+        val trace = state.jobTrace.map { it.label }
+        println("TINYASR_APP_TRACE stage=${state.stage} info=${state.info} error=${state.error} cues=${state.cues.size} trace=$trace")
         assertNull("TinyASR job failed: ${state.error}", state.error)
+        assertTrue("Actual native route did not finish: $trace", "TinyASR Japanese ready" in trace && "Saving subtitles" in trace)
         assertEquals(preset, state.preset)
         assertTrue("No real recognized cues", state.cues.isNotEmpty())
         assertTrue(state.savedCues)
@@ -100,9 +124,12 @@ class TinyAsrJapaneseJourneyTest {
         }
         try {
             assertEquals(modelSize, model.length())
-            ui { vm.start() }
+            beginUserJob("corrupt")
             await("corrupt model rejection", 120_000) { !vm.state.value.running }
-            assertNotNull("A same-size corrupt model must not produce a successful job", vm.state.value.error)
+            val failureState = vm.state.value
+            println("TINYASR_CORRUPTION_TRACE error=${failureState.error} trace=${failureState.jobTrace.map { it.label }}")
+            assertTrue("A same-size corrupt model must fail exact verification: ${failureState.error}",
+                failureState.error.orEmpty().contains("TinyASR model verification failed"))
             assertEquals(saved, store.loadCues(project.id))
             assertEquals(raw, requireNotNull(store.rawJapaneseSrt(project.id)).readText())
             assertArrayEquals(before, audio.readBytes())
