@@ -1,7 +1,7 @@
-name: TinyASR bounded conditional transfer, installed pins and offline SAF
+name: TinyASR verified API 35 image, conditional download and offline SAF
 on:
   push:
-    branches: ['qa/tinyasr-range-settlement']
+    branches: ['qa/tinyasr-verified-sdk-range']
     paths:
       - '.github/workflows/tinyasr-download-backup-roundtrip.yml'
       - 'tools/tinyasr-qa/**'
@@ -9,8 +9,8 @@ permissions:
   contents: read
 jobs:
   roundtrip:
-    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-range-settlement'
-    name: Range settlement + installed readback + actual SAF · API 35 x86_64
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-verified-sdk-range'
+    name: Verified Google r09 + same Range, installed pins and real SAF
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -20,12 +20,16 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
         with: {cache-read-only: true}
-      - name: Validate original app tree, focused host controls and unchanged app tests
+      - name: Validate original app tree and focused peer and archive controls
         run: |
           set -euo pipefail
           python3 -B tools/tinyasr-qa/roundtrip_prepare.py source
           python3 -B tools/tinyasr-qa/test_roundtrip_prepare.py
           python3 -B tools/tinyasr-qa/test_roundtrip_peer.py
+          python3 -B tools/tinyasr-qa/test_sdk35_archive.py
+      - name: Verify received official API 35 r09 size, manifest checksum and every ZIP member; install exact bytes
+        run: |
+          set -euo pipefail
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
           test -x "$manager"
@@ -33,7 +37,13 @@ jobs:
           export PATH="$(dirname "$manager"):$sdk/platform-tools:$sdk/emulator:$PATH"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           printf '%s\n' "$(dirname "$manager")" "$sdk/platform-tools" "$sdk/emulator" >> "$GITHUB_PATH"
-          "$manager" --sdk_root="$sdk" --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' emulator 'system-images;android-35;google_apis;x86_64'
+          "$manager" --sdk_root="$sdk" --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' emulator
+          python3 -B tools/tinyasr-qa/sdk35_archive.py
+          "$manager" --sdk_root="$sdk" --list_installed > "$RUNNER_TEMP/tinyasr-sdk-installed.txt"
+          grep -E '^[[:space:]]*system-images;android-35;google_apis;x86_64[[:space:]]*\|[[:space:]]*9[[:space:]]*\|' "$RUNNER_TEMP/tinyasr-sdk-installed.txt"
+      - name: Unchanged pristine app unit tests and lint
+        run: |
+          set -euo pipefail
           pristine="$(mktemp -d "$RUNNER_TEMP/tinyasr-roundtrip-pristine.XXXXXXXX")"
           git archive --format=tar "$GITHUB_SHA" | tar -xf - -C "$pristine"
           cd "$pristine"
