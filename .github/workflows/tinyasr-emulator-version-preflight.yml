@@ -1,0 +1,91 @@
+name: TinyASR emulator and adb version preflight
+on:
+  push:
+    branches: ['qa/tinyasr-emulator-version-preflight']
+    paths: ['.github/workflows/tinyasr-emulator-version-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  version:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-emulator-version-preflight'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 2}
+      - name: Check exact scope and inspect preinstalled tools with no changes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 'e1cfbe3826dc07e9828ed45af5b9c244946d8f12'
+          test "$(git rev-parse HEAD:app)" = 'b7080decb47428da3ac9eac8d48ae784c11923ae'
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/tinyasr-emulator-version-preflight.yml'
+          echo "PREFLIGHT unchanged app tree=$(git rev-parse HEAD:app) runner-image=$ImageOS/$ImageVersion kernel=$(uname -r)"
+          cat > "$RUNNER_TEMP/version-probe.py" <<'PY'
+          from pathlib import Path
+          import os, sys, re, stat, grp, subprocess, runpy
+          import xml.etree.ElementTree as ET
+
+          sdk = Path(os.environ['ANDROID_HOME']).resolve()
+          scrub = runpy.run_path('tools/tinyasr-qa/boot/excerpt.py')['scrub']
+          def out(label, value):
+              print('PREFLIGHT', label, value, flush=True)
+          def rel(path):
+              try: return '$SDK/'+str(path.relative_to(sdk))
+              except ValueError: return '[outside SDK]'
+          def excerpt(label, data):
+              lines=data[-12000:].decode('utf8','replace').splitlines()
+              out(label+'-bytes',len(data))
+              for line in lines[-14:]: out(label, scrub(line))
+          def command(args):
+              return subprocess.run(['timeout','-k','2','15', *args], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False)
+          def declaration(pkg):
+              f=sdk/pkg/'package.xml'
+              if not f.exists(): return None
+              root=ET.parse(f).getroot()
+              for node in root.iter():
+                  if node.tag.split('}')[-1]=='localPackage' and node.get('path')==pkg:
+                      revision=next((n for n in node if n.tag.split('}')[-1]=='revision'), None)
+                      if revision is not None:
+                          parts={n.tag.split('}')[-1]:(n.text or '') for n in revision}
+                          v=[parts[k] for k in ('major','minor','micro') if k in parts]
+                          if v and all(re.fullmatch(r'[0-9]{1,6}',x) for x in v):
+                              return '.'.join(v)+('-preview'+parts['preview'] if parts.get('preview','').isdigit() else '')
+              return None
+          def main(phase):
+              node=Path('/dev/kvm')
+              if node.exists():
+                  s=node.stat(); r=os.access(node,os.R_OK); w=os.access(node,os.W_OK)
+                  try: kvm=grp.getgrgid(s.st_gid).gr_name=='kvm'
+                  except KeyError: kvm=False
+                  route='unavailable-not-char' if not stat.S_ISCHR(s.st_mode) else ('direct' if r and w else ('same-user-primary-kvm' if kvm else 'unavailable-group'))
+                  out('node',f'char={stat.S_ISCHR(s.st_mode)} owner={s.st_uid}:{s.st_gid} mode={stat.S_IMODE(s.st_mode):04o} r={r} w={w}')
+              else: route='unavailable-missing-node'
+              out('route',f'{route} (selection only; no route launched); caller={os.geteuid()}:{os.getegid()} groups={os.getgroups()}')
+              valid=True
+              for pkg,name,args,expected in [('emulator','emulator',['-version'],b'Android emulator version'),('platform-tools','adb',['version'],b'Android Debug Bridge version')]:
+                  tool=sdk/pkg/name; rev=declaration(pkg)
+                  out(phase+'-'+pkg+'-metadata',f'package.xml revision={rev or "not-recorded"}')
+                  out(phase+'-'+pkg+'-binary',f'selected={rel(tool)} resolved={rel(tool.resolve())} regular={tool.is_file()} executable={os.access(tool,os.X_OK)}')
+                  cp=command([str(tool),*args])
+                  out(phase+'-'+pkg+'-exit',cp.returncode)
+                  excerpt(phase+'-'+pkg+'-stderr',cp.stderr)
+                  excerpt(phase+'-'+pkg+'-stdout',cp.stdout)
+                  valid &= bool(rev and cp.returncode==0 and expected in cp.stdout+cp.stderr)
+              return valid
+          if __name__=='__main__':
+              phase=sys.argv[1]; ok=main(phase)
+              sys.exit(0 if phase=='preinstalled' or ok else 1)
+          PY
+          python3 -B "$RUNNER_TEMP/version-probe.py" preinstalled
+      - name: Check official tool selection before any image or boot
+        run: |
+          set -euo pipefail
+          manager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"
+          test -x "$manager"
+          # Same official tools request as the earlier job, deliberately excluding all platforms and system images.
+          timeout 240 "$manager" --sdk_root="$ANDROID_HOME" --install emulator platform-tools > "$RUNNER_TEMP/tool-install.log" 2>&1 || {
+            python3 -B tools/tinyasr-qa/boot/excerpt.py "$RUNNER_TEMP/tool-install.log"; exit 1;
+          }
+          python3 -B "$RUNNER_TEMP/version-probe.py" selected
