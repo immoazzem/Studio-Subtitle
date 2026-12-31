@@ -1,7 +1,7 @@
-name: TinyASR selected Android download and actual SAF backup round trip
+name: TinyASR bounded conditional transfer, installed pins and offline SAF
 on:
   push:
-    branches: ['qa/tinyasr-download-backup-roundtrip']
+    branches: ['qa/tinyasr-range-settlement']
     paths:
       - '.github/workflows/tinyasr-download-backup-roundtrip.yml'
       - 'tools/tinyasr-qa/**'
@@ -9,8 +9,8 @@ permissions:
   contents: read
 jobs:
   roundtrip:
-    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-download-backup-roundtrip'
-    name: Actual DownloadManager + system SAF · API 35 x86_64
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-range-settlement'
+    name: Range settlement + installed readback + actual SAF · API 35 x86_64
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:

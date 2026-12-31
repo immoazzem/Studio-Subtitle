@@ -110,7 +110,7 @@ class RoundtripTests(unittest.TestCase):
             for t in workers:t.join(10)
             self.assertFalse(errors)
             self.assertEqual(results,self.bodies)
-            q.wait_until(lambda:all(r.complete for r in peer.snapshot().values()),5,"not complete")
+            q.wait_until(lambda:all(r.complete and not r.active for r in peer.snapshot().values()),5,"not complete")
             self.assertEqual(len(peer.assert_complete()),2)
     def test_device_proof_grant_negatives_distinct_japanese_jobs_and_final_link(self):
         logs=[
@@ -142,6 +142,131 @@ class RoundtripTests(unittest.TestCase):
             with urllib.request.urlopen(url,timeout=5) as response:self.assertEqual(response.read(),self.bodies[first])
             with self.assertRaises(urllib.error.HTTPError):urllib.request.urlopen(url,timeout=5)
             with self.assertRaises(AssertionError):peer.snapshot()
+
+    def test_wire_positive_exact_suffix_with_each_strong_header_and_separate_counts(self):
+        with q.Peer(self.root,self.specs,prefix=64) as peer:
+            peer.release.set()
+            def read(name,headers=None):
+                req=urllib.request.Request(f"http://127.0.0.1:{peer.port}/models/{name}",headers=headers or {})
+                with urllib.request.urlopen(req,timeout=8) as r:
+                    data=r.read()
+                    self.assertEqual(len(data),int(r.getheader("Content-Length")))
+                    self.assertEqual(r.getheader("ETag"),'"'+self.specs[name].sha+'"')
+                    result=(r.status,r.getheader("Content-Range"),data)
+                q.wait_until(lambda:not peer.snapshot()[name].active,3,"peer still active")
+                return result
+            for n,body in self.bodies.items():
+                self.assertEqual(read(n),(200,None,body))
+            name=next(iter(self.specs));p=self.specs[name];body=self.bodies[name]
+            tag='"'+p.sha+'"'
+            for offset,key,explicit in ((65,"If-Match",False),(109,"If-Range",True)):
+                headers={"Range":"bytes="+str(offset)+"-"+(str(p.size-1) if explicit else ""),key:tag}
+                self.assertEqual(read(name,headers),(206,f"bytes {offset}-{p.size-1}/{p.size}",body[offset:]))
+            rows=peer.assert_complete()
+            self.assertEqual(rows[name].count,p.size)
+            self.assertEqual(rows[name].wire,3*p.size-65-109)
+            self.assertEqual((rows[name].requests,rows[name].resumes,rows[name].last_start),(3,2,109))
+            req=[e for e in peer.trace if e["kind"]=="request" and e["requestedOffset"] is not None]
+            self.assertEqual([e["requestedOffset"] for e in req],[65,109])
+            self.assertEqual([(e["ifMatch"],e["ifRange"]) for e in req],[([tag],[]),([],[tag])])
+            q.wait_until(lambda:sum(e["kind"]=="socket_closed" for e in peer.trace)==4,3,"missing real closes")
+            for e in req:
+                self.assertEqual([a["kind"] for a in peer.trace if a["connection"]==e["connection"]],
+                                 ["socket_open","request","response","body_offered","socket_closed"])
+
+    def test_qualify_only_previous_in_bounds_strong_exact_conditional_suffix(self):
+        name=next(iter(self.specs));pin=self.specs[name];tag='"'+pin.sha+'"'
+        row=q.Offered(requests=1,count=96,held=True,wire=96)
+        suffix=["bytes=64-"]
+        self.assertEqual(q.select_span(pin,row,suffix,[tag],[tag],True),(64,pin.size))
+        bad=[
+            (row,suffix,[],[],True), (row,suffix,["W/"+tag],[],True), (row,suffix,[],["*"],True),
+            (row,suffix,['"wrong"'],[tag],True), (row,suffix,[],[tag,tag],True),
+            (row,suffix+suffix,[tag],[],True), (row,suffix,[tag],[tag+", "+tag],True),
+            (row,["bytes=064-"],[tag],[],True), (row,["bytes=0-"],[tag],[],True),
+            (row,["bytes=-7"],[tag],[],True), (row,["bytes=64-70"],[tag],[],True),
+            (row,["bytes=64-9999"],[tag],[],True), (row,["bytes=64-70,80-90"],[tag],[],True),
+            (row,["bytes=97-"],[tag],[],True), (row,[f"bytes={pin.size}-"],[tag],[],True),
+            (row,suffix,[tag],[],False), (replace(row,held=False),suffix,[tag],[],True),
+            (replace(row,requests=0),suffix,[tag],[],True), (replace(row,last_start=65),suffix,[tag],[],True),
+            (replace(row,resumes=2),suffix,[tag],[],True), (replace(row,active=True),suffix,[tag],[],True),
+            (row,[],[],[],True), (q.Offered(),[],[],[tag],True),
+        ]
+        for case in bad:
+            with self.subTest(case=case),self.assertRaises(q.Refused):
+                q.select_span(pin,*case)
+
+    def test_wire_missing_validator_fails_without_serving_any_suffix_and_records_path(self):
+        name=next(iter(self.specs));url_path="/models/"+name
+        with q.Peer(self.root,self.specs,prefix=64) as peer:
+            peer.release.set()
+            url=f"http://127.0.0.1:{peer.port}"+url_path
+            with urllib.request.urlopen(url,timeout=5) as r:self.assertEqual(r.read(),self.bodies[name])
+            q.wait_until(lambda:not peer.snapshot()[name].active,3,"response active")
+            with self.assertRaises(urllib.error.HTTPError) as c:
+                urllib.request.urlopen(urllib.request.Request(url,headers={"Range":"bytes=64-"}),timeout=5)
+            self.assertEqual(c.exception.code,412)
+            obs=[e for e in peer.trace if e["kind"]=="request"][-1]
+            self.assertEqual([obs[k] for k in ("path","range","ifRange","ifMatch","requestedOffset")],
+                             [url_path,["bytes=64-"],[],[],64])
+            denials=[e for e in peer.trace if e["kind"]=="refused"]
+            self.assertEqual([(e["connection"],e["offered"]) for e in denials],[(obs["connection"],0)])
+            self.assertEqual(peer.rows[name].wire,len(self.bodies[name]))
+            with self.assertRaises(AssertionError):peer.assert_complete()
+
+    def test_wire_rejects_wrong_authority_for_known_path(self):
+        name=next(iter(self.specs))
+        with q.Peer(self.root,self.specs,prefix=64) as peer:
+            req=urllib.request.Request(f"http://127.0.0.1:{peer.port}/models/{name}",headers={"Host":"nothere.invalid"})
+            with self.assertRaises(urllib.error.HTTPError) as c:urllib.request.urlopen(req,timeout=5)
+            self.assertEqual(c.exception.code,421)
+            self.assertEqual(peer.rows[name].wire,0)
+
+    def test_real_settlement_requires_same_issued_rows_cleared_and_present_correct_final_paths(self):
+        witness=self.verify()
+        data={"previous":self.ids,"remaining":[],"installed":{
+            n:{"path":q.APP_ROOT+n,"size":p.size,"dev":20,"ino":40+i}
+            for i,(n,p) in enumerate(self.specs.items())}}
+        def check(d,j=b"<map/>"):
+            return q.verify_settlement(json.dumps(d).encode(),witness,j,self.specs)
+        self.assertEqual(check(data),data)
+        for bad in ({**data,"previous":{}},{**data,"remaining":[11]},{**data,"installed":{}},{**data,"extra":1}):
+            with self.assertRaises(AssertionError):check(bad)
+        with self.assertRaises(AssertionError):check(data,journal(self.ids))
+        n=next(iter(self.specs))
+        for key,value in (("path",q.APP_ROOT+n+".part"),("dev",0),("ino",True),("ino",48),("size",3)):
+            broken=json.loads(json.dumps(data))
+            broken["installed"][n][key]=value
+            with self.assertRaises(AssertionError):check(broken)
+
+    def test_adb_installed_readback_uses_bounded_final_device_paths_and_refuses_changed_bytes(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        names=list(self.specs)
+        remote=dict(self.bodies)
+        def adb(*cmd,**kw):
+            args=list(cmd)
+            self.assertEqual(args[:4],["shell","-T","run-as",q.PACKAGE])
+            if args[4:]==["ls","-1A",q.APP_ROOT]:out="\n".join(names)+"\n"
+            else:
+                self.assertEqual(args[4:7],["stat","-c","%f:%s:%d:%i"])
+                name=next(n for n in names if q.APP_ROOT+n==args[7])
+                out=f"81b0:{len(remote[name])}:22:{400+names.index(name)}\n"
+            return SimpleNamespace(stdout=out.encode())
+        def read(args,**kw):
+            self.assertEqual(args[:7],["adb","shell","-T","run-as",q.PACKAGE,"head","-c"])
+            name=next(n for n in names if q.APP_ROOT+n==args[8])
+            self.assertEqual(int(args[7]),self.specs[name].size+1)
+            kw["stdout"].write(remote[name])
+            return SimpleNamespace(stderr=b"")
+        with patch.object(q,"adb",adb),patch.object(q.subprocess,"run",read):
+            self.assertEqual(q.app_readback(self.root/"from-device",self.specs),q.verify_pair(self.root,self.specs))
+            remote[names[0]]=b"!"*(len(remote[names[0]])-1)
+            with self.assertRaises(AssertionError):q.app_readback(self.root/"wrong-size",self.specs)
+            remote[names[0]]+=b"!"
+            with self.assertRaises((gzip.BadGzipFile,AssertionError)):
+                q.app_readback(self.root/"same-size-corrupt",self.specs)
+
 
 
 if __name__=="__main__":

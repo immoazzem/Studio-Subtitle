@@ -347,11 +347,7 @@ class TinyAsrDownloadBackupJourneyTest {
             await("genuine DownloadManager watcher completion", 300_000) {
                 !vm.state.value.downloading && vm.state.value.modelsReady
             }
-            val state = vm.state.value
-            assertNull(state.error)
-            assertEquals("Models verified. Ready for offline transcription.", state.info)
-            assertTrue(state.jobTrace.any { it.label == "Verifying TinyASR Japanese model" })
-            assertTrue(state.jobTrace.any { it.label == "Verifying TinyASR Silero speech detector" })
+            val settledState = vm.state.value
             val before = verifyInstalled()
             val emitted = requireNotNull(held).getJSONArray("rows")
             for (i in 0 until emitted.length()) {
@@ -360,11 +356,34 @@ class TinyAsrDownloadBackupJourneyTest {
                 if (ino > 0 && row.getInt("status") == DownloadManager.STATUS_RUNNING)
                     assertEquals(Identity(row.getLong("stageDev"), ino), before[row.getString("name")])
             }
-            val assetKeys = vm.modelAssets.value.map { it.key }.toSet()
-            assertEquals(pins.map { it.name }.toSet(), assetKeys)
+            val remaining = JSONArray()
+            requireNotNull(dm.query(DownloadManager.Query())).use { c ->
+                val idColumn = c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
+                while (c.moveToNext()) remaining.put(c.getLong(idColumn))
+            }
+            val previous = JSONObject()
+            for (i in 0 until emitted.length()) {
+                val row = emitted.getJSONObject(i)
+                previous.put(row.getString("name"), row.getLong("id"))
+            }
+            val finals = JSONObject()
+            pins.forEach { pin ->
+                val f = File(store.models, pin.name)
+                val inode = before.getValue(pin.name)
+                finals.put(pin.name, JSONObject().put("path", f.absolutePath)
+                    .put("size", f.length()).put("dev", inode.dev).put("ino", inode.ino))
+            }
             println("TINYASR_SELECTED_DOWNLOAD_VERIFIED ${before.entries.joinToString()}")
-            mark("download-complete")
-            await("independent host disables all radio and reverse", 120_000) { File(marks, "offline-ready").isFile }
+            mark("download-complete", JSONObject().put("previous", previous)
+                .put("remaining", remaining).put("installed", finals).toString())
+            // Do not open DocumentsUI until the host has separately read both final
+            // files over adb and checked both compressed and inflated lengths/hashes.
+            await("independent host readback and offline gate", 240_000) { File(marks, "offline-ready").isFile }
+            assertNull(settledState.error)
+            assertEquals("Models verified. Ready for offline transcription.", settledState.info)
+            assertTrue(settledState.jobTrace.any { it.label == "Verifying TinyASR Japanese model" })
+            assertTrue(settledState.jobTrace.any { it.label == "Verifying TinyASR Silero speech detector" })
+            await("refreshed model asset list") { vm.modelAssets.value.map { it.key }.toSet() == pins.map { it.name }.toSet() }
 
             val tree = documentTree(activity)
             assertTrue(children(tree).isEmpty())

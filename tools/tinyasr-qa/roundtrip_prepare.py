@@ -12,9 +12,9 @@ import tarfile
 ROOT=Path(__file__).resolve().parents[2]
 MAIN=Path("app/src/main/java/com/studiosubtitle")
 TINY=MAIN/"StudioTinyAsrModels.kt"
-REF="refs/heads/qa/tinyasr-download-backup-roundtrip"
+REF="refs/heads/qa/tinyasr-range-settlement"
 REPO="immoazzem/Studio-Subtitle"
-BASE="43f42f33275a92c15dd73e495cbd23dfba8b9b63"
+BASE="ce806c105ec622ccf80dca42595801b6d30629a0"
 APP="b7080decb47428da3ac9eac8d48ae784c11923ae"
 PINNED="https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/"
 LIVE="http://127.0.0.1:37371/models/"

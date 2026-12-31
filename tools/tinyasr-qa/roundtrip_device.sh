@@ -4,7 +4,7 @@ set -euo pipefail
 fixture="${1:?fixture directory}"
 test "${GITHUB_ACTIONS:-}" = true
 test "${GITHUB_REPOSITORY:-}" = immoazzem/Studio-Subtitle
-test "${GITHUB_REF:-}" = refs/heads/qa/tinyasr-download-backup-roundtrip
+test "${GITHUB_REF:-}" = refs/heads/qa/tinyasr-range-settlement
 python3 - <<'PY'
 import json, os
 e=json.load(open(os.environ["GITHUB_EVENT_PATH"]))
