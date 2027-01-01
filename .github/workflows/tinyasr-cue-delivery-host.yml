@@ -1,0 +1,78 @@
+name: TinyASR timed words to live preview and subtitle exports
+on:
+  push:
+    branches: ['qa/tinyasr-cue-delivery-host']
+    paths: ['tools/tinyasr-qa/cue-delivery/**', '.github/workflows/tinyasr-cue-delivery-host.yml']
+permissions:
+  contents: read
+jobs:
+  delivery:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-cue-delivery-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Build unchanged production JNI and C++ bridge against scripted v10 file API
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = b7080decb47428da3ac9eac8d48ae784c11923ae
+          mkdir "$RUNNER_TEMP/subject" "$RUNNER_TEMP/native" "$RUNNER_TEMP/parser"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/subject"
+          cd "$RUNNER_TEMP/subject"
+          python3 -B tools/tinyasr-qa/controls/prepare.py
+          cp tools/tinyasr-qa/cue-delivery/TinyCueDeliveryTest.kt app/src/test/java/com/studiosubtitle/
+          diff -qr "$GITHUB_WORKSPACE/app/src/main" app/src/main > "$RUNNER_TEMP/deltas" || test "$?" = 1
+          test "$(wc -l < "$RUNNER_TEMP/deltas")" -eq 1
+          grep -q '/StudioTinyAsrModels.kt differ$' "$RUNNER_TEMP/deltas"
+          curl -fsSL --max-time 45 https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/include/tinyasr.h -o "$RUNNER_TEMP/native/tinyasr.h"
+          test "$(git hash-object "$RUNNER_TEMP/native/tinyasr.h")" = 2e97db74fb34a57ca76f9f52c70d263620d5b6be
+          d=app/src/main/cpp/tinyasr
+          c++ -std=c++17 -fPIC -shared -Wall -Werror -Wl,-z,defs -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I"$RUNNER_TEMP/native" "$d/tinyasr_bridge.cpp" "$d/tinyasr_jni.cpp" tools/tinyasr-qa/cue-delivery/scripted_file.cpp -o "$RUNNER_TEMP/native/libstudiosubtitle_tinyasr.so"
+      - name: Supply small Android libcore JSON parser to host JVM only
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/parser"
+          curl -fsSL --max-time 45 'https://deb.debian.org/debian/pool/main/a/android-platform-libcore/libandroid-json-java_10.0.0+r36-1_all.deb' -o android-json.deb
+          echo 'ec9df493b75f755eef1677ec9851b071e08400f3baee578cd6e4cbef840309e6  android-json.deb' | sha256sum --check
+          dpkg-deb -x ./*.deb unpacked
+          jarfile="$(realpath unpacked/usr/share/java/com.android.json.jar)"
+          jar tf "$jarfile" | grep -Fx org/json/JSONArray.class
+          echo "TINY_TEST_JSON=$jarfile" >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/parser.gradle" <<'GROOVY'
+          allprojects {
+              tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  jvmArgs("-Xbootclasspath/a:" + System.getenv("TINY_TEST_JSON"))
+              }
+          }
+          GROOVY
+      - name: Exercise coordinator, live transcript and export rendering
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/subject"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash gradlew -I "$RUNNER_TEMP/parser.gradle" -PskipNative --no-daemon :app:testDebugUnitTest --tests com.studiosubtitle.TinyCueDeliveryTest
+      - name: Check case results and exact delivery markers
+        if: always()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/subject"
+          python3 - <<'PY'
+          from xml.etree.ElementTree import parse
+          r=parse('app/build/test-results/testDebugUnitTest/TEST-com.studiosubtitle.TinyCueDeliveryTest.xml').getroot()
+          print('COUNTS', {k:r.get(k) for k in ('tests','failures','errors','skipped')})
+          out=r.findtext('system-out','')
+          print(out)
+          assert [int(r.get(k)) for k in ('tests','failures','errors','skipped')] == [3,0,0,0]
+          assert {c.get('name') for c in r.findall('testcase')} == {'wordsThroughLiveAndExport','lateOutOfOrderRefusesFinal','badFinalJoinTypeRefusesFinal'}
+          assert 'DELIVERY ok previews=3 cues=3 pcm=32000+17 endpoint=2002 rawSrt=exact editedSrt=exact vtt=exact ass=3' in out
+          for reason in ('overlap','badjoin'):
+              assert 'DELIVERY '+reason+' previews=2 completedResult=false ready=false' in out
+          PY
