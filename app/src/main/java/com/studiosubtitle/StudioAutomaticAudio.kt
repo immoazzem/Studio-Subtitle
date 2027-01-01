@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 
 private val mediaExtensions = setOf("mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "mts", "m2ts", "mpeg", "mpg",
@@ -91,7 +92,7 @@ internal class StudioAutomaticAudio(private val context: Context) {
             val ready = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             check(resolver.update(uri, ready, null, null) == 1) { "Could not finish saving the WAV." }
             published = true
-            return Export(row(uri)?.name ?: suggested, false)
+            return Export(rowForDisplay(uri)?.name ?: suggested, false)
         } finally {
             if (!published) {
                 runCatching { resolver.delete(uri, null, null) }
@@ -101,7 +102,7 @@ internal class StudioAutomaticAudio(private val context: Context) {
     }
 
     fun savedName(projectId: String): String? = receipts.getString(projectId, null)?.let(Uri::parse)
-        ?.let(::row)?.takeIf { !it.pending && it.bytes > 44 }?.name
+        ?.let(::rowForDisplay)?.takeIf { !it.pending && it.bytes > 44 }?.name
 
     fun deleteSaved(projectId: String) {
         val uri = receipts.getString(projectId, null)?.let(Uri::parse) ?: return
@@ -109,11 +110,19 @@ internal class StudioAutomaticAudio(private val context: Context) {
         receipts.edit().remove(projectId).commit()
     }
 
-    private fun row(uri: Uri): Row? = runCatching {
-        resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.IS_PENDING,
-            MediaStore.MediaColumns.SIZE), null, null, null)?.use { c ->
+    // Write/delete may forget or replace the receipt only after a successful lookup.
+    // An empty cursor confirms absence; a null cursor or a failed read does not.
+    private fun row(uri: Uri): Row? = try {
+        val cursor = resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.IS_PENDING,
+            MediaStore.MediaColumns.SIZE), null, null, null) ?: throw IOException("MediaStore returned no cursor.")
+        cursor.use { c ->
             if (c.moveToFirst()) Row(c.getString(0).orEmpty().ifBlank { "studio-audio.wav" }, c.getInt(1) != 0, c.getLong(2))
             else null
         }
-    }.getOrNull()
+    } catch (e: Exception) {
+        throw IOException("Could not check the saved WAV in Music. Try again when storage is available.", e)
+    }
+
+    // A display-name refresh (including after confirmed publication) does not change any receipt.
+    private fun rowForDisplay(uri: Uri): Row? = try { row(uri) } catch (_: IOException) { null }
 }
