@@ -1,13 +1,13 @@
-name: TinyASR ViewModel stored-track preservation
+name: TinyASR host notification and stored-track gate
 on:
   push:
-    branches: ['qa/tinyasr-vm-failure-host']
+    branches: ['qa/tinyasr-vm-notification-adapter']
     paths: ['tools/tinyasr-qa/vm-failure/**', '.github/workflows/tinyasr-vm-failure-host.yml']
 permissions:
   contents: read
 jobs:
   preservation:
-    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-vm-failure-host'
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-vm-notification-adapter'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -31,6 +31,10 @@ jobs:
           printf '\nandroid { testOptions.unitTests.isReturnDefaultValues = true }\n' >> app/build.gradle.kts
           mkdir "$RUNNER_TEMP/android-shell"
           javac --release 17 -d "$RUNNER_TEMP/android-shell" tools/tinyasr-qa/vm-failure/{AtomicFile,SystemClock}.java
+          # Context is not bootstrap-loaded: keep the Intent shim on the test application classpath.
+          mkdir "$RUNNER_TEMP/intent-classes"
+          javac --release 17 -cp "$ANDROID_HOME/platforms/android-35/android.jar" -d "$RUNNER_TEMP/intent-classes" tools/tinyasr-qa/vm-failure/Intent.java
+          jar cf "$RUNNER_TEMP/qa-intent.jar" -C "$RUNNER_TEMP/intent-classes" .
           jar cf "$RUNNER_TEMP/host-shell.jar" -C "$RUNNER_TEMP/android-shell" .
           grep -F 'fun runMediaJob() { vm.start();' app/src/main/java/com/studiosubtitle/MainActivity.kt
           diff -qr "$GITHUB_WORKSPACE/app/src/main" app/src/main > "$RUNNER_TEMP/deltas" || test "$?" = 1
@@ -57,6 +61,12 @@ jobs:
                   jvmArgs("-Xbootclasspath/a:" + System.getenv("TINY_TEST_JSON") + ":" + System.getenv("RUNNER_TEMP") + "/host-shell.jar")
               }
           }
+          gradle.projectsEvaluated {
+              rootProject.project(':app').tasks.named('testDebugUnitTest').configure { t ->
+                  def original = t.classpath
+                  t.classpath = t.project.files(System.getenv("RUNNER_TEMP") + "/qa-intent.jar") + original
+              }
+          }
           GROOVY
       - name: Open saved project, start normal worker, observe native finish, reopen from disk
         shell: bash
@@ -78,8 +88,11 @@ jobs:
           print(out)
           for failure in r.findall('./testcase/failure'):
               print((failure.text or '')[:6000])
-          assert [int(r.get(k)) for k in ('tests','failures','errors','skipped')] == [3,0,0,0]
-          assert {c.get('name') for c in r.findall('testcase')} == {'lateFailureKeepsDistinctEditedAndRawTracks','lateFailureCreatesNoTracksOnEmptyProject','goodFinishReplacesTracksAndReopens'}
+          assert 'INTENT_GATE fluent=same target=StudioBackgroundService calls=2 actions=MEDIA,DOWNLOAD no_service=true' in out
+          for mode,prior in [('ok','true'),('overlap','true'),('overlap','false')]:
+              assert f'VM_NOTICE mode={mode} prior={prior} calls=1 action=MEDIA target=StudioBackgroundService' in out
+          assert [int(r.get(k)) for k in ('tests','failures','errors','skipped')] == [4,0,0,0]
+          assert {c.get('name') for c in r.findall('testcase')} == {'adapterIsolatedFluentAndServiceCalls','lateFailureKeepsDistinctEditedAndRawTracks','lateFailureCreatesNoTracksOnEmptyProject','goodFinishReplacesTracksAndReopens'}
           for result in ('overlap prior=true live=2 refreshed=true stored=2 saved=true','overlap prior=false live=2 refreshed=true stored=0 saved=false','ok prior=true live=2 refreshed=true stored=3 saved=true'):
               assert 'VM_GATE mode='+result in out
           PY
