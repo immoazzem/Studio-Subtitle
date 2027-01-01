@@ -110,7 +110,13 @@ class StudioStore(private val ctx: Context) {
 
     private fun entry(id: String) = File(projects, id + ".json")
     // App components share a process; separate StudioStore instances must agree on slot ownership.
-    private companion object { val japaneseLock = Any() }
+    private companion object {
+        val japaneseLock = Any()
+        // AtomicFile.openRead may roll back an in-flight metadata write on older Android.
+        val metadataLock = Any()
+    }
+    private fun legacyBackup(base: File) = File(base.path + ".bak")
+    private fun hasCommittedLegacyFile(base: File) = base.isFile || legacyBackup(base).isFile
     private data class TrackFiles(val cues: File, val raw: File, val slot: Char?)
     internal data class JapaneseState(val cues: List<Cue>, val saved: Boolean, val hasRaw: Boolean)
     private fun head(id: String) = File(projects, id + ".ja-head")
@@ -164,18 +170,27 @@ class StudioStore(private val ctx: Context) {
             throw java.io.IOException("Could not verify that the cue edits were saved.")
         }
     }
-    fun save(p: StudioProject) = atomicWrite(entry(p.id), JSONObject()
-        .put("id", p.id).put("uri", p.uri).put("title", p.title).put("track", p.track)
-        .put("mode", p.mode.name).put("fingerprint", p.fingerprint).put("opened", p.opened).toString())
-    fun projects(): List<StudioProject> = projects.listFiles().orEmpty().filter { it.extension == "json" }.mapNotNull {
-        runCatching {
-            val j = JSONObject(AtomicFile(it).readFully().toString(Charsets.UTF_8))
-            StudioProject(j.getString("id"), j.getString("uri"), j.getString("title"), j.getInt("track"),
-                StudioMode.valueOf(j.getString("mode")), j.getString("fingerprint"), j.getLong("opened"))
-        }.getOrNull()
-    }.sortedByDescending { it.opened }
-    private fun hasCues(files: TrackFiles) = files.cues.isFile ||
-        (files.slot == null && File(files.cues.path + ".bak").isFile)
+    fun save(p: StudioProject) = synchronized(metadataLock) {
+        atomicWrite(entry(p.id), JSONObject()
+            .put("id", p.id).put("uri", p.uri).put("title", p.title).put("track", p.track)
+            .put("mode", p.mode.name).put("fingerprint", p.fingerprint).put("opened", p.opened).toString())
+    }
+    fun projects(): List<StudioProject> = synchronized(metadataLock) {
+        projects.listFiles().orEmpty().mapNotNull { file ->
+            when {
+                file.name.endsWith(".json.bak") && file.isFile -> File(projects, file.name.removeSuffix(".bak"))
+                file.extension == "json" && file.isFile -> file
+                else -> null // .new is not a committed first write.
+            }
+        }.distinct().mapNotNull { base ->
+            runCatching {
+                val j = JSONObject(AtomicFile(base).readFully().toString(Charsets.UTF_8))
+                StudioProject(j.getString("id"), j.getString("uri"), j.getString("title"), j.getInt("track"),
+                    StudioMode.valueOf(j.getString("mode")), j.getString("fingerprint"), j.getLong("opened"))
+            }.getOrNull()
+        }.sortedByDescending { it.opened }
+    }
+    private fun hasCues(files: TrackFiles) = if (files.slot == null) hasCommittedLegacyFile(files.cues) else files.cues.isFile
     fun hasCues(id: String) = synchronized(japaneseLock) { hasCues(currentTracks(id)) }
 
     private fun readCues(files: TrackFiles): List<Cue> {
@@ -242,7 +257,12 @@ class StudioStore(private val ctx: Context) {
             .put("contextLines", track.contextLines).put("cues", a).toString())
     }
 
-    private fun presentRaw(files: TrackFiles): File? = files.raw.takeIf { it.isFile && it.length() > 0 }
+    private fun presentRaw(files: TrackFiles): File? {
+        // Pre-slot raw used AtomicFile too. Its .bak, even if empty, is the last commit;
+        // the base can contain an abandoned partial write. Never use backups for a selected slot.
+        val raw = if (files.slot == null) legacyBackup(files.raw).takeIf { it.exists() } ?: files.raw else files.raw
+        return raw.takeIf { it.isFile && it.length() > 0 }
+    }
     fun rawJapaneseSrt(id: String): File? = synchronized(japaneseLock) { presentRaw(currentTracks(id)) }
     // Open while pinned; a later slot reuse cannot change bytes through this descriptor.
     internal fun openRawJapaneseSrt(id: String) = synchronized(japaneseLock) {
@@ -253,9 +273,9 @@ class StudioStore(private val ctx: Context) {
         info(uri, OpenableColumns.DISPLAY_NAME) ?: fallback
 
     /** Publish metadata last. Reimport of an identical source never overwrites local edits. */
-    fun storeSubtitleImport(p: StudioProject, cues: List<Cue>) = synchronized(this) {
+    fun storeSubtitleImport(p: StudioProject, cues: List<Cue>) = synchronized(metadataLock) {
         require(p.mode.subtitleOnly && p.uri.isEmpty() && cues.isNotEmpty())
-        val existing = entry(p.id).isFile && hasCues(p.id)
+        val existing = hasCommittedLegacyFile(entry(p.id)) && hasCues(p.id)
         if (!existing) saveCues(p.id, cues)
         save(p)
     }
