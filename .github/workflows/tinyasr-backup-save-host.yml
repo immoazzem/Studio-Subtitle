@@ -1,18 +1,18 @@
 name: TinyASR model backup save (host)
 on:
   push:
-    branches: ['qa/tinyasr-backup-save-runtime-preflight']
+    branches: ['qa/tinyasr-backup-save-central-requalified']
     paths: ['tools/tinyasr-qa/save/**', '.github/workflows/tinyasr-backup-save-host.yml']
 permissions:
   contents: read
 jobs:
   save:
-    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-backup-save-runtime-preflight'
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-backup-save-central-requalified'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with: {persist-credentials: false}
+        with: {persist-credentials: false, fetch-depth: 2}
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with: {distribution: temurin, java-version: '17'}
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
@@ -21,7 +21,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD:app)" = b7080decb47428da3ac9eac8d48ae784c11923ae
+          test "$(git rev-parse HEAD^)" = efef528fba6d9620ae3dac5687b25faf6449cbe8
+          test "$(git rev-parse HEAD:app)" = "$(git rev-parse HEAD^:app)"
+          test "$(git rev-parse HEAD:tools/tinyasr-qa/save/BackupSaveHostTest.kt)" = 042c140cf2c9a819eea46914f7223a9c67bea671
+          echo "PRODUCT efef528fba6d9620ae3dac5687b25faf6449cbe8 APP_TREE $(git rev-parse HEAD:app)"
           dir="$RUNNER_TEMP/save-host"
           mkdir "$dir"
           git archive HEAD | tar -x -C "$dir"
@@ -40,7 +43,7 @@ jobs:
           python3 - <<'PY'
           from hashlib import sha512
           from pathlib import Path
-          from urllib.request import HTTPRedirectHandler, build_opener
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
           from zipfile import ZipFile
           import os
           class NoRedirect(HTTPRedirectHandler):
@@ -52,23 +55,38 @@ jobs:
           for version, size, pin in [["9-robolectric-4913185-2-i7",106130412,"24687b9ea919eb20f5e27e47274f2aa711e98eb332d4769d34044a3b4952a71393831d0a3f61ba726dc8fe220673a76138c11a0716f304999e5b029146fe88eb"],["15-robolectric-12650502-i7",199527464,"87bdd0341838f5f630e1ff412ab29cb2f06e0f8cb7751f14679d11b4ee6084873001f8f6a8581ae6e139fa7c9a654b632412827430f984ebecc3c2588674f7e7"]]:
               name = f"android-all-instrumented-{version}.jar"
               url = f"https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/{version}/{name}"
+              with open_url(Request(url,headers={"Range":"bytes=0-3"}), timeout=30) as r:
+                  assert r.status == 206 and r.headers.get("Content-Range") == f"bytes 0-3/{size}" and r.read(5) == b"PK\x03\x04" and r.geturl()==url
+                  print("JAR_RANGE_OK",version,size,flush=True)
               with open_url(url + ".sha512", timeout=30) as r:
                   assert r.status == 200 and r.read(256).decode("ascii").strip() == pin, "Central SHA-512 differs from independent pin"
               tmp = dest / (name + ".part")
               hashed, count = sha512(), 0
-              with open_url(url, timeout=90) as r, tmp.open("xb") as out:
-                  assert r.status == 200 and r.geturl() == url
-                  while buf := r.read(1 << 20):
-                      count += len(buf)
-                      assert count <= size
-                      hashed.update(buf)
-                      out.write(buf)
+              candidates = [Path.home()/".m2"/"repository"/"org"/"robolectric"/"android-all-instrumented"/version/name]
+              candidates += list((Path.home()/".gradle"/"caches"/"modules-2"/"files-2.1"/"org.robolectric"/"android-all-instrumented"/version).glob("*/"+name))
+              cached = next((f for f in candidates if f.is_file() and f.stat().st_size == size), None)
+              if cached is not None:
+                  import shutil
+                  shutil.copyfile(cached,tmp)
+                  with tmp.open("rb") as file:
+                      while buf := file.read(1 << 20):
+                          count += len(buf)
+                          hashed.update(buf)
+                  print("LOCAL_CACHE",version,flush=True)
+              else:
+                  with open_url(url, timeout=90) as r, tmp.open("xb") as out:
+                      assert r.status == 200 and r.geturl() == url
+                      while buf := r.read(1 << 20):
+                          count += len(buf)
+                          assert count <= size
+                          hashed.update(buf)
+                          out.write(buf)
               assert count == size and hashed.hexdigest() == pin
               with ZipFile(tmp) as jar:
                   assert jar.getinfo("android/os/Build.class").file_size > 0
                   assert jar.getinfo("resources.arsc").file_size > 0
               tmp.rename(dest / name)
-              print("QUALIFIED", version, count, "sha512="+pin, "HTTP 200", flush=True)
+              print("QUALIFIED", version, count, "sha512="+pin, "SHA512_OK", flush=True)
           print("ROBOLECTRIC_OFFLINE_DIR_READY", len(list(dest.glob("*.jar"))))
           PY
           cat >> "$RUNNER_TEMP/save-host/app/build.gradle.kts" <<'KOTLIN'
