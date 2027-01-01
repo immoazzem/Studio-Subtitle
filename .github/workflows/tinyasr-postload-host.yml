@@ -1,0 +1,55 @@
+name: TinyASR post-load lifecycle (scripted host JNI)
+on:
+  push:
+    branches: ['qa/tinyasr-postload-host']
+    paths: ['tools/tinyasr-qa/postload/**', '.github/workflows/tinyasr-postload-host.yml']
+permissions:
+  contents: read
+jobs:
+  postload:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-postload-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Prepare test-only JNI endpoint and neutral files
+        shell: bash
+        run: |
+          set -eu -o pipefail
+          test "$(git rev-parse HEAD:app)" = b7080decb47428da3ac9eac8d48ae784c11923ae
+          mkdir "$RUNNER_TEMP/postload" "$RUNNER_TEMP/postload-jni"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/postload"
+          cd "$RUNNER_TEMP/postload"
+          python3 -B tools/tinyasr-qa/controls/prepare.py
+          cp tools/tinyasr-qa/postload/TinyPostLoadTest.kt app/src/test/java/com/studiosubtitle/
+          diff -qr "$GITHUB_WORKSPACE/app/src/main" app/src/main > "$RUNNER_TEMP/deltas" || test "$?" = 1
+          test "$(wc -l < "$RUNNER_TEMP/deltas")" -eq 1
+          grep -q '/StudioTinyAsrModels.kt differ$' "$RUNNER_TEMP/deltas"
+          cc -std=c11 -Wall -Werror -fPIC -shared -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" tools/tinyasr-qa/postload/scripted_jni.c -o "$RUNNER_TEMP/postload-jni/libstudiosubtitle_tinyasr.so"
+      - name: Run production coordinator through a scripted JNI boundary
+        shell: bash
+        run: |
+          set -eu -o pipefail
+          cd "$RUNNER_TEMP/postload"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/postload-jni${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash gradlew -PskipNative --no-daemon :app:testDebugUnitTest --tests 'com.studiosubtitle.TinyPostLoadTest'
+      - name: Verify all observed native-call sequences
+        if: always()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/postload"
+          python3 - <<'PY'
+          from xml.etree.ElementTree import parse
+          r=parse('app/build/test-results/testDebugUnitTest/TEST-com.studiosubtitle.TinyPostLoadTest.xml').getroot()
+          print('POSTLOAD_COUNTS', {k:r.get(k) for k in ('tests','failures','errors','skipped')})
+          out=r.findtext('system-out','')
+          print(out)
+          assert [int(r.get(k)) for k in ('tests','failures','errors','skipped')] == [6,0,0,0]
+          assert {c.get('name') for c in r.findall('testcase')} == {'badModelHandle','badSessionHandle','failureInFinalization','malformedFinalBatch','cancellationDuringFinalBatch','completeWithoutWords'}
+          assert out.count('POSTLOAD mode=')==6
+          PY
