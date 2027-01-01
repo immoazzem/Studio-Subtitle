@@ -27,6 +27,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 
@@ -105,7 +109,42 @@ class StudioStore(private val ctx: Context) {
         if (!StudioModels.available(models, required) && StudioModels.available(legacyModels, required)) legacyModels else models
 
     private fun entry(id: String) = File(projects, id + ".json")
-    private fun cueFile(id: String) = File(projects, id + ".cues")
+    // App components share a process; separate StudioStore instances must agree on slot ownership.
+    private companion object { val japaneseLock = Any() }
+    private data class TrackFiles(val cues: File, val raw: File, val slot: Char?)
+    internal data class JapaneseState(val cues: List<Cue>, val saved: Boolean, val hasRaw: Boolean)
+    private fun head(id: String) = File(projects, id + ".ja-head")
+    private fun tracks(id: String, slot: Char?): TrackFiles {
+        val prefix = if (slot == null) id else "$id.ja-$slot"
+        return TrackFiles(File(projects, "$prefix.cues"), File(projects, "$prefix.raw-ja.srt"), slot)
+    }
+
+    private fun currentTracks(id: String): TrackFiles {
+        val slot = try {
+            Files.newInputStream(head(id).toPath()).use { input ->
+                val tag = input.read()
+                if ((tag != 'a'.code && tag != 'b'.code) || input.read() != -1)
+                    throw IOException("The saved Japanese track selection could not be read.")
+                tag.toChar()
+            }
+        } catch (_: NoSuchFileException) { null } // Only a missing selector denotes a legacy project.
+        val files = tracks(id, slot)
+        if (slot != null && (!files.cues.isFile || !files.raw.isFile))
+            throw IOException("The selected Japanese subtitle pair is incomplete.")
+        return files
+    }
+
+    // Same private directory and a required atomic move; never fall back to copy/delete.
+    // The active name is never opened for writing. An interrupted .pending is ignored/reused.
+    private fun replaceTrackFile(file: File, text: String, beforeMove: () -> Unit = {}) {
+        val staged = File(file.parentFile, file.name + ".pending")
+        try {
+            staged.outputStream().use { out -> out.write(text.toByteArray(Charsets.UTF_8)); out.fd.sync() }
+            beforeMove()
+            Files.move(staged.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally { if (staged.isFile) staged.delete() }
+    }
+
     private fun englishFile(id: String) = File(projects, id + ".en.cues")
     fun audioFile(p: StudioProject) = File(audio, sha256(p.fingerprint + ":" + p.track) + ".wav")
     fun cachedCount() = audio.listFiles()?.count { it.extension == "wav" } ?: 0
@@ -135,20 +174,54 @@ class StudioStore(private val ctx: Context) {
                 StudioMode.valueOf(j.getString("mode")), j.getString("fingerprint"), j.getLong("opened"))
         }.getOrNull()
     }.sortedByDescending { it.opened }
-    fun hasCues(id: String) = cueFile(id).isFile
-    fun loadCues(id: String): List<Cue> {
-        if (!hasCues(id)) return emptyList()
-        val a = JSONArray(AtomicFile(cueFile(id)).readFully().toString(Charsets.UTF_8))
+    private fun hasCues(files: TrackFiles) = files.cues.isFile ||
+        (files.slot == null && File(files.cues.path + ".bak").isFile)
+    fun hasCues(id: String) = synchronized(japaneseLock) { hasCues(currentTracks(id)) }
+
+    private fun readCues(files: TrackFiles): List<Cue> {
+        if (!hasCues(files)) return emptyList()
+        // Legacy writes used Android AtomicFile; allow its normal .bak recovery.
+        val content = if (files.slot == null) AtomicFile(files.cues).readFully().toString(Charsets.UTF_8)
+            else files.cues.readText(Charsets.UTF_8)
+        val a = JSONArray(content)
         return List(a.length()) { i ->
             val j = a.getJSONObject(i)
             Cue(j.getLong("start"), j.getLong("end"), j.getString("text"))
         }
     }
-    fun saveCues(id: String, cues: List<Cue>, verify: Boolean = false) {
+    fun loadCues(id: String) = synchronized(japaneseLock) { readCues(currentTracks(id)) }
+    internal fun loadJapaneseState(id: String) = synchronized(japaneseLock) {
+        val files = currentTracks(id)
+        JapaneseState(readCues(files), hasCues(files), presentRaw(files) != null)
+    }
+
+    private fun cueJson(cues: List<Cue>): String {
         val a = JSONArray()
         cues.forEach { a.put(JSONObject().put("start", it.startMs).put("end", it.endMs).put("text", it.text)) }
-        atomicWrite(cueFile(id), a.toString(), verify)
+        return a.toString()
     }
+    fun saveCues(id: String, cues: List<Cue>, verify: Boolean = false): Unit = synchronized(japaneseLock) {
+        val files = currentTracks(id)
+        val content = cueJson(cues)
+        if (files.slot == null) atomicWrite(files.cues, content, verify)
+        else {
+            replaceTrackFile(files.cues, content)
+            if (verify && files.cues.readText(Charsets.UTF_8) != content)
+                throw IOException("Could not verify that the cue edits were saved.")
+        }
+    }
+
+    /** A rerun stages both tracks off to the side. The head rename publishes both, or neither. */
+    internal fun saveRecognitionTracks(id: String, cues: List<Cue>, raw: List<Cue>, check: () -> Unit) =
+        synchronized(japaneseLock) {
+            val next = if (currentTracks(id).slot == 'a') 'b' else 'a'
+            val files = tracks(id, next)
+            check()
+            replaceTrackFile(files.cues, cueJson(cues))
+            check()
+            replaceTrackFile(files.raw, if (raw.isEmpty()) "" else Subtitle.srt(raw, preserveRecognizerSpacing = true))
+            replaceTrackFile(head(id), next.toString(), check)
+        }
 
     fun loadEnglish(id: String): StudioEnglishTrack? = try {
         val data = JSONObject(AtomicFile(englishFile(id)).readFully().toString(Charsets.UTF_8))
@@ -169,10 +242,12 @@ class StudioStore(private val ctx: Context) {
             .put("contextLines", track.contextLines).put("cues", a).toString())
     }
 
-    private fun rawSrtFile(id: String) = File(projects, id + ".raw-ja.srt")
-    fun rawJapaneseSrt(id: String): File? = rawSrtFile(id).takeIf { it.isFile && it.length() > 0 }
-    fun saveRawJapanese(id: String, cues: List<Cue>) =
-        atomicWrite(rawSrtFile(id), if (cues.isEmpty()) "" else Subtitle.srt(cues, preserveRecognizerSpacing = true))
+    private fun presentRaw(files: TrackFiles): File? = files.raw.takeIf { it.isFile && it.length() > 0 }
+    fun rawJapaneseSrt(id: String): File? = synchronized(japaneseLock) { presentRaw(currentTracks(id)) }
+    // Open while pinned; a later slot reuse cannot change bytes through this descriptor.
+    internal fun openRawJapaneseSrt(id: String) = synchronized(japaneseLock) {
+        presentRaw(currentTracks(id))?.inputStream()
+    }
 
     fun sourceTitle(uri: Uri, fallback: String = "Untitled media"): String =
         info(uri, OpenableColumns.DISPLAY_NAME) ?: fallback
@@ -410,11 +485,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     private fun showProject(p: StudioProject) {
-        val cues = store.loadCues(p.id)
+        val japanese = store.loadJapaneseState(p.id)
+        val cues = japanese.cues
         val english = runCatching { store.loadEnglish(p.id) }
         val track = english.getOrNull()
-        _state.update { it.copy(active = p, pick = null, cues = cues, savedCues = store.hasCues(p.id),
-            hasAudio = !p.mode.subtitleOnly && validAudio(p), hasRawJapanese = store.rawJapaneseSrt(p.id) != null,
+        _state.update { it.copy(active = p, pick = null, cues = cues, savedCues = japanese.saved,
+            hasAudio = !p.mode.subtitleOnly && validAudio(p), hasRawJapanese = japanese.hasRaw,
             savedExtractedWav = savedExtractedWav(p),
             englishTrack = track, englishStale = track?.matches(cues) == false,
             error = if (english.isFailure) "The saved English track could not be opened." else null, info = null) }
@@ -1021,10 +1097,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
         check()
         progress("Saving subtitles", null)
-        store.saveCues(p.id, cues)
-        store.saveRawJapanese(p.id, rawFirst)
-        _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),
-            englishStale = it.englishTrack?.matches(cues) == false) else it }
+        synchronized(store) {
+            store.saveRecognitionTracks(p.id, cues, rawFirst, check)
+            // An autosave queued by the previous editor must not overwrite a committed rerun.
+            revisions[p.id] = (revisions[p.id] ?: 0L) + 1L
+            _state.update { if (it.active?.id == p.id) it.copy(cues = cues, savedCues = true, hasRawJapanese = rawFirst.isNotEmpty(),
+                englishStale = it.englishTrack?.matches(cues) == false) else it }
+        }
         return if (cues.isEmpty()) {
             if (rawFirst.isEmpty()) "No Japanese subtitles were recognized. Check the selected audio track and sensitivity."
             else "No lines remained after cleanup. Raw Japanese SRT is available."
@@ -1284,9 +1363,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun prepareClassicCleanup() {
         val project = _state.value.active ?: return
         runWork("Cleaning raw Japanese subtitles") { check ->
-            val source = store.rawJapaneseSrt(project.id)
+            val raw = store.openRawJapaneseSrt(project.id)?.use { StudioSrtImport.parse(it, check) }
                 ?: error("No raw Japanese output for this project. Transcribe again first.")
-            val raw = source.inputStream().use { StudioSrtImport.parse(it, check) }
             val dictionary = ctx.assets.open("whisperjav-cleanup/ja-v08.json").bufferedReader().use {
                 JSONArray(it.readText())
             }
@@ -1317,13 +1395,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     fun exportRawJapanese(uri: Uri) {
         val project = _state.value.active ?: return
         runWork("Saving raw Japanese SRT") { check ->
-            val source = store.rawJapaneseSrt(project.id) ?: error("No raw Japanese output for this project. Transcribe again first.")
-            ctx.contentResolver.openOutputStream(uri, "wt")?.buffered()?.use { out ->
-                source.inputStream().use { input ->
+            val source = store.openRawJapaneseSrt(project.id) ?: error("No raw Japanese output for this project. Transcribe again first.")
+            source.use { input ->
+                ctx.contentResolver.openOutputStream(uri, "wt")?.buffered()?.use { out ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) { check(); val n = input.read(buffer); if (n < 0) break; out.write(buffer, 0, n) }
-                }
-            } ?: error("Could not open the export destination.")
+                } ?: error("Could not open the export destination.")
+            }
             _state.update { it.copy(info = "Raw Japanese SRT saved.") }
         }
     }
