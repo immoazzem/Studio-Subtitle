@@ -1,0 +1,64 @@
+name: Legacy project and track recovery
+on:
+  push:
+    branches: ['qa/tinyasr-legacy-track-recovery']
+    paths: ['tools/tinyasr-qa/legacy-recovery/**', '.github/workflows/tinyasr-legacy-track-recovery.yml']
+permissions:
+  contents: read
+jobs:
+  legacy-recovery:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-legacy-track-recovery'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {fetch-depth: 6, persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Verify app identity and fetch the two pinned host inputs (no system image)
+        shell: bash
+        run: |
+          set -euo pipefail
+          old=b94cedf8f94fc4ae50d878132894b3607590b064
+          test "$(git rev-parse "$old:app")" = df314196dc728091196af001fd2f9ba436e913c4
+          test "$(git rev-parse HEAD:app)" = 1c2a3b8bc5b9244a30e3a0d2225652dc11d2b73d
+          test "$(git rev-parse HEAD^:app)" = 1c2a3b8bc5b9244a30e3a0d2225652dc11d2b73d
+          test "$(git diff --name-only "$old" HEAD -- app)" = app/src/main/java/com/studiosubtitle/StudioJobs.kt
+          mkdir "$RUNNER_TEMP/legacy-base"
+          git archive "$old" app/src/main/java/com/studiosubtitle/StudioJobs.kt app/src/main/java/com/studiosubtitle/Subtitle.kt app/src/main/java/com/studiosubtitle/StudioEnglishTrack.kt | tar -x -C "$RUNNER_TEMP/legacy-base"
+          curl -fsSL --max-time 45 https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-9.0.0_r1/core/java/android/util/AtomicFile.java -o "$RUNNER_TEMP/AtomicFile.java"
+          test "$(git hash-object "$RUNNER_TEMP/AtomicFile.java")" = cf7ed9b0566dd22dc14314e206861f4e1f5ed059
+          url=https://repo.maven.apache.org/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar
+          curl -fsSL --max-time 45 "$url" -o "$RUNNER_TEMP/android-json.jar"
+          echo "dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79  $RUNNER_TEMP/android-json.jar" | sha256sum --check
+          kotlinc -version
+      - name: Reproduce six baseline failures, then check all eight isolated fixtures on the correction
+        shell: bash
+        run: |
+          set -euo pipefail
+          common="$GITHUB_WORKSPACE/tools/tinyasr-qa/legacy-recovery"
+          json="$RUNNER_TEMP/android-json.jar"
+          for variant in red green; do
+            source="$GITHUB_WORKSPACE"
+            if [ "$variant" = red ]; then source="$RUNNER_TEMP/legacy-base"; fi
+            out="$RUNNER_TEMP/legacy-$variant"
+            python3 -B "$common/prepare.py" "$source" "$RUNNER_TEMP/AtomicFile.java" "$out"
+            mkdir "$out/java-classes" "$out/kotlin-classes"
+            javac --release 17 -d "$out/java-classes" $(find "$out/java" -name '*.java')
+            kotlinc -jvm-target 17 -classpath "$out/java-classes:$json" -d "$out/kotlin-classes" "$out"/kt/*.kt "$common/LegacyRecoveryProbe.kt"
+            status=0
+            kotlin -classpath "$out/java-classes:$out/kotlin-classes:$json" com.studiosubtitle.LegacyRecoveryProbeKt "$out/fixtures" >"$out/result" 2>&1 || status=$?
+            cat "$out/result"
+            if [ "$variant" = red ]; then
+              test "$status" = 1
+              grep -Fx "RESULT total=8 failures=6 names=metadata-backup-only-list,identical-reimport-before-list,raw-partial-base,raw-backup-only,empty-raw-backup-wins,two-store-list-does-not-rollback-writer" "$out/result"
+            else
+              test "$status" = 0
+              grep -Fx "RESULT total=8 failures=0 names=" "$out/result"
+            fi
+          done
+      - name: Compile the unchanged production pins and full app Kotlin sources against the Android SDK
+        shell: bash
+        run: bash gradlew --no-daemon -PskipNative :app:compileDebugKotlin
