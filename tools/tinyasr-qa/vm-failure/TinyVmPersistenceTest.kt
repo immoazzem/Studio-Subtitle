@@ -120,7 +120,8 @@ class TinyVmPersistenceTest {
             }
             store.save(other);store.saveCues(other.id,listOf(Cue(12,160,"Other project.")),true)
             store.save(p);val audio=store.audioFile(p);val originalWav=wav();audio.writeBytes(originalWav)
-            if(existing){store.saveCues(p.id,edited,true);store.saveRawJapanese(p.id,raw)}
+            if(existing){store.saveCues(p.id,edited,true)
+                File(app.filesDir,"studio/projects/subject.raw-ja.srt").writeText(Subtitle.srt(raw,preserveRecognizerSpacing=true))}
             val before=snapshot(app.filesDir)
             val vm=StudioViewModel(app)
             vm.setPreset(preset)
