@@ -1,0 +1,37 @@
+name: Public WAV receipt recovery host gate
+on:
+  push:
+    branches: ['qa/extracted-wav-receipt-recovery']
+    paths:
+      - '.github/workflows/wav-receipt-recovery.yml'
+      - 'tools/tinyasr-qa/wav-receipt/**'
+      - 'app/src/main/java/com/studiosubtitle/StudioAutomaticAudio.kt'
+permissions:
+  contents: read
+jobs:
+  wav-receipt:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/extracted-wav-receipt-recovery'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Qualify only this runner's preinstalled tools; no installs or fallback
+        run: |
+          set -euo pipefail
+          for tool in java kotlinc python3 git; do command -v "$tool"; done
+          kotlinc -version
+          java -version
+          python3 --version
+          git --version
+          compilerhome="$(cd "$(dirname "$(realpath "$(command -v kotlinc)")")/.." && pwd)"
+          test -s "$compilerhome/lib/kotlin-stdlib.jar"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /app/src/main/java/com/studiosubtitle/StudioAutomaticAudio.kt
+            /app/src/main/java/com/studiosubtitle/StudioJobs.kt
+            /app/src/main/java/com/studiosubtitle/MainActivity.kt
+            /tools/tinyasr-qa/wav-receipt/
+      - name: Verify exact production action and receipt behavior, independently read public bytes
+        run: bash tools/tinyasr-qa/wav-receipt/run.sh "$RUNNER_TEMP/wav-receipt"
