@@ -1,0 +1,85 @@
+name: TinyASR ViewModel stored-track preservation
+on:
+  push:
+    branches: ['qa/tinyasr-vm-failure-host']
+    paths: ['tools/tinyasr-qa/vm-failure/**', '.github/workflows/tinyasr-vm-failure-host.yml']
+permissions:
+  contents: read
+jobs:
+  preservation:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-vm-failure-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Build unchanged production JNI and C++ bridge against scripted v10 file API
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = b7080decb47428da3ac9eac8d48ae784c11923ae
+          mkdir "$RUNNER_TEMP/subject" "$RUNNER_TEMP/native" "$RUNNER_TEMP/parser"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/subject"
+          cd "$RUNNER_TEMP/subject"
+          python3 -B tools/tinyasr-qa/controls/prepare.py
+          python3 -B tools/tinyasr-qa/vm-failure/prepare.py
+          cp tools/tinyasr-qa/vm-failure/TinyVmPersistenceTest.kt app/src/test/java/com/studiosubtitle/
+          printf '\nandroid { testOptions.unitTests.isReturnDefaultValues = true }\n' >> app/build.gradle.kts
+          mkdir "$RUNNER_TEMP/android-shell"
+          javac --release 17 -d "$RUNNER_TEMP/android-shell" tools/tinyasr-qa/vm-failure/{AtomicFile,SystemClock}.java
+          jar cf "$RUNNER_TEMP/host-shell.jar" -C "$RUNNER_TEMP/android-shell" .
+          grep -F 'fun runMediaJob() { vm.start();' app/src/main/java/com/studiosubtitle/MainActivity.kt
+          diff -qr "$GITHUB_WORKSPACE/app/src/main" app/src/main > "$RUNNER_TEMP/deltas" || test "$?" = 1
+          test "$(wc -l < "$RUNNER_TEMP/deltas")" -eq 1
+          grep -q '/StudioTinyAsrModels.kt differ$' "$RUNNER_TEMP/deltas"
+          curl -fsSL --max-time 45 https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/include/tinyasr.h -o "$RUNNER_TEMP/native/tinyasr.h"
+          test "$(git hash-object "$RUNNER_TEMP/native/tinyasr.h")" = 2e97db74fb34a57ca76f9f52c70d263620d5b6be
+          d=app/src/main/cpp/tinyasr
+          c++ -std=c++17 -fPIC -shared -Wall -Werror -Wl,-z,defs -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I"$RUNNER_TEMP/native" "$d/tinyasr_bridge.cpp" "$d/tinyasr_jni.cpp" tools/tinyasr-qa/vm-failure/scripted.cpp -o "$RUNNER_TEMP/native/libstudiosubtitle_tinyasr.so"
+      - name: Supply small Android libcore JSON parser to host JVM only
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/parser"
+          curl -fsSL --max-time 45 'https://deb.debian.org/debian/pool/main/a/android-platform-libcore/libandroid-json-java_10.0.0+r36-1_all.deb' -o android-json.deb
+          echo 'ec9df493b75f755eef1677ec9851b071e08400f3baee578cd6e4cbef840309e6  android-json.deb' | sha256sum --check
+          dpkg-deb -x ./*.deb unpacked
+          jarfile="$(realpath unpacked/usr/share/java/com.android.json.jar)"
+          jar tf "$jarfile" | grep -Fx org/json/JSONArray.class
+          echo "TINY_TEST_JSON=$jarfile" >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/parser.gradle" <<'GROOVY'
+          allprojects {
+              tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  jvmArgs("-Xbootclasspath/a:" + System.getenv("TINY_TEST_JSON") + ":" + System.getenv("RUNNER_TEMP") + "/host-shell.jar")
+              }
+          }
+          GROOVY
+      - name: Open saved project, start normal worker, observe native finish, reopen from disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/subject"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          bash gradlew -I "$RUNNER_TEMP/parser.gradle" -PskipNative --no-daemon :app:testDebugUnitTest --tests com.studiosubtitle.TinyVmPersistenceTest
+      - name: Check three distinct actual workflow outcomes
+        if: always()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/subject"
+          python3 - <<'PY'
+          from xml.etree.ElementTree import parse
+          r=parse('app/build/test-results/testDebugUnitTest/TEST-com.studiosubtitle.TinyVmPersistenceTest.xml').getroot()
+          print('COUNTS', {k:r.get(k) for k in ('tests','failures','errors','skipped')})
+          out=r.findtext('system-out','')
+          print(out)
+          for failure in r.findall('./testcase/failure'):
+              print((failure.text or '')[:6000])
+          assert [int(r.get(k)) for k in ('tests','failures','errors','skipped')] == [3,0,0,0]
+          assert {c.get('name') for c in r.findall('testcase')} == {'lateFailureKeepsDistinctEditedAndRawTracks','lateFailureCreatesNoTracksOnEmptyProject','goodFinishReplacesTracksAndReopens'}
+          for result in ('overlap prior=true live=2 refreshed=true stored=2 saved=true','overlap prior=false live=2 refreshed=true stored=0 saved=false','ok prior=true live=2 refreshed=true stored=3 saved=true'):
+              assert 'VM_GATE mode='+result in out
+          PY
