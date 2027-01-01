@@ -1,6 +1,8 @@
 package com.studiosubtitle
 
 import android.app.Application
+import android.content.ComponentName
+import android.content.Intent
 import android.content.Context
 import android.content.SharedPreferences
 import java.io.File
@@ -17,8 +19,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /** Android shell only: real VM, StudioStore, disk, worker, Kotlin engine and JNI. */
+@org.junit.FixMethodOrder(org.junit.runners.MethodSorters.NAME_ASCENDING)
 class TinyVmPersistenceTest {
-    private class Host(val base: File, val mode: String): Application() {
+    private companion object { @Volatile var qualified = false }
+    // Independent instance: no VM, worker, weights or filesystem in this preflight.
+    private open class RecordingApp : Application() {
+        val received = mutableListOf<Intent>()
+        override fun startForegroundService(service: Intent): ComponentName? {
+            received.add(service)
+            return null // No Android service is started.
+        }
+        fun checkNotice(i: Intent, target: Class<*>, action: String) {
+            assertEquals(action, i.action)
+            assertSame(this, i.javaClass.getMethod("qaOrigin").invoke(i))
+            assertSame(target, i.javaClass.getMethod("qaTarget").invoke(i))
+        }
+    }
+    @Test fun adapterIsolatedFluentAndServiceCalls() {
+        val app=RecordingApp()
+        val probe=Intent(app, RecordingApp::class.java)
+        assertSame(probe,probe.setAction("first"));assertSame(probe,probe.setAction("second"))
+        app.checkNotice(probe,RecordingApp::class.java,"second")
+        assertTrue(app.received.isEmpty())
+        StudioBackgroundService.show(app,StudioBackgroundKind.MEDIA)
+        StudioBackgroundService.show(app,StudioBackgroundKind.DOWNLOAD)
+        assertEquals(2,app.received.size);assertNotSame(app.received[0],app.received[1])
+        app.checkNotice(app.received[0],StudioBackgroundService::class.java,"MEDIA")
+        app.checkNotice(app.received[1],StudioBackgroundService::class.java,"DOWNLOAD")
+        qualified=true
+        println("INTENT_GATE fluent=same target=StudioBackgroundService calls=2 actions=MEDIA,DOWNLOAD no_service=true")
+    }
+    private class Host(val base: File, val mode: String): RecordingApp() {
         val prefs=ConcurrentHashMap<String,SharedPreferences>()
         override fun getApplicationContext(): Context = this
         override fun getFilesDir() = File(base,"files").apply { mkdirs() }
@@ -75,6 +106,7 @@ class TinyVmPersistenceTest {
         it.relativeTo(dir).path to (Files.readAttributes(it.toPath(),BasicFileAttributes::class.java).fileKey().toString() to it.readBytes().toList())
     }
     private fun exercise(mode:String, existing:Boolean) {
+        org.junit.Assume.assumeTrue("Notification adapter qualification required",qualified)
         val dir=Files.createTempDirectory("tiny-vm").toFile()
         val app=Host(dir,mode)
         val release=File(app.cacheDir,"release-finish")
@@ -103,7 +135,10 @@ class TinyVmPersistenceTest {
                 assertEquals(before,snapshot(app.filesDir))
             }
             original(vm.state.value)
+            assertTrue(app.received.isEmpty())
             vm.start() // the same callback invoked by MainActivity.runMediaJob()
+            app.checkNotice(app.received.single(),StudioBackgroundService::class.java,"MEDIA")
+            println("VM_NOTICE mode="+mode+" prior="+existing+" calls=1 action=MEDIA target=StudioBackgroundService")
             waitFor(vm,"native finish after two callbacks"){File(app.cacheDir,"at-finish").isFile}
             val mid=vm.state.value
             assertTrue(mid.running && mid.backgroundWork);assertTrue(mid.jobStartedMs>0);assertEquals(2,mid.liveTranscript?.total)
