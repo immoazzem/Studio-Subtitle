@@ -1,0 +1,137 @@
+name: Combined corrected storage and cold writer recovery
+on:
+  push:
+    branches: ['qa/tinyasr-combined-storage-regression']
+    paths: ['tools/tinyasr-qa/combined-storage/**', '.github/workflows/tinyasr-combined-storage.yml']
+permissions:
+  contents: read
+jobs:
+  combined-storage:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/tinyasr-combined-storage-regression'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with: {cache-read-only: true}
+      - name: Verify corrected product and qualify interrupted legacy files at the real selector commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = 1c2a3b8bc5b9244a30e3a0d2225652dc11d2b73d
+          test "$(git hash-object .github/workflows/tinyasr-atomic-track-pair.yml)" = ff16a7eea79c4f18bc4e92612d19d7c6f071c2f6
+          input="$RUNNER_TEMP/storage-inputs"; mkdir "$input"
+          for api in android-9.0.0_r1 android-15.0.0_r1; do
+            curl -fsSL --connect-timeout 15 --max-time 60 "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/$api/core/java/android/util/AtomicFile.java" -o "$input/$api.java"
+          done
+          json=https://repo.maven.apache.org/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar
+          curl -fsSL --connect-timeout 15 --max-time 60 "$json" -o "$input/json.jar"
+          kotlinc -version
+          bash tools/tinyasr-qa/combined-storage/host.sh "$input/android-9.0.0_r1.java" "$input/android-15.0.0_r1.java" "$input/json.jar" "$RUNNER_TEMP/joined"
+      - name: Check this runner can read original Maven inputs before the Gradle regression (no retry)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -Bu - <<'PY'
+          from urllib.request import urlopen
+          from xml.etree.ElementTree import fromstring
+          urls = [
+              "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/2.2.21/kotlin-gradle-plugin-2.2.21.pom",
+              "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-gradle-plugin/2.0.21/kotlin-gradle-plugin-2.0.21.pom",
+              "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/compose-compiler-gradle-plugin/2.0.21/compose-compiler-gradle-plugin-2.0.21.pom",
+              "https://repo.maven.apache.org/maven2/commons-io/commons-io/2.16.1/commons-io-2.16.1.pom",
+              "https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.8/asm-9.8.pom",
+              "https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/8.8.2/gradle-8.8.2.pom",
+          ]
+          for url in urls:
+              with urlopen(url,timeout=20) as response:
+                  data=response.read(500000)
+                  assert response.status==200 and fromstring(data).tag.split("}")[-1]=="project"
+                  print("POM",response.status,len(data),url.rsplit("/",1)[1])
+          PY
+      - name: Build the host observer and unchanged JNI bridge against a scripted recognizer
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = 1c2a3b8bc5b9244a30e3a0d2225652dc11d2b73d
+          mkdir "$RUNNER_TEMP/subject" "$RUNNER_TEMP/native" "$RUNNER_TEMP/parser"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/subject"
+          cd "$RUNNER_TEMP/subject"
+          python3 -B tools/tinyasr-qa/controls/prepare.py
+          python3 -B tools/tinyasr-qa/vm-failure/prepare.py
+          cp tools/tinyasr-qa/atomic-pair/AtomicPairTest.kt tools/tinyasr-qa/vm-failure/TinyVmPersistenceTest.kt app/src/test/java/com/studiosubtitle/
+          printf '\ndependencies { testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0") }\n' >> app/build.gradle.kts
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared tools/tinyasr-qa/atomic-pair/rename_gate.c -ldl -o "$RUNNER_TEMP/native/rename_gate.so"
+          printf '\nandroid { testOptions.unitTests.isReturnDefaultValues = true }\n' >> app/build.gradle.kts
+          mkdir "$RUNNER_TEMP/android-shell"
+          javac --release 17 -d "$RUNNER_TEMP/android-shell" tools/tinyasr-qa/vm-failure/AtomicFile.java tools/tinyasr-qa/vm-failure/SystemClock.java
+          # Context is not bootstrap-loaded: keep the Intent shim on the test application classpath.
+          mkdir "$RUNNER_TEMP/intent-classes"
+          javac --release 17 -cp "$ANDROID_HOME/platforms/android-35/android.jar" -d "$RUNNER_TEMP/intent-classes" tools/tinyasr-qa/vm-failure/Intent.java
+          jar cf "$RUNNER_TEMP/qa-intent.jar" -C "$RUNNER_TEMP/intent-classes" .
+          jar cf "$RUNNER_TEMP/host-shell.jar" -C "$RUNNER_TEMP/android-shell" .
+          grep -F 'fun runMediaJob() { vm.start();' app/src/main/java/com/studiosubtitle/MainActivity.kt
+          diff -qr "$GITHUB_WORKSPACE/app/src/main" app/src/main > "$RUNNER_TEMP/deltas" || test "$?" = 1
+          test "$(wc -l < "$RUNNER_TEMP/deltas")" -eq 1
+          grep -q '/StudioTinyAsrModels.kt differ$' "$RUNNER_TEMP/deltas"
+          curl -fsSL --max-time 45 https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/include/tinyasr.h -o "$RUNNER_TEMP/native/tinyasr.h"
+          test "$(git hash-object "$RUNNER_TEMP/native/tinyasr.h")" = 2e97db74fb34a57ca76f9f52c70d263620d5b6be
+          d=app/src/main/cpp/tinyasr
+          c++ -std=c++17 -fPIC -shared -Wall -Werror -Wl,-z,defs -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -I"$RUNNER_TEMP/native" "$d/tinyasr_bridge.cpp" "$d/tinyasr_jni.cpp" tools/tinyasr-qa/vm-failure/scripted.cpp -o "$RUNNER_TEMP/native/libstudiosubtitle_tinyasr.so"
+      - name: Supply small Android libcore JSON parser to host JVM only
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/parser"
+          curl -fsSL --max-time 45 'https://deb.debian.org/debian/pool/main/a/android-platform-libcore/libandroid-json-java_10.0.0+r36-1_all.deb' -o android-json.deb
+          echo 'ec9df493b75f755eef1677ec9851b071e08400f3baee578cd6e4cbef840309e6  android-json.deb' | sha256sum --check
+          dpkg-deb -x ./*.deb unpacked
+          jarfile="$(realpath unpacked/usr/share/java/com.android.json.jar)"
+          jar tf "$jarfile" | grep -Fx org/json/JSONArray.class
+          echo "TINY_TEST_JSON=$jarfile" >> "$GITHUB_ENV"
+          cat > "$RUNNER_TEMP/parser.gradle" <<'GROOVY'
+          allprojects {
+              tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  jvmArgs("-Xbootclasspath/a:" + System.getenv("TINY_TEST_JSON") + ":" + System.getenv("RUNNER_TEMP") + "/host-shell.jar")
+              }
+          }
+          gradle.projectsEvaluated {
+              rootProject.project(':app').tasks.named('testDebugUnitTest').configure { t ->
+                  def original = t.classpath
+                  t.classpath = t.project.files(System.getenv("RUNNER_TEMP") + "/qa-intent.jar") + original
+              }
+          }
+          GROOVY
+      - name: Kill acknowledged writer and cold-open from a different JVM
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/subject"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python3 -Bu tools/tinyasr-qa/atomic-pair/supervise.py
+          bash gradlew -I "$RUNNER_TEMP/parser.gradle" -PskipNative --no-daemon :app:testDebugUnitTest --rerun --tests 'com.studiosubtitle.TinyVmPersistenceTest'
+          python3 -B - <<'PY'
+          import xml.etree.ElementTree as E
+          r=E.parse("app/build/test-results/testDebugUnitTest/TEST-com.studiosubtitle.TinyVmPersistenceTest.xml").getroot()
+          totals=[int(r.get(k)) for k in ("tests","failures","errors","skipped")]
+          assert totals==[4,0,0,0],totals
+          print("Prior notification/recognition-failure controls:",totals)
+          PY
+      - name: Run the candidate's ordinary host suite with original model pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash gradlew -PskipNative --no-daemon :app:testDebugUnitTest
+          python3 -B - <<'PY'
+          import pathlib,xml.etree.ElementTree as E
+          reports=pathlib.Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")
+          sums=[0,0,0,0]
+          for p in reports:
+              r=E.parse(p).getroot()
+              sums=[a+int(r.get(k)) for a,k in zip(sums,("tests","failures","errors","skipped"))]
+          assert sums == [148,0,0,0],sums
+          print("Original-pins ordinary host suite: tests,failures,errors,skips =",sums)
+          PY
