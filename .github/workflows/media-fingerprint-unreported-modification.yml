@@ -1,0 +1,147 @@
+name: Actual media identity fallback gate
+on:
+  push:
+    branches: [qa/media-fingerprint-unreported-modification]
+    paths: ['.github/workflows/media-fingerprint-unreported-modification.yml','app/src/main/java/com/studiosubtitle/StudioJobs.kt']
+permissions: {contents: read}
+jobs:
+  identity:
+    if: github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Qualify preinstalled Kotlin and Java only
+        run: |
+          set -euo pipefail
+          command -v kotlinc java python3
+          kotlinc -version
+          java -version
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 3}
+      - name: Extract exact production identity and audio filename functions
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD:app
+          git diff --name-only acd69c8230c536357c2a3770d61dbe64054e4865 HEAD
+          git diff --name-only acd69c8230c536357c2a3770d61dbe64054e4865 HEAD | grep -Ev '^(\.github/workflows/media-fingerprint-unreported-modification.yml|app/src/main/java/com/studiosubtitle/StudioJobs.kt)$' && exit 1 || true
+          mkdir "$RUNNER_TEMP/probe"
+          python3 -B - <<'PY'
+          import os,re,pathlib
+          text=pathlib.Path('app/src/main/java/com/studiosubtitle/StudioJobs.kt').read_text()
+          assert text.count('val id = sha256(key + ":" +')==2
+          assert 'val id = sha256(key + ":" + index + ":" + p.mode.name)' in text
+          assert 'val id = sha256(key + ":" + track.index + ":" + mode.name)' in text
+          assert 'if (!store.hasCues(id)) processProject(project, selection, check)' in text
+          start=text.index('    private fun info(uri: Uri, column: String)')
+          end=text.index('\n}\n\nobject StudioModels',start)
+          sha=text[text.index('private fun sha256(input: String)'):text.index('\n\nclass StudioStore')]
+          audio=re.search(r'^    fun audioFile\(p: StudioProject\).*$',text,re.M).group(0)
+          code='package com.studiosubtitle\nimport java.io.File\nimport java.security.MessageDigest\n'+sha+'\nfun projectId(key:String,index:Int,mode:String)=sha256(key + ":" + index + ":" + mode)\nclass HostStore(private val ctx:Context,private val audio:File){\n'+audio+'\n'+text[start:end]+'\n}\n'
+          pathlib.Path(os.environ['RUNNER_TEMP'],'probe','Subject.kt').write_text(code)
+          print('Exact production fingerprint and audio path extracted; actual single-file and batch id expressions verified.')
+          PY
+          cat > "$RUNNER_TEMP/probe/Test.kt" <<'KT'
+          package com.studiosubtitle
+          import java.io.File
+          import java.io.FileInputStream
+          import java.security.MessageDigest
+          data class Uri(val value:String) { override fun toString()=value }
+          object OpenableColumns { const val SIZE="_size" }
+          object DocumentsContract { object Document { const val COLUMN_LAST_MODIFIED="last_modified" } }
+          class Cursor(val v:String?): AutoCloseable {
+              fun moveToFirst()=true
+              fun isNull(i:Int)=v==null
+              fun getString(i:Int)=v!!
+              override fun close(){}
+          }
+          class Afd(val path:File): AutoCloseable {
+              val length=path.length()
+              val startOffset=0L
+              fun createInputStream()=FileInputStream(path)
+              override fun close(){}
+          }
+          class Resolver(val file:File) {
+              var modified:String?=null
+              var available=true
+              fun query(uri:Uri, columns:Array<String>, a:Any?,b:Any?,c:Any?) =
+                  Cursor(if(columns.single()==OpenableColumns.SIZE) file.length().toString() else modified)
+              fun openAssetFileDescriptor(uri:Uri,mode:String):Afd?=if(available) Afd(file) else null
+          }
+          class Context(val contentResolver:Resolver)
+          data class StudioProject(val fingerprint:String,val track:Int)
+          fun main(args:Array<String>) {
+              val dir=File(args.single()).apply{ mkdirs() }
+              val file=File(dir,"input.bin")
+              val first=ByteArray(3*64*1024) { ((it*31+17)%251).toByte() }
+              val changed=first.clone().also { it[95*1024]=(it[95*1024].toInt() xor 1).toByte() }
+              val uri=Uri("content://synthetic/document/42")
+              val resolver=Resolver(file)
+              val store=HostStore(Context(resolver),File(dir,"audio").apply{mkdirs()})
+              fun fingerprint(source:ByteArray, modification:String?, target:Uri=uri):String {
+                  file.writeBytes(source);resolver.modified=modification;return store.fingerprint(target)
+              }
+              var pass=0;var fail=0
+              fun case(name:String, action:()->Unit) {
+                  try { action();println("PASS $name");pass++ }
+                  catch(e:Throwable){ println("FAIL $name: "+e.message);fail++ }
+              }
+              case("identical unknown-metadata content retains identity") {
+                  check(fingerprint(first,null)==fingerprint(first,null))
+              }
+              case("same URI, equal length, changed unsampled middle without metadata") {
+                  val before=fingerprint(first,null);val after=fingerprint(changed,null)
+                  check(before!=after){"different source reused one fingerprint"}
+              }
+              case("zero modification metadata is also unknown") {
+                  check(fingerprint(first,"0")!=fingerprint(changed,"0")){"zero metadata reused one fingerprint"}
+              }
+              case("nonnumeric and negative modification metadata are unusable") {
+                  for(meta in listOf("unknown","-1")) check(fingerprint(first,meta)!=fingerprint(changed,meta)){"unusable metadata reused one fingerprint: $meta"}
+              }
+              case("changed source cannot address older edited Japanese, raw, English or WAV") {
+                  val before=fingerprint(first,null)
+                  val oldId=projectId(before,0,"VIDEO")
+                  val oldWave=store.audioFile(StudioProject(before,0))
+                  val oldTracks=listOf(".cues",".raw-ja.srt",".en.cues").mapIndexed { i,suffix ->
+                      File(dir,oldId+suffix).apply{ writeBytes(byteArrayOf(8,i.toByte(),9)) }
+                  }
+                  oldWave.writeBytes(byteArrayOf(7,6,5))
+                  val after=fingerprint(changed,null)
+                  val newId=projectId(after,0,"VIDEO")
+                  val newWave=store.audioFile(StudioProject(after,0))
+                  check(oldWave.readBytes().contentEquals(byteArrayOf(7,6,5)))
+                  oldTracks.forEachIndexed{i,f->check(f.readBytes().contentEquals(byteArrayOf(8,i.toByte(),9)))}
+                  check(oldId!=newId && oldWave!=newWave){"changed source addressed committed tracks and cached WAV of old project"}
+                  check(!newWave.exists() && listOf(".cues",".raw-ja.srt",".en.cues").none{File(dir,newId+it).exists()})
+              }
+              case("known positive modification path remains legacy-compatible") {
+                  val actual=fingerprint(first,"1234567")
+                  val digest=MessageDigest.getInstance("SHA-256").apply {
+                      update(first,0,64*1024);update(first,first.size-64*1024,64*1024)
+                  }.digest().joinToString(""){"%02x".format(it)}
+                  check(actual==uri.toString()+"|"+first.size+"|1234567|"+digest)
+                  check(fingerprint(first,"1234567")!=fingerprint(changed,"1234568"))
+              }
+              case("short unknown content retains legacy identity") {
+                  val short=first.copyOf(4096)
+                  val digest=MessageDigest.getInstance("SHA-256").digest(short).joinToString(""){"%02x".format(it)}
+                  check(fingerprint(short,null)==uri.toString()+"|4096|null|"+digest)
+              }
+              case("different URI or track or mode does not reuse project") {
+                  val one=fingerprint(first,null)
+                  check(one!=fingerprint(first,null,Uri("content://synthetic/document/43")))
+                  check(projectId(one,0,"VIDEO")!=projectId(one,1,"VIDEO"))
+                  check(projectId(one,0,"VIDEO")!=projectId(one,0,"AUDIO"))
+              }
+              case("missing source rejects rather than returning a new identity") {
+                  resolver.available=false
+                  try{ check(runCatching{store.fingerprint(uri)}.exceptionOrNull()?.message=="Could not open the source file.") }
+                  finally{resolver.available=true}
+              }
+              println("RESULT passed=$pass failed=$fail total="+(pass+fail))
+              check(fail==0)
+          }
+          
+          KT
+          kotlinc -jvm-target 17 "$RUNNER_TEMP/probe/"*.kt -include-runtime -d "$RUNNER_TEMP/probe.jar"
+          java -jar "$RUNNER_TEMP/probe.jar" "$RUNNER_TEMP/fixtures"
