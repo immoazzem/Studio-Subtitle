@@ -1,0 +1,207 @@
+name: Single-run offline ARM64 toolchain qualification
+on:
+  push:
+    branches: [qa/arm64-offline-toolchain-budget]
+    paths: ['.github/workflows/arm64-offline-toolchain-budget.yml']
+permissions: {contents: read}
+jobs:
+  qualify:
+    if: github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 2}
+      - name: Pin exact product; list environment and package revisions
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD^ HEAD:app
+          test "$(git rev-parse HEAD^)" = acd69c8230c536357c2a3770d61dbe64054e4865
+          test "$(git rev-parse HEAD:app)" = 9899ebd00b7f46bf803b10e87d4fa1b826a61280
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/arm64-offline-toolchain-budget.yml
+          test -n "$ANDROID_HOME"
+          for sub in cmake ndk; do echo "$sub installed:"; ls -1 "$ANDROID_HOME/$sub" || :; done
+          printf 'runner=%s image=%s/%s\n' "$RUNNER_OS" "$ImageOS" "$ImageVersion"
+      - name: Qualify official metadata, already accepted licenses, space and offline inputs before any archive GET
+        run: |
+          python3 -u - <<'PY'
+          import hashlib, os, pathlib as P, shutil, stat, subprocess as S, sys, tempfile, urllib.request as U, xml.etree.ElementTree as X, zipfile
+          from pathlib import Path
+          from urllib.error import HTTPError
+          repo=Path.cwd(); sdk=Path(os.environ['ANDROID_HOME']).resolve(); temp=Path(os.environ['RUNNER_TEMP']).resolve()
+          BASE='https://dl.google.com/android/repository/'
+          SPEC={
+           'cmake;3.22.1':('cmake-3.22.1-linux.zip',22308647,'fd0a48b4a758310df8c7aa51f59840ed48fe7ed8','bin/cmake'),
+           'ndk;27.2.12479018':('android-ndk-r27c-linux.zip',663987688,'090e8083a715fdb1a3e402d0763c388abb03fb4e','toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang++')}
+          class Direct(U.HTTPRedirectHandler):
+           def redirect_request(self,*args): return None
+          op=U.build_opener(Direct)
+          def abort(s): print('STOP:',s,flush=True); sys.exit(77)
+          def download(u,cap,dst=None,exact=False):
+           req=U.Request(u,headers={'Accept-Encoding':'identity'})
+           try: f=op.open(req,timeout=45)
+           except HTTPError as e: abort(f'{u} HTTP {e.code}; no retry')
+           with f:
+            if f.status!=200 or f.geturl()!=u or f.headers.get('Content-Encoding','identity')!='identity': abort('origin/status/encoding')
+            n=f.headers.get('Content-Length')
+            if n and (int(n)>cap or (exact and int(n)!=cap)): abort('unexpected content length')
+            h=hashlib.sha1(); total=0; out=bytearray()
+            while total<cap:
+             d=f.read(min(cap-total,1<<20))
+             if not d: break
+             total+=len(d); h.update(d)
+             if dst: dst.write(d)
+             else: out.extend(d)
+            if (exact and (total!=cap or n!=str(cap))) or (not exact and total==cap): abort('length check failed')
+            print('HTTP',f.status,total,u,flush=True)
+            return bytes(out),h.hexdigest()
+          xml,_=download(BASE+'repository2-1.xml',4000000); root=X.fromstring(xml)
+          for e in root.iter(): e.tag=e.tag.split('}')[-1]
+          block=[]; missing=[]; reserve=11_000_000_000
+          def check(tag,ok):
+           print(tag, 'OK' if ok else 'MISSING/NOT QUALIFIED',flush=True)
+           if not ok: block.append(tag)
+          def subprocess_result(args): return S.run(args,text=True,capture_output=True)
+          for loc in [repo,temp,sdk]:
+           d=shutil.disk_usage(loc); print('disk',loc,'free bytes',d.free,'device',loc.stat().st_dev,flush=True)
+           S.run(['findmnt','-no','TARGET,FSTYPE','-T',str(loc)],check=True)
+          check('workspace reserve >=11GB',shutil.disk_usage(repo).free>=reserve)
+          licensed={}
+          for k,(archive,size,sha,binary) in SPEC.items():
+           pack=next((e for e in root.findall('remotePackage') if e.get('path')==k),None)
+           if pack is None: abort('no official metadata for '+k)
+           rows=[a.find('complete') for a in pack.findall('./archives/archive') if a.findtext('host-os')=='linux']
+           if not any(a is not None and a.findtext('url')==archive and a.findtext('size')==str(size) and a.findtext('checksum')==sha for a in rows): abort('official metadata no longer matches '+k)
+           lid=pack.find('uses-license').get('ref')
+           lic=next(l for l in root.findall('license') if l.get('id')==lid)
+           lh=hashlib.sha1(lic.text.encode()).hexdigest()
+           license_file=sdk/'licenses'/lid
+           licensed[k]=license_file.is_file() and lh in license_file.read_text().split()
+           check(f'{k} current license {lid} {lh} already accepted',licensed[k])
+           version=k.split(';')[1]; dest=sdk/k.replace(';','/')
+           present=dest.is_dir(); print('official',k,archive,size,sha,'package dir present',present,flush=True)
+           if present:
+            props=dest/'source.properties'; ok=props.is_file() and any(line.replace(' ','')=='Pkg.Revision='+version for line in props.read_text().splitlines())
+            if not ok and (dest/'package.xml').is_file():
+             p=X.parse(dest/'package.xml'); ok=any(el.get('path')==k for el in p.iter())
+            check('preinstalled exact '+k,ok and os.access(dest/binary,os.X_OK))
+           else: missing.append(k)
+          for f in ['platforms/android-35/android.jar','build-tools/35.0.0/aapt','build-tools/35.0.0/zipalign','build-tools/35.0.0/apksigner']:
+           check(f,(sdk/f).is_file())
+          # CI source preparations do not persist public runner workspaces. Test the local
+          # sources/targets directly; never fetch to fill a miss or reuse another branch's binary.
+          third=repo/'third_party'
+          for n,pin in [('crispasr','ce620b0cf3686d3a1a98ad1777ab85005aba5d7f'),('llama.cpp','08c00f2becc85024ef5cb4d705e402bf9a65b0a0'),('ctranslate2','8d91aa08225004755360daa43deb62b35b1ed65d')]:
+           path=third/n; check('native cache '+n+' '+pin,(path/'.git').exists() and subprocess_result(['git','-C',str(path),'rev-parse','HEAD']).stdout.strip()==pin)
+          tar=third/'tinyasr-source.tar'; check('pinned TinyASR source tar',tar.is_file() and tar.stat().st_size<32000000 and hashlib.sha256(tar.read_bytes()).hexdigest()=='c40ca232488a3f063734c837c55fb50e23e940532eec0c312bc6680f0ccb7009')
+          rust=Path.home()/'.rustup/toolchains/1.91.1-x86_64-unknown-linux-gnu'
+          check('Rust 1.91.1', (rust/'bin/rustc').is_file());check('Rust 1.91.1 Android std',any((rust/'lib/rustlib/aarch64-linux-android/lib').glob('libstd-*.rlib')))
+          gu=Path(os.environ.get('GRADLE_USER_HOME',Path.home()/'.gradle'))
+          check('Gradle 8.11.1 complete wrapper',any((gu/'wrapper/dists/gradle-8.11.1-bin').glob('*/gradle-8.11.1-bin.zip.ok')))
+          for group,mod,ver in [('org.jetbrains.kotlin','kotlin-gradle-plugin','2.0.21'),('org.jetbrains.kotlin','compose-compiler-gradle-plugin','2.0.21'),('com.android.tools.build','gradle','8.8.2'),('com.microsoft.onnxruntime','onnxruntime-android','1.32.0')]:
+           check('Gradle dependency cache '+group+':'+mod+':'+ver,any((gu/'caches/modules-2/files-2.1'/group/mod/ver).glob('*/*')))
+          print('approved missing archive bytes:',sum(SPEC[k][1] for k in missing),'limit 1000000000')
+          if block: abort('uncached or unqualified prerequisites: '+'; '.join(block)+'; archive payloads 0 bytes; no source, Gradle, Rust or Maven downloads')
+          if subprocess_result(['unshare','--user','--map-root-user','--net','true']).returncode: abort('cannot isolate build network')
+          if sum(SPEC[k][1] for k in missing)>1_000_000_000: abort('toolchain byte budget')
+          for k in missing:
+           name,size,sha,binary=SPEC[k]; dest=sdk/k.replace(';','/'); parent=dest.parent
+           parent.mkdir(exist_ok=True)
+           if dest.exists() or not os.access(parent,os.W_OK): abort('SDK destination not writable/absent')
+           if shutil.disk_usage(temp).free < size+reserve: abort('archive space before download')
+           with tempfile.TemporaryFile(dir=temp) as f:
+            _,actual=download(BASE+name,size,f,True)
+            if actual!=sha: abort('archive checksum mismatch')
+            print('download SHA1',name,actual,flush=True); f.seek(0)
+            with zipfile.ZipFile(f) as z, tempfile.TemporaryDirectory(dir=parent) as stage:
+             stage=Path(stage); infos=z.infolist(); total=sum(i.file_size for i in infos)
+             print('declared uncompressed bytes:',total,'entries',len(infos),flush=True)
+             if not 0<total<=8_000_000_000 or shutil.disk_usage(parent).free<total+reserve: abort('insufficient space for declared unpacked size + 11 GB reserve')
+             links=[]; seen=set()
+             for i in infos:
+              pp=P.PurePosixPath(i.filename); parts=pp.parts
+              if pp.is_absolute() or '..' in parts or '\\' in i.filename or not parts or pp in seen: abort('unsafe/duplicate member')
+              seen.add(pp); mode=i.external_attr>>16; typ=stat.S_IFMT(mode)
+              if typ not in (0,stat.S_IFDIR,stat.S_IFREG,stat.S_IFLNK): abort('special file')
+              path=stage.joinpath(*parts)
+              if i.is_dir(): path.mkdir(parents=True,exist_ok=True); continue
+              if typ==stat.S_IFLNK: links.append((i,path)); continue
+              path.parent.mkdir(parents=True,exist_ok=True)
+              with path.open('xb') as o,z.open(i) as q: shutil.copyfileobj(q,o,1<<20)
+              path.chmod(0o755 if mode&0o111 else 0o644)
+             for i,path in links:
+              if i.file_size>4096: abort('oversized link')
+              target=z.read(i).decode()
+              if Path(target).is_absolute() or not (path.parent/target).resolve().is_relative_to(stage): abort('escaping symlink')
+              path.parent.mkdir(parents=True,exist_ok=True); path.symlink_to(target)
+             heads=[stage]+[v for v in stage.iterdir() if v.is_dir() and not v.is_symlink()]
+             matches=[v for v in heads if (v/binary).is_file() and (v/binary).resolve().is_relative_to(v)]
+             if len(matches)!=1 or not os.access(matches[0]/binary,os.X_OK): abort('incorrect archive root')
+             selected=matches[0]
+             for _,path in links:
+              if not path.resolve(strict=True).is_relative_to(selected): abort('invalid post-move symlink')
+             selected.rename(dest)
+            if shutil.disk_usage(repo).free<reserve or shutil.disk_usage(parent).free<reserve: abort('disk reserve after install')
+           S.run([str(dest/binary),'--version'],check=True)
+          print('exact tools qualified; continuing offline')
+          PY
+      - name: Build ordinary product with network disabled and no acquisition
+        env:
+          CARGO_NET_OFFLINE: "true"
+          GIT_ALLOW_PROTOCOL: file
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          unshare --user --map-root-user --net bash -euc 'bash scripts/prepare-crispasr.sh; bash scripts/prepare-classic-ct2.sh; bash scripts/prepare-llama.sh; bash scripts/prepare-tinyasr.sh; bash gradlew --offline --no-daemon -Pandroid.builder.sdkDownload=false :app:assembleDebug'
+      - name: Inspect actual APK on runner only
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          "$bt/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/cert-metadata"
+          grep -E '^Verified using v[23] scheme|^Signer #1 certificate SHA-256 digest:' "$RUNNER_TEMP/cert-metadata"
+          "$bt/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:|launchable-activity:|application-debuggable)' "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.studiosubtitle' versionCode='14' versionName='0.1.13-debug'" "$RUNNER_TEMP/badging"
+          grep -Fx "sdkVersion:'28'" "$RUNNER_TEMP/badging"
+          grep -Fx "targetSdkVersion:'35'" "$RUNNER_TEMP/badging"
+          grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging"
+          python3 scripts/verify-android-tinyasr-apk.py "$apk"
+          python3 scripts/verify-android-native-optimization.py
+          python3 scripts/verify-android-translator.py "$apk"
+          python3 scripts/verify-android-classic-ct2-apk.py "$apk"
+          python3 scripts/verify-android-whisperseg.py "$apk"
+          python3 - "$apk" <<'PY'
+          from zipfile import ZipFile
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from subprocess import check_output
+          import re,sys
+          p=Path(sys.argv[1])
+          with ZipFile(p) as z, TemporaryDirectory() as temp:
+            names=z.namelist()
+            assert len(names)==len(set(names))
+            bad=[n for n in names if re.search(r'\.(tzf|onnx|gguf|ggml|safetensors|pt|pth|tflite|ckpt|apk|aab|wav|srt|jks|keystore)(\.gz)?$|(^|/)(pytorch_model\.bin|model\.bin|ggml[^/]*\.bin)$',n,re.I)]
+            assert not bad, bad
+            large=[i.filename for i in z.infolist() if i.filename.startswith(('assets/','res/raw/')) and i.file_size>=1024*1024]
+            assert not large,large
+            libs=[n for n in names if n.startswith('lib/') and n.endswith('.so')]
+            assert libs and all(n.startswith('lib/arm64-v8a/') for n in libs)
+            for n in libs:
+              with z.open(n) as f: h=f.read(20)
+              assert h[:6]==b'\x7fELF\x02\x01' and int.from_bytes(h[18:20],'little')==183,n
+            for lib,expected in [('libstudiosubtitle_jni.so',{'Java_com_studiosubtitle_NativeAsr_openWhisper','Java_com_studiosubtitle_NativeAsr_openChronosQwen','Java_com_studiosubtitle_NativeAsr_decodeChronosQwen'}),('libstudiosubtitle_tinyasr.so',set(re.findall(r'\b(Java_\w+);',Path('app/src/main/cpp/tinyasr/exports.map').read_text())))]:
+              q=Path(temp,lib); q.write_bytes(z.read('lib/arm64-v8a/'+lib))
+              syms={s.split('@')[0] for s in re.findall(r'\bJava_\S+',check_output(['readelf','--dyn-syms','--wide',q],text=True))}
+              assert expected and expected<=syms,(lib,expected-syms)
+              if 'tinyasr' in lib: assert expected==syms and len(expected)==7
+              else:
+                src=Path('app/src/main/cpp/native_asr.cpp').read_text()
+                native=set(re.findall(r'\b(Java_com_studiosubtitle_NativeAsr_\w+)\s*\(',src))
+                assert native and native<=syms,(lib,native-syms)
+                print('NativeAsr declarations matched:',len(native))
+              print(lib,'matched JNI exports:',len(expected))
+            print('APK bytes:',p.stat().st_size,'entries:',len(names),'ARM64 libs:',len(libs),*[n.split('/')[-1] for n in sorted(libs)])
+            print('No model file matches; no >=1 MiB assets/raw files. No x86 shipping ABI, artifact, install or device test.')
+          PY
