@@ -1,0 +1,73 @@
+name: Media identity selection and history migration candidate
+on:
+  push:
+    branches: [qa/media-identity-selection-migration]
+    paths: ['.github/workflows/media-identity-selection-migration.yml','app/src/main/java/com/studiosubtitle/StudioMediaSelection.kt','app/src/main/java/com/studiosubtitle/StudioJobs.kt','app/src/main/java/com/studiosubtitle/MainActivity.kt','app/src/main/java/com/studiosubtitle/StudioEditor.kt','tools/tinyasr-qa/media-identity/SelectionMigrationTest.kt']
+permissions: {contents: read}
+jobs:
+  candidate:
+    if: github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Qualify only preinstalled Kotlin and Java
+        run: |
+          set -euo pipefail
+          command -v kotlinc java python3
+          kotlinc -version
+          java -version
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 3}
+      - name: Verify actual picker, batch, history, playback, source-work and saved export paths
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD:app
+          test "$(git rev-parse HEAD^)" = 164739e91476ee2ee0a6454a263bbf9d4290c6ae
+          test "$(git diff --name-only HEAD^ HEAD | wc -l)" -eq 6
+          for p in .github/workflows/media-identity-selection-migration.yml app/src/main/java/com/studiosubtitle/StudioMediaSelection.kt app/src/main/java/com/studiosubtitle/StudioJobs.kt app/src/main/java/com/studiosubtitle/MainActivity.kt app/src/main/java/com/studiosubtitle/StudioEditor.kt tools/tinyasr-qa/media-identity/SelectionMigrationTest.kt; do git diff --name-only HEAD^ HEAD | grep -Fx "$p"; done
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import subprocess
+          base=Path('app/src/main/java/com/studiosubtitle/')
+          jobs=(base/'StudioJobs.kt').read_text()
+          main=(base/'MainActivity.kt').read_text()
+          editor=(base/'StudioEditor.kt').read_text()
+          old=subprocess.check_output(['git','show','HEAD^:app/src/main/java/com/studiosubtitle/StudioJobs.kt'],text=True)
+          def area(text,a,b): return text[text.index(a):text.index(b,text.index(a)+len(a))]
+          def ordered(text,*fragments):
+              pos=0
+              for frag in fragments: pos=text.index(frag,pos)+len(frag)
+          selection=area(jobs,'private fun selectMediaProject','private fun historyMediaAccess')
+          ordered(selection,'store.candidateFingerprint(uri, mediaIdentityUnknownLimit, check, ::identityProgress)','check()','store.projects()','StudioMediaSelection.select','check()','store.save(record)')
+          picker=area(jobs,'fun pickTrack','private fun showProject')
+          ordered(picker,'runWork("Opening project") { check ->','selectMediaProject(p.uri','check()','showProject(record, StudioMediaSelection.Access(true, selected.warning))')
+          batch=area(jobs,'fun runBatch()','fun cancel()')
+          ordered(batch,'selectMediaProject(item.uri','StudioMediaSelection.hasReusableCues(selected.ref, check, store::hasCues)','processProject(project, selection, check)','check()','queue.complete(item.id, project.id)')
+          assert 'Older weak project kept separately.' in batch and 'older project(s) kept separately in Recent projects' in batch
+          history=area(jobs,'private fun historyMediaAccess','private fun requireLiveMedia')
+          ordered(history,'StudioMediaSelection.history(p.mediaRef(), check)','kind == StudioMediaIdentity.Kind.STRONG_FULL','store.strongFingerprint','else store.candidateFingerprint')
+          opened=area(jobs,'fun open(p: StudioProject)','fun home()')
+          ordered(opened,'historyMediaAccess(p, check)','check()','showProject(p, access)')
+          show=area(jobs,'private fun showProject','private fun validAudio')
+          ordered(show,'store.loadJapaneseState(p.id)','store.loadEnglish(p.id)','active = p','liveMediaAllowed = access.liveAllowed, mediaIdentityNotice = access.warning')
+          assert jobs.count('requireLiveMedia(p, check)')==3
+          for a,b in [('internal fun startClassicPreview','internal fun startClassicLongPreview'),('internal fun startClassicLongPreview','private suspend fun processProject'),('private suspend fun processProject','internal fun addBatchFiles')]:
+              x=area(jobs,a,b)
+              ordered(x,'requireLiveMedia(p, check)','StudioMedia.prepare(ctx')
+          assert 'store.fingerprint(' not in jobs
+          assert 'work = viewModelScope.launch(Dispatchers.IO' in jobs
+          assert 'allowSourcePlayback = s.liveMediaAllowed, mediaIdentityNotice = s.mediaIdentityNotice' in main
+          assert 'if (allowSourcePlayback) playback.open(context, source) else playback.close()' in editor
+          assert 'DisposableEffect(context, source, allowSourcePlayback)' in editor
+          assert 'mediaIdentityNotice?.let' in editor and 's.mediaIdentityNotice?.let' in main
+          assert 'enabled = available && s.liveMediaAllowed' in main
+          for a,b in [('fun save(p: StudioProject)','fun projects()'),('fun projects()','private fun hasCues'),('fun loadEnglish','fun saveEnglish'),('fun export(uri: Uri, audio: Boolean)','fun prepareEditorExport'),('fun exportRawJapanese','fun audioPath')]:
+              assert area(jobs,a,b)==area(old,a,b),a
+          assert 'if (s.hasAudio) TextButton' in main and 'if (s.hasRawJapanese) TextButton' in main
+          print('Actual production call sites verified: picker, batch, history, guarded processing/playback, unchanged saved exports and metadata store. Android/Compose compile not executed.')
+          PY
+      - name: Compile actual pure migration policy and strong identity type with host sentinels
+        run: |
+          set -euo pipefail
+          kotlinc -jvm-target 17 app/src/main/java/com/studiosubtitle/StudioMediaIdentity.kt app/src/main/java/com/studiosubtitle/StudioMediaSelection.kt tools/tinyasr-qa/media-identity/SelectionMigrationTest.kt -include-runtime -d "$RUNNER_TEMP/selection.jar"
+          java -jar "$RUNNER_TEMP/selection.jar" "$RUNNER_TEMP/fixtures"

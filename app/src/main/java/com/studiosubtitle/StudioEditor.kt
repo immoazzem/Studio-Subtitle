@@ -102,6 +102,8 @@ fun StudioEditor(
     onShareFormat: ((StudioEditorExport) -> Unit)? = null,
     onSaveRawJapanese: (() -> Unit)? = null,
     subtitleActions: (@Composable () -> Unit)? = null,
+    allowSourcePlayback: Boolean = true,
+    mediaIdentityNotice: String? = null,
 ) {
     val context = LocalContext.current
     val identity = remember(source, projectKey) {
@@ -151,8 +153,8 @@ fun StudioEditor(
         design.save(style, captionX, captionY, safe, highlighted, accent, pop)
     } }
 
-    DisposableEffect(context, source) {
-        playback.open(context, source)
+    DisposableEffect(context, source, allowSourcePlayback) {
+        if (allowSourcePlayback) playback.open(context, source) else playback.close()
         val lifecycle = (context as? LifecycleOwner)?.lifecycle
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) playback.pause()
@@ -231,6 +233,10 @@ fun StudioEditor(
                 },
                 onExport = { exporting = true },
             )
+            mediaIdentityNotice?.let {
+                Text(it, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    color = StudioInk, style = MaterialTheme.typography.bodySmall)
+            }
             if (!compactEdit) StudioEditorCanvas(
                 ratio = ratio, ratioText = ratioText, height = stageHeight, playing = playback.playing,
                 caption = caption?.text ?: selectedCue?.text?.takeIf { tab != "Script" },

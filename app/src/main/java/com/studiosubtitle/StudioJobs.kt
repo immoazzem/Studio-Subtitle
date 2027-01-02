@@ -94,6 +94,7 @@ data class StudioState(
     val auditokScenes: Boolean = false,
     val chronosWhisperTiming: Boolean = false,
     val savedExtractedWav: String? = null,
+    val liveMediaAllowed: Boolean = true, val mediaIdentityNotice: String? = null,
 )
 
 private fun sha256(input: String): String = MessageDigest.getInstance("SHA-256")
@@ -312,6 +313,19 @@ class StudioStore(private val ctx: Context) {
             checkCancelled()
             return StudioMediaIdentity.legacy(key)
         }
+        return fullCandidateFingerprint(uri, size, maxUnknownBytes, checkCancelled, progress)
+    }
+
+    // A saved strong identity must always be verified in full, even if the provider now exposes a date.
+    internal fun strongFingerprint(uri: Uri, maxUnknownBytes: Long, checkCancelled: () -> Unit,
+        progress: (Long, Long?) -> Unit): StudioMediaIdentity.Result {
+        checkCancelled()
+        return fullCandidateFingerprint(uri, info(uri, OpenableColumns.SIZE), maxUnknownBytes, checkCancelled, progress)
+    }
+
+    private fun fullCandidateFingerprint(uri: Uri, size: String?, maxUnknownBytes: Long,
+        checkCancelled: () -> Unit, progress: (Long, Long?) -> Unit): StudioMediaIdentity.Result {
+        checkCancelled()
         val result = ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { fd ->
             val extent = StudioMediaIdentity.extent(fd.declaredLength, fd.length, size, fd.startOffset)
             checkCancelled()
@@ -522,17 +536,56 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissPick() { _state.update { it.copy(pick = null) } }
-    fun pickTrack(index: Int) {
-        val p = _state.value.pick ?: return
-        runWork("Opening project") {
-            val key = store.fingerprint(p.uri)
-            val id = sha256(key + ":" + index + ":" + p.mode.name)
-            val record = StudioProject(id, p.uri.toString(), p.title, index, p.mode, key, System.currentTimeMillis())
+    // Candidate limit applies only when a provider supplies no bounded extent.
+    private val mediaIdentityUnknownLimit = 64L * 1024L * 1024L * 1024L
+    private fun StudioProject.mediaRef() = StudioMediaSelection.Ref(id, uri, track, mode.name, fingerprint)
+    private fun identityProgress(bytes: Long, total: Long?) {
+        val status = StudioMediaSelection.progress(bytes, total)
+        progress(status.label, status.fraction)
+    }
+    private fun selectMediaProject(uri: Uri, title: String, track: Int, mode: StudioMode, check: () -> Unit):
+        Pair<StudioProject, StudioMediaSelection.Selection> {
+        progress("Verifying media identity", null)
+        val identity = store.candidateFingerprint(uri, mediaIdentityUnknownLimit, check, ::identityProgress)
+        check()
+        val existing = store.projects().filterNot { it.mode.subtitleOnly }.map { it.mediaRef() }
+        var published: StudioProject? = null
+        val selected = StudioMediaSelection.select(uri.toString(), track, mode.name, identity, existing, check) { ref ->
+            val record = StudioProject(ref.id, ref.uri, title, track, mode, ref.key, System.currentTimeMillis())
+            check()
             store.save(record)
-            showProject(record)
+            published = record
+        }
+        return checkNotNull(published) to selected
+    }
+    private fun historyMediaAccess(p: StudioProject, check: () -> Unit): StudioMediaSelection.Access {
+        if (p.mode.subtitleOnly) return StudioMediaSelection.Access(true, null)
+        return StudioMediaSelection.history(p.mediaRef(), check) { kind ->
+            progress("Verifying media identity", null)
+            val uri = Uri.parse(p.uri)
+            if (kind == StudioMediaIdentity.Kind.STRONG_FULL)
+                store.strongFingerprint(uri, mediaIdentityUnknownLimit, check, ::identityProgress)
+            else store.candidateFingerprint(uri, mediaIdentityUnknownLimit, check, ::identityProgress)
         }
     }
-    private fun showProject(p: StudioProject) {
+    private fun requireLiveMedia(p: StudioProject, check: () -> Unit) {
+        val access = historyMediaAccess(p, check)
+        if (!access.liveAllowed) _state.update {
+            if (it.active?.id == p.id) it.copy(liveMediaAllowed = false, mediaIdentityNotice = access.warning) else it
+        }
+        check(access.liveAllowed) { access.warning ?: "The original media could not be verified." }
+        check()
+    }
+
+    fun pickTrack(index: Int) {
+        val p = _state.value.pick ?: return
+        runWork("Opening project") { check ->
+            val (record, selected) = selectMediaProject(p.uri, p.title, index, p.mode, check)
+            check()
+            showProject(record, StudioMediaSelection.Access(true, selected.warning))
+        }
+    }
+    private fun showProject(p: StudioProject, access: StudioMediaSelection.Access = StudioMediaSelection.Access(true, null)) {
         val japanese = store.loadJapaneseState(p.id)
         val cues = japanese.cues
         val english = runCatching { store.loadEnglish(p.id) }
@@ -541,12 +594,17 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             hasAudio = !p.mode.subtitleOnly && validAudio(p), hasRawJapanese = japanese.hasRaw,
             savedExtractedWav = savedExtractedWav(p),
             englishTrack = track, englishStale = track?.matches(cues) == false,
-            error = if (english.isFailure) "The saved English track could not be opened." else null, info = null) }
+            error = if (english.isFailure) "The saved English track could not be opened." else null, info = null,
+            liveMediaAllowed = access.liveAllowed, mediaIdentityNotice = access.warning) }
     }
     private fun validAudio(p: StudioProject) = runCatching { StudioMedia.wavSampleCount(store.audioFile(p)) > 0 }.getOrDefault(false)
-    fun open(p: StudioProject) = runWork("Opening project") { showProject(p) }
+    fun open(p: StudioProject) = runWork("Opening project") { check ->
+        val access = historyMediaAccess(p, check)
+        check()
+        showProject(p, access)
+    }
     fun home() { if (!_state.value.running && !_state.value.savingSubtitleCue) _state.update { it.copy(active = null, cues = emptyList(), info = null, error = null, savedCues = false, hasRawJapanese = false,
-        englishTrack = null, englishStale = false) } }
+        englishTrack = null, englishStale = false, liveMediaAllowed = true, mediaIdentityNotice = null) } }
     fun setPreset(preset: StudioPreset) {
         if (_state.value.running || _state.value.downloading) return
         engineSettings.edit().putString("preset", preset.name).apply()
@@ -837,11 +895,11 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val p = selection.active?.takeIf { it.mode == StudioMode.VIDEO || it.mode == StudioMode.AUDIO } ?: return
         if (selection.savedCues || store.hasCues(p.id)) return
         runWork("Preparing Classic preview audio", background = true, pausable = true) { check ->
+            requireLiveMedia(p, check)
             check(StudioClassicCt2.available) { "Classic preview is not included in this build." }
             val wav = store.audioFile(p)
             if (!validAudio(p)) {
                 val uri = Uri.parse(p.uri)
-                check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again." }
                 StudioMedia.prepare(ctx, uri, p.track, wav, { progress("Extracting Classic preview audio", it) }, check)
             }
             val samples = StudioMedia.wavSampleCount(wav)
@@ -893,12 +951,12 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
         runWork("Preparing Classic long preview audio", background = true, pausable = true) { check ->
             check(classicLongPreviewGate.compareAndSet(null, gate))
             try {
+                requireLiveMedia(p, check)
                 check()
                 check(StudioClassicCt2.available) { "Classic preview is not included in this build." }
                 val wav = store.audioFile(p)
                 if (!validAudio(p)) {
                     val uri = Uri.parse(p.uri)
-                    check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again." }
                     StudioMedia.prepare(ctx, uri, p.track, wav, { progress("Extracting Classic preview audio", it) }, check)
                 }
                 val samples = StudioMedia.wavSampleCount(wav)
@@ -950,13 +1008,13 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun processProject(p: StudioProject, selection: StudioState, check: () -> Unit): String {
+        requireLiveMedia(p, check)
         _state.update { it.copy(liveTranscript = if (p.mode == StudioMode.EXTRACT) null else StudioLiveTranscript(p.title)) }
         val out = store.audioFile(p)
         val reusable = validAudio(p)
         diagnostics.note(if (reusable) "Using completed recovery audio" else "Preparing new audio")
         if (!reusable) {
             val uri = Uri.parse(p.uri)
-            check(store.fingerprint(uri) == p.fingerprint) { "The original file changed. Import it again to make a new project." }
             StudioMedia.prepare(ctx, uri, p.track, out, { progress("Extracting audio", it) }, check)
         }
         val samples = StudioMedia.wavSampleCount(out)
@@ -1211,6 +1269,7 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(queueActive = true, queuePauseRequested = false) }
             var completed = 0
             var failed = 0
+            var separated = 0
             try {
                 while (!_state.value.queuePauseRequested) {
                     check()
@@ -1223,13 +1282,16 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                         val mode = if (item.mode == StudioQueueMode.VIDEO) StudioMode.VIDEO else StudioMode.AUDIO
                         val tracks = StudioMedia.audioTracks(ctx, item.uri)
                         val track = tracks.firstOrNull() ?: error("No supported audio track in this file.")
-                        val key = store.fingerprint(item.uri)
-                        val id = sha256(key + ":" + track.index + ":" + mode.name)
-                        val project = StudioProject(id, item.uri.toString(), item.title, track.index, mode, key, System.currentTimeMillis())
-                        store.save(project)
-                        // Queue retries never discard manually edited subtitles.
-                        if (!store.hasCues(id)) processProject(project, selection, check)
-                        queue.complete(item.id, id)
+                        val (project, selected) = selectMediaProject(item.uri, item.title, track.index, mode, check)
+                        if (selected.warning != null) {
+                            separated++
+                            diagnostics.note("Older weak project kept separately.")
+                        }
+                        // Queue retries use only the exact selected identity; never the weak history id.
+                        if (!StudioMediaSelection.hasReusableCues(selected.ref, check, store::hasCues))
+                            processProject(project, selection, check)
+                        check()
+                        queue.complete(item.id, project.id)
                         completed++
                         progress("Queued item complete", null)
                         refresh()
@@ -1247,7 +1309,8 @@ class StudioViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 val label = if (_state.value.queuePauseRequested) "Queue paused after the file" else "Batch finished"
-                _state.update { it.copy(info = "$label · $completed finished, $failed failed") }
+                val retained = if (separated > 0) " · $separated older project(s) kept separately in Recent projects" else ""
+                _state.update { it.copy(info = "$label · $completed finished, $failed failed" + retained) }
             } finally {
                 _state.update { it.copy(queueActive = false, queuePauseRequested = false) }
             }

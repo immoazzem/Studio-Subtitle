@@ -312,7 +312,8 @@ fun StudioApp(vm: StudioViewModel) {
                             onSaveRawJapanese = if (s.hasRawJapanese && available) {
                                 { saveRaw.launch(shortName + ".raw.ja.srt") }
                             } else null,
-                            onShareFormat = ::shareFormattedFile, subtitleActions = translationActions)
+                            onShareFormat = ::shareFormattedFile, subtitleActions = translationActions,
+                            allowSourcePlayback = s.liveMediaAllowed, mediaIdentityNotice = s.mediaIdentityNotice)
                     }
                     if (overlay) ModalBottomSheet(onDismissRequest = { overlay = false }) {
                         Column(Modifier.fillMaxWidth().heightIn(max = 620.dp).verticalScroll(rememberScrollState())
@@ -342,6 +343,9 @@ fun StudioApp(vm: StudioViewModel) {
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         StudioTaskFeedback(s, vm::cancel, showRunning = !liveJob)
+                        s.mediaIdentityNotice?.let {
+                            Text(it, color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodySmall)
+                        }
                         s.liveTranscript?.let { StudioLiveTranscriptCard(it) }
                         if (!liveJob && s.jobTrace.isNotEmpty()) TextButton(onClick = { jobDetails = true }) { Text("Last job details") }
                         if (s.storageAudioCount > 0) TextButton(onClick = { clear = true }, enabled = available) {
@@ -361,7 +365,7 @@ fun StudioApp(vm: StudioViewModel) {
                             }
                             if (!needsModel && (project.mode != StudioMode.EXTRACT || !s.hasAudio)) {
                                 Button(onClick = { if (s.savedCues) rerun = true else runMediaJob() },
-                                    enabled = available, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                                    enabled = available && s.liveMediaAllowed, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                                     Text(when {
                                         project.mode == StudioMode.EXTRACT -> "Extract audio"
                                         s.savedCues -> "Transcribe again"
@@ -371,7 +375,7 @@ fun StudioApp(vm: StudioViewModel) {
                                 }
                             }
                             if (!s.savedCues && (project.mode == StudioMode.VIDEO || project.mode == StudioMode.AUDIO)) {
-                                StudioClassicPreviewCard(enabled = available, onRun = {
+                                StudioClassicPreviewCard(enabled = available && s.liveMediaAllowed, onRun = {
                                     vm.startClassicPreview()
                                     maybeAskForJobNotifications()
                                 }, onRunLong = {
@@ -386,7 +390,7 @@ fun StudioApp(vm: StudioViewModel) {
                                     modifier = Modifier.fillMaxWidth()) { Text("Delete saved WAV") }
                             } else if (s.hasAudio) {
                                 OutlinedButton(onClick = {
-                                    if (project.mode == StudioMode.EXTRACT && android.os.Build.VERSION.SDK_INT >= 29) runMediaJob()
+                                    if (project.mode == StudioMode.EXTRACT && android.os.Build.VERSION.SDK_INT >= 29 && s.liveMediaAllowed) runMediaJob()
                                     else saveAudio.launch(audioExportName)
                                 }, enabled = available, modifier = Modifier.fillMaxWidth()) {
                                     Text(if (project.mode == StudioMode.EXTRACT) "Save WAV" else "Save audio as WAV")
@@ -424,14 +428,14 @@ fun StudioApp(vm: StudioViewModel) {
                     enabled = available) { Text("Save audio as WAV") }
                 if (s.hasRawJapanese) TextButton(onClick = { projectTools = false; saveRaw.launch(shortName + ".raw.ja.srt") },
                     enabled = available) { Text("Save Raw Japanese SRT") }
-                else if (s.savedCues) Text("Transcribe again to capture a raw Japanese version.",
+                else if (s.savedCues && s.liveMediaAllowed) Text("Transcribe again to capture a raw Japanese version.",
                     style = MaterialTheme.typography.bodySmall)
                 if (s.cues.any { it.text.isNotBlank() }) TextButton(onClick = {
                     projectTools = false
                     startTranslation()
                 }, enabled = available) { Text("Translate to English") }
                 TextButton(onClick = { projectTools = false; rerun = true },
-                    enabled = available && s.modelsReady) { Text("Transcribe again") }
+                    enabled = available && s.modelsReady && s.liveMediaAllowed) { Text("Transcribe again") }
                 TextButton(onClick = { projectTools = false; themePicker = true }) { Text("App theme") }
                 TextButton(onClick = ::copyDebugLog) { Text("Copy debug log") }
                 if (s.jobTrace.isNotEmpty()) TextButton(onClick = { projectTools = false; jobDetails = true }) {
