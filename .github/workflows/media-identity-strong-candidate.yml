@@ -1,0 +1,57 @@
+name: Strong media identity candidate host gate
+on:
+  push:
+    branches: [qa/media-identity-strong-candidate]
+    paths: ['.github/workflows/media-identity-strong-candidate.yml','app/src/main/java/com/studiosubtitle/StudioMediaIdentity.kt','app/src/main/java/com/studiosubtitle/StudioJobs.kt','tools/tinyasr-qa/media-identity/StrongCandidateTest.kt']
+permissions: {contents: read}
+jobs:
+  candidate:
+    if: github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Qualify preinstalled Kotlin and Java only
+        run: |
+          set -euo pipefail
+          command -v kotlinc java python3
+          kotlinc -version
+          java -version
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 3}
+      - name: Compile actual candidate seam with legacy routine and deterministic host provider
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD:app
+          test "$(git rev-parse HEAD^)" = acd69c8230c536357c2a3770d61dbe64054e4865
+          git diff --name-only HEAD^ HEAD
+          test "$(git diff --name-only HEAD^ HEAD | wc -l)" -eq 4
+          for p in .github/workflows/media-identity-strong-candidate.yml app/src/main/java/com/studiosubtitle/StudioMediaIdentity.kt app/src/main/java/com/studiosubtitle/StudioJobs.kt tools/tinyasr-qa/media-identity/StrongCandidateTest.kt; do git diff --name-only HEAD^ HEAD | grep -Fx "$p"; done
+          mkdir "$RUNNER_TEMP/probe"
+          python3 -B - <<'PY'
+          import os,re,pathlib,subprocess
+          source='app/src/main/java/com/studiosubtitle/StudioJobs.kt'
+          text=pathlib.Path(source).read_text()
+          baseline=subprocess.check_output(['git','show','HEAD^:'+source],text=True)
+          # No picker/batch/history/worker behavior changed in this candidate.
+          before=baseline.index('    fun fingerprint(uri: Uri): String')
+          after=baseline.index('\n}\n\nobject StudioModels',before)
+          newbefore=text.index('    fun fingerprint(uri: Uri): String')
+          newafter=text.index('\n}\n\nobject StudioModels',newbefore)
+          assert baseline[:before]==text[:newbefore] and baseline[after:]==text[newafter:]
+          assert text.count('candidateFingerprint(')==1
+          assert 'val key = store.fingerprint(p.uri)' in text
+          assert 'val key = store.fingerprint(item.uri)' in text
+          assert 'fun open(p: StudioProject) = runWork("Opening project") { showProject(p) }' in text
+          assert 'if (!store.hasCues(id)) processProject(project, selection, check)' in text
+          oldbody=baseline[baseline.index('        // This guard is conservative',before):after]
+          newbody=text[text.index('        // This guard is conservative',newbefore):newafter]
+          assert oldbody==newbody, 'Legacy sampled algorithm was changed'
+          start=text.index('    private fun info(uri: Uri, column: String)')
+          sha=text[text.index('private fun sha256(input: String)'):text.index('\n\nclass StudioStore')]
+          audio=re.search(r'^    fun audioFile\(p: StudioProject\).*$',text,re.M).group(0)
+          code='package com.studiosubtitle\nimport java.io.File\nimport java.security.MessageDigest\n'+sha+'\nfun projectId(key:String,index:Int,mode:String)=sha256(key + ":" + index + ":" + mode)\nclass HostStore(private val ctx:Context,private val audio:File){\n'+audio+'\n'+text[start:newafter]+'\n}\n'
+          pathlib.Path(os.environ['RUNNER_TEMP'],'probe','Subject.kt').write_text(code)
+          print('Exact candidate seam and sampled legacy function extracted; legacy body and picker/batch/history callers unchanged.')
+          PY
+          kotlinc -jvm-target 17 "$RUNNER_TEMP/probe/Subject.kt" app/src/main/java/com/studiosubtitle/StudioMediaIdentity.kt tools/tinyasr-qa/media-identity/StrongCandidateTest.kt -include-runtime -d "$RUNNER_TEMP/probe.jar"
+          java -jar "$RUNNER_TEMP/probe.jar" "$RUNNER_TEMP/fixtures"

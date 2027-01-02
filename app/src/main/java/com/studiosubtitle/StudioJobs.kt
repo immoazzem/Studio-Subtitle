@@ -296,6 +296,34 @@ class StudioStore(private val ctx: Context) {
     fun fingerprint(uri: Uri): String {
         val size = info(uri, OpenableColumns.SIZE)
         val modified = info(uri, DocumentsContract.Document.COLUMN_LAST_MODIFIED)?.takeUnless { it == "0" }
+        return sampledFingerprint(uri, size, modified)
+    }
+
+    // Candidate seam only: picker/batch/history still use their existing behavior until
+    // a non-destructive weak-ID migration and Android provider checks are approved.
+    internal fun candidateFingerprint(uri: Uri, maxUnknownBytes: Long,
+        checkCancelled: () -> Unit, progress: (Long, Long?) -> Unit): StudioMediaIdentity.Result {
+        checkCancelled()
+        val size = info(uri, OpenableColumns.SIZE)
+        val modified = info(uri, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+        checkCancelled()
+        if (StudioMediaIdentity.hasUsableModified(modified)) {
+            val key = sampledFingerprint(uri, size, modified)
+            checkCancelled()
+            return StudioMediaIdentity.legacy(key)
+        }
+        val result = ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { fd ->
+            val extent = StudioMediaIdentity.extent(fd.declaredLength, fd.length, size, fd.startOffset)
+            checkCancelled()
+            fd.createInputStream().use { input ->
+                StudioMediaIdentity.full(uri.toString(), input, extent, maxUnknownBytes, checkCancelled, progress)
+            }
+        } ?: error("Could not open the source file.")
+        checkCancelled()
+        return result
+    }
+
+    private fun sampledFingerprint(uri: Uri, size: String?, modified: String?): String {
         // This guard is conservative for providers that do not expose modification metadata:
         // include head and tail samples where seeking is supported.
         val digest = MessageDigest.getInstance("SHA-256")
