@@ -1,0 +1,101 @@
+name: WAV receipt and saved project recovery on the same candidate
+on:
+  push:
+    branches: ['qa/wav-and-project-storage-host']
+    paths: ['.github/workflows/wav-and-project-storage-host.yml', 'tools/tinyasr-qa/combined-storage/**', 'tools/tinyasr-qa/legacy-recovery/**', 'tools/tinyasr-qa/legacy-cross-readback/modern.py']
+permissions:
+  contents: read
+jobs:
+  host:
+    if: github.event.repository.full_name == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.ref == 'refs/heads/qa/wav-and-project-storage-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Qualify this runner's installed tools without installing anything
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tool in git java kotlinc python3 cc sha256sum; do command -v "$tool"; done
+          kotlinc -version 2>&1 | tee "$RUNNER_TEMP/kotlinc-version.txt"
+          grep -E 'kotlinc-jvm 2\.4\.21([[:space:]]|$)' "$RUNNER_TEMP/kotlinc-version.txt"
+          if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
+          "${compiler[@]}" -version 2>&1 | tee "$RUNNER_TEMP/javac-version.txt"
+          grep -E '^javac 17([.[:space:]]|$)' "$RUNNER_TEMP/javac-version.txt"
+          java -version
+          python3 -B -c 'import os, signal; assert hasattr(os,"pidfd_open") and hasattr(signal,"pidfd_send_signal")'
+          cc --version; git --version
+          compilerhome="$(cd "$(dirname "$(realpath "$(command -v kotlinc)")")/.." && pwd)"
+          test -s "$compilerhome/lib/kotlin-stdlib.jar"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /app/src/main/java/com/studiosubtitle/StudioAutomaticAudio.kt
+            /app/src/main/java/com/studiosubtitle/StudioJobs.kt
+            /app/src/main/java/com/studiosubtitle/MainActivity.kt
+            /app/src/main/java/com/studiosubtitle/StudioEnglishTrack.kt
+            /app/src/main/java/com/studiosubtitle/Subtitle.kt
+            /tools/tinyasr-qa/wav-receipt/
+            /tools/tinyasr-qa/legacy-recovery/
+            /tools/tinyasr-qa/legacy-cross-readback/modern.py
+            /tools/tinyasr-qa/combined-storage/
+            /tools/tinyasr-qa/atomic-pair/rename_gate.c
+      - name: Bind both suites to the product and the prior test fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:app)" = 9899ebd00b7f46bf803b10e87d4fa1b826a61280
+          test "$(git rev-parse HEAD:app/src/main)" = e50977633f74cf3b8758a20da4d0ef43ba161863
+          base=app/src/main/java/com/studiosubtitle
+          test "$(git hash-object "$base/StudioAutomaticAudio.kt")" = 6b3b01e683f985a0d1538f7278f5f88e1c1f3e38
+          test "$(git hash-object "$base/StudioJobs.kt")" = 981d584bb4baab0a1a7aa322acada1ff0bbbea7b
+          q=tools/tinyasr-qa
+          test "$(git rev-parse HEAD:$q/wav-receipt)" = a16f1e4ad548a6b103531893da75369e1c75aa7e
+          test "$(git rev-parse HEAD:$q/legacy-recovery)" = e316cbd779f978156703b84ff6138b394f587d7d
+          test "$(git hash-object "$q/legacy-cross-readback/modern.py")" = f0e9880cac0c045d1e7091b2c26ae0138296f66d
+          test "$(git hash-object "$q/combined-storage/CombinedCold.kt")" = 914072d2835d75d9b9218135f94b045056804c5f
+          test "$(git hash-object "$q/combined-storage/supervise.py")" = ac54535359d5f7a02568dea88125e90d1b8158bd
+          test "$(git hash-object "$q/atomic-pair/rename_gate.c")" = a612f5f7208570b6af289d8c7bc0e506e7c3f213
+          echo "Tested=$(git rev-parse HEAD) tree=$(git rev-parse HEAD^{tree}) app=$(git rev-parse HEAD:app) src=$(git rev-parse HEAD:app/src/main)"
+      - name: Verify saved WAV delete failure and retry with the actual action and helper
+        run: bash tools/tinyasr-qa/wav-receipt/run.sh "$RUNNER_TEMP/wav-receipt"
+      - name: Read three small pinned inputs once on this runner; stop on error
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -Bu - <<'PY'
+          import hashlib, io, os, zipfile
+          from pathlib import Path
+          from urllib.request import urlopen
+          out = Path(os.environ["RUNNER_TEMP"]) / "storage-inputs"; out.mkdir()
+          aosp = "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/"
+          files = [
+              ("android9.java", aosp+"android-9.0.0_r1/core/java/android/util/AtomicFile.java", "cf7ed9b0566dd22dc14314e206861f4e1f5ed059"),
+              ("android15.java", aosp+"android-15.0.0_r1/core/java/android/util/AtomicFile.java", "36800eac254d79cfce7f52604029024f1c6e8649"),
+              ("json.jar", "https://repo.maven.apache.org/maven2/com/vaadin/external/google/android-json/0.0.20131108.vaadin1/android-json-0.0.20131108.vaadin1.jar", "dfb7bae2f404cfe0b72b4d23944698cb716b7665171812a0a4d0f5926c0fac79"),
+          ]
+          for name, url, expected in files:
+              with urlopen(url,timeout=20) as resp:
+                  assert resp.status == 200 and resp.geturl() == url
+                  data = resp.read(65537); assert 0 < len(data) <= 65536
+              if name.endswith(".jar"):
+                  actual = hashlib.sha256(data).hexdigest()
+                  assert {"org/json/JSONArray.class","org/json/JSONObject.class"}.issubset(zipfile.ZipFile(io.BytesIO(data)).namelist())
+              else:
+                  actual = hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
+                  assert b"public class AtomicFile" in data
+              assert actual == expected,(name,actual,expected)
+              (out/name).write_bytes(data)
+              print("INPUT",name,"HTTP=200","bytes="+str(len(data)),"pin="+actual,flush=True)
+          PY
+      - name: Recover legacy projects and externally interrupt the actual selector publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          input="$RUNNER_TEMP/storage-inputs"
+          bash tools/tinyasr-qa/combined-storage/host.sh "$input/android9.java" "$input/android15.java" "$input/json.jar" "$RUNNER_TEMP/joined" | tee "$RUNNER_TEMP/joined.log"
+          grep -Fx 'RESULT total=8 failures=0 names=' "$RUNNER_TEMP/joined.log"
+          grep -Fx 'JOINED RESULT: 3 acknowledged writer SIGKILLs, 3 different cold reader JVMs passed.' "$RUNNER_TEMP/joined.log"
+          test "$(grep -c '^COLD-JOIN phase=' "$RUNNER_TEMP/joined.log")" = 3
+          echo 'Fresh checks on the candidate: 11 WAV scenarios, 8 legacy controls, 3 cold readers. Killed writers excluded. No Gradle suite, device, or model inference.'
