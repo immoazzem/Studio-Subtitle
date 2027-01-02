@@ -1,0 +1,141 @@
+name: Bounded ARM64 license and transfer gate
+on:
+  push:
+    branches: [qa/arm64-bounded-license-and-transfer-gate]
+    paths: ['.github/workflows/arm64-bounded-license-and-transfer-gate.yml']
+permissions: {contents: read}
+jobs:
+  qualify:
+    if: github.repository == 'immoazzem/Studio-Subtitle' && github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: {persist-credentials: false, fetch-depth: 2}
+      - name: Exact product, disk and package roots
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD^ HEAD:app
+          test "$(git rev-parse HEAD^)" = acd69c8230c536357c2a3770d61dbe64054e4865
+          test "$(git rev-parse HEAD:app)" = 9899ebd00b7f46bf803b10e87d4fa1b826a61280
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/arm64-bounded-license-and-transfer-gate.yml'
+          df -PB1 "$ANDROID_HOME" "$RUNNER_TEMP" .
+          ls -1 "$ANDROID_HOME/cmake" "$ANDROID_HOME/ndk"
+      - name: Bounded official license metadata and exact cache inventory
+        run: |
+          python3 -u - <<'PY'
+          import urllib.request as U, urllib.parse as P, pathlib, os, hashlib, json, sys
+          class Direct(U.HTTPRedirectHandler):
+              def redirect_request(self,*args): return None
+          op=U.build_opener(Direct())
+          meta_total=0
+          def get(url,cap):
+              global meta_total
+              with op.open(U.Request(url,headers={'Accept-Encoding':'identity'}),timeout=30) as r:
+                  assert r.status==200 and r.geturl()==url
+                  assert r.headers.get('Content-Encoding','identity')=='identity'
+                  n=r.headers.get('Content-Length')
+                  assert n is None or int(n)<cap
+                  d=r.read(cap)
+                  meta_total+=len(d)
+                  assert len(d)<cap and (n is None or len(d)==int(n))
+                  print('HTTP 200',len(d),url)
+                  return d
+          md=get('https://dl.google.com/android/repository/repository2-1.xml',1000000)
+          import xml.etree.ElementTree as X
+          root=X.fromstring(md)
+          for e in root.iter(): e.tag=e.tag.split('}')[-1]
+          specs={'cmake;3.22.1':('cmake-3.22.1-linux.zip',22308647,'fd0a48b4a758310df8c7aa51f59840ed48fe7ed8'),'ndk;27.2.12479018':('android-ndk-r27c-linux.zip',663987688,'090e8083a715fdb1a3e402d0763c388abb03fb4e')}
+          for k,(name,size,sha) in specs.items():
+              pkg=next(e for e in root.findall('remotePackage') if e.get('path')==k)
+              assert any(a.findtext('url')==name and a.findtext('size')==str(size) and a.findtext('checksum')==sha for a in [a.find('complete') for a in pkg.findall('./archives/archive') if a.findtext('host-os')=='linux'])
+              print(k,'metadata bytes',size,'SHA-1',sha)
+          pathlib.Path(os.environ['RUNNER_TEMP'],'repository.xml').write_bytes(md)
+          expected=[
+            (12299481752,'gradle-groovy-dsl-v1-f19b5a12364050b08c7007e0cdef8a4d','442afb47616becd79896b18d86ee5a006ddc168b640702ea228a90bdb3f6ec81',202266),
+            (12299485561,'gradle-transforms-v1-6f5ec80cb7214872e93f9bd34d9f5ad6','00fad2af547a30f915e8e6c098d917113dab5c377ae72e2251ec69f666d9cbcb',217796714),
+            (12189478941,'gradle-generated-gradle-jars-v1-162ec066fc0a1bae82804bbc69cfff33','aeff211aa80e422c125b089c8589fd483e792608ddcd048b6f22f9434d258bf0',40897894),
+            (12189478933,'gradle-wrapper-zips-v1-c3a078940a5ca7b83357239a46024f48','89e54cbd87bb2d4c71da120fb983db977217f31f3ca618853cea5840baf0ef1c',136261679),
+            (12203267316,'gradle-dependencies-v1-809debaf0476730a01daa61c50f1dc64','1c52a3a7b4256dbf4cb0b91ebdf0637b7fca6c8cf427ab687855671174f38301',357952880),
+            (12299481739,'gradle-instrumented-jars-v1-cad92be7ab4c92c896a0a43361e4497b','4ff68880fc166bea1723f6e820e283e0fd6763c7bca74475854693616d42f46a',122922),
+            (12224015551,'gradle-kotlin-dsl-v1-e26e90aa7fc57eb50fd40af0684611f6','8258701ccc9ce64517b00e8188533e234634f755e68563440a353ad8f29f2054',165441),
+            (12299488184,'gradle-home-v1|Linux-X64|android[c6d296aa844519af86511d448e9b9b71]-7c952f1f248e56ab6bff3c22918185b3ca5f7213','efbc4f98d90c3a37d4c88199cd0a027f9a903840cd0ec083c3af7c7fd4363155',3030206)]
+          addr='https://api.github.com/repos/immoazzem/Studio-Subtitle/actions/caches?'
+          rows=json.loads(get(addr+P.urlencode({'ref':'refs/heads/main','per_page':100}),1000000))['actions_caches']
+          actual={(i['id'],i['key'],i['version'],i['size_in_bytes']) for i in rows if i['ref']=='refs/heads/main'}
+          for x in expected:
+              print('expected cache',x,'listed',x in actual)
+          missing=[x[0] for x in expected if x not in actual]
+          pathlib.Path(os.environ['RUNNER_TEMP'],'cache-qualified').write_text(str(not missing))
+          print('metadata bytes',meta_total,'missing cache IDs',missing,'fixed authorized payload 1587134117; native cap 500000000')
+          PY
+      - name: Actual SDK manager repository parser and checkAccepted without mutation
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          manager="$sdk/cmdline-tools/latest/lib/sdkmanager-classpath.jar"
+          test -r "$manager" || { echo 'Official installed SDK manager classpath absent'; exit 77; }
+          cp="$manager:$(find "$sdk/cmdline-tools/latest/lib" -type f -name '*.jar' -printf '%p:' | sed 's/:$//')"
+          cat > "$RUNNER_TEMP/LicenseWitness.java" <<'JAVA'
+          import java.nio.file.*;
+          import java.io.*;
+          import java.lang.reflect.*;
+          import com.android.repository.api.*;
+          import com.android.repository.impl.meta.SchemaModuleUtil;
+          import com.android.sdklib.repository.AndroidSdkHandler;
+          public class LicenseWitness {
+            public static void main(String[] args) throws Exception {
+              ProgressIndicator progress = new ConsoleProgressIndicator();
+              Object mods = AndroidSdkHandler.getAllModules();
+              Object repo = null;
+              for (Method m: SchemaModuleUtil.class.getMethods()) {
+                if (!m.getName().equals("unmarshal")) continue;
+                Class<?>[] pts=m.getParameterTypes();
+                if ((pts.length!=4 && pts.length!=5)||!pts[0].isAssignableFrom(FileInputStream.class)||!pts[1].isInstance(mods)||pts[2]!=boolean.class||!pts[3].isInstance(progress)) continue;
+                try (FileInputStream stream=new FileInputStream(args[0])) {
+                  repo=pts.length==5?m.invoke(null,stream,mods,false,progress,"repository2-1.xml"):m.invoke(null,stream,mods,false,progress);
+                }
+                System.out.println("SDK parser: "+m.toGenericString());
+                break;
+              }
+              if(repo==null) throw new IllegalStateException("No matching official XML parser");
+              Object list=null;
+              for(String n:new String[]{"getRemotePackage","getRemotePackages"}) {
+                try {list=repo.getClass().getMethod(n).invoke(repo); break;} catch(NoSuchMethodException ignored){}
+              }
+              if(!(list instanceof Iterable)) throw new IllegalStateException("No remote package collection");
+              int seen=0,accepted=0;
+              for(Object o:(Iterable<?>)list) {
+                if(!(o instanceof RepoPackage)) continue;
+                RepoPackage pkg=(RepoPackage)o;
+                if(!pkg.getPath().equals("cmake;3.22.1")&&!pkg.getPath().equals("ndk;27.2.12479018")) continue;
+                License lic=pkg.getLicense();
+                if(lic==null) throw new IllegalStateException("Missing actual license");
+                boolean ok=lic.checkAccepted(Path.of(args[1]));
+                System.out.println(pkg.getPath()+" license "+lic.getId()+" SDK-parsed SHA-1 "+lic.getLicenseHash()+" accepted="+ok);
+                seen++; if(ok) accepted++;
+              }
+              if(seen!=2) throw new IllegalStateException("Expected exactly two package licenses, found "+seen);
+              System.out.println("Official checkAccepted: "+accepted+"/2");
+              if(accepted!=2) System.exit(77);
+            }
+          }
+          JAVA
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          before="$(find "$sdk/licenses" -maxdepth 1 -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum)"
+          set +e
+          "$JAVA_HOME/bin/java" -cp "$cp" "$RUNNER_TEMP/LicenseWitness.java" "$RUNNER_TEMP/repository.xml" "$sdk"
+          status=$?
+          set -e
+          after="$(find "$sdk/licenses" -maxdepth 1 -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum)"
+          test "$before" = "$after"
+          echo 'SDK license files unchanged'
+          if [ "$status" -ne 0 ]; then echo "STOP actual license not qualified (exit $status); zero archive payloads"; exit 77; fi
+      - name: Audit supported metered cache and source transfers before payload
+        run: |
+          set -euo pipefail
+          test "$(cat "$RUNNER_TEMP/cache-qualified")" = True || { echo 'Exact cache metadata no longer qualifies'; exit 77; }
+          if unshare --user --map-root-user --net true; then echo 'Unprivileged isolated offline build namespace available'; else echo 'Unprivileged isolated offline build namespace unavailable'; fi
+          echo 'Supported cache action lookup-only does not expose an enforced in-flight aggregate byte ceiling; no qualified cache transfer path.'
+          echo 'No cache payload, SDK/Rust archive, source or Maven payload requested. No new license, build, APK or artifact.'
+          exit 77
