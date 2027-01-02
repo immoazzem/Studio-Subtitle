@@ -1,0 +1,23 @@
+# Changed media identity with absent/unusable provider modification metadata
+
+**Confirmed host reproduction of identity collision. No product correction made.** Exact source `acd69c8230c536357c2a3770d61dbe64054e4865`, unchanged app tree `9899ebd00b7f46bf803b10e87d4fa1b826a61280`. QA-only branch `qa/media-fingerprint-unreported-modification`, tested `c3953e576b21a5a7afa34ee03a083e96be5cc4ec`. [Run 53278732019, job 164996271684](https://github.com/immoazzem/Studio-Subtitle/actions/runs/53278732019/job/164996271684), 2027-01-02 09:31 UTC, one standard public runner, preinstalled Kotlin/JDK, no dependency or model download. Actual Kotlin `StudioStore.info/readBounded/fingerprint/audioFile` and SHA helper extracted unchanged; host document provider is a synthetic adapter, not Android. Source assertions also identified matching picker and batch project ID expressions and the batch existing-cue guard. No real media or user data.
+
+## Results
+
+Synthetic 196,608 bytes, same content URI and same file size; one changed byte at offset 97,280, outside first/last 65,536 bytes. **9 cases executed, 5 passed, 4 failed**; test exit 1.
+
+- PASS identical unknown-metadata input retains identity; positive metadata path retains exact legacy result and a changed timestamp differentiates; short unknown input retains identity; different URI/track/mode differentiate; missing source rejects.
+- FAIL absent modification metadata; zero modification metadata; unusable nonnumeric modification metadata (the grouped negative-metadata case was not reached after the first failure); old edited Japanese/raw/English/WAV identity separation. Different content yielded identical fingerprint, project ID and cached WAV pathname.
+- Three synthetic old-track sentinel files and cached WAV contents remained intact. No fixture was actually overwritten or deleted. This is a deterministic addressing/reuse risk, not evidence of real user data loss. The actual batch checks `if (!store.hasCues(id)) processProject(...)`, so colliding changed input may skip recognition when old cues exist. Single-file picker saves and opens the colliding record. Existing project list is not tested end to end.
+
+## Corrective design gate
+
+A full streaming content digest for providers lacking a trustworthy positive modification token would avoid the demonstrated collision, but immediately replacing existing weak IDs is not migration-safe. Past weak IDs never bound the unsampled bytes, so it is fundamentally impossible to prove from those stored IDs alone that a newly selected file is the same complete original. Do **not** silently move, delete, overwrite, or associate older tracks/WAV/metadata with a new strong ID.
+
+A safe proposal is a versioned strong identity for new/reselected inputs whose provider cannot supply reliable modification information, while retaining all existing weak-ID metadata, cues, raw SRT, English and WAV in their original locations. Old records must remain accessible through project history and exports, and reselecting an ambiguous source must surface an understandable choice/warning (not pretend the old project is absent). Reuse an old identity only when equivalence is actually established. A legacy project whose live URI changed also needs an explicit warning rather than silently pairing old cues with new playback.
+
+The actual picker `pickTrack` and batch `runBatch` both call fingerprint inside `runWork`, whose work launches on Dispatchers.IO. The current fingerprint does not take a cancellation callback; add per-chunk checks and a final cancellation barrier before any project write in both paths. Bound reads to AssetFileDescriptor slice, handle unknown sizes and nonseekable streams, reject partial/truncated/failing reads rather than returning a digest of incomplete content, never publish on cancellation, and show progress on long media. Preserve existing positive-metadata behavior unless a deliberate broader versioned migration is chosen (coarse/incorrect positive provider timestamps are not proven unique).
+
+Before any candidate can be accepted, verify true provider unknown/zero size/modified data, offset bounded descriptors, nonseekable streaming, large-file cancellation, changed-middle strong identity, legacy-history/exports, unchanged safe-original reuse, and user-visible old/new project navigation. A small host control can verify the streaming helper, but Android provider and legacy UI migration decisions still require actual runtime evidence. No speculative correction or second runner here.
+
+No Android runtime, actual provider, recognizer, packaging, signer, APK, artifact, phone, release, merge, deployment or spending.
